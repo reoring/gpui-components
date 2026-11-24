@@ -145,11 +145,14 @@ pub enum ErrorCode {
     /// An external command ran but did not answer in the contract's shape.
     #[serde(rename = "ERR_EXTERNAL_COMMAND")]
     ExternalCommand,
+    /// A windowed command was run without a display server.
+    #[serde(rename = "ERR_DISPLAY_UNAVAILABLE")]
+    DisplayUnavailable,
 }
 
 impl ErrorCode {
     /// Every code, in declaration order.
-    pub const ALL: [ErrorCode; 11] = [
+    pub const ALL: [ErrorCode; 12] = [
         Self::Unknown,
         Self::UnknownCommand,
         Self::InvalidArgument,
@@ -161,6 +164,7 @@ impl ErrorCode {
         Self::RenderFailed,
         Self::WriteFailed,
         Self::ExternalCommand,
+        Self::DisplayUnavailable,
     ];
 
     /// The wire string, e.g. `ERR_UNKNOWN_COMPONENT`.
@@ -177,6 +181,7 @@ impl ErrorCode {
             Self::RenderFailed => "ERR_RENDER_FAILED",
             Self::WriteFailed => "ERR_WRITE_FAILED",
             Self::ExternalCommand => "ERR_EXTERNAL_COMMAND",
+            Self::DisplayUnavailable => "ERR_DISPLAY_UNAVAILABLE",
         }
     }
 
@@ -246,7 +251,19 @@ pub struct Catalog {
     pub components: Vec<ComponentDoc>,
 }
 
-/// One component: a public element type of `gpui-component` and the ways to configure it.
+/// How a component is put on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ComponentKind {
+    /// Implements GPUI's `IntoElement` (usually through `RenderOnce`): built in `render` and
+    /// passed as a child, e.g. `.child(Button::new("save"))`.
+    Element,
+    /// Implements GPUI's `Render` only: a stateful view held as an `Entity<T>` created with
+    /// `cx.new(..)`, e.g. `PopupMenu`.
+    View,
+}
+
+/// One component: a public element or view type of `gpui-component` and the ways to configure it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComponentDoc {
@@ -254,6 +271,7 @@ pub struct ComponentDoc {
     pub name: String,
     /// Import path through the Kit facade, e.g. `gpui_kit::component::button::Button`.
     pub path: String,
+    pub kind: ComponentKind,
     /// First paragraph of the type's documentation; empty when undocumented.
     pub summary: String,
     /// The type's whole documentation as Markdown; empty when undocumented.
@@ -323,6 +341,7 @@ pub struct ComponentListData {
 pub struct ComponentSummary {
     pub name: String,
     pub path: String,
+    pub kind: ComponentKind,
     pub summary: String,
 }
 

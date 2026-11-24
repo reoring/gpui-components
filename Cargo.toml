@@ -17,7 +17,6 @@ gc-gallery = { path = "crates/gc-gallery" }
 # third party
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 # GPUI Kit pins its own GPUI snapshot (`gpui-pre =0.3.9`) and re-exports it as `gpui_kit::*`.
 # Never add a separate `gpui` dependency. Same version as /workspace/amethyst.
