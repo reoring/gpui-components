@@ -1,0 +1,28 @@
+[package]
+name = "gc-showcase"
+description = "The Showcase contract: one renderable, copyable example of GPUI Kit components. The only crate that names the gpui-kit dependency."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Hosts that draw off screen (gc-render) need GPUI's headless context and `Window::render_to_image`,
+# which GPUI only compiles with `test-support`. Windowed hosts leave this off.
+#
+# The feature is switched on directly on the GPUI snapshot crates the Kit already pins, not through
+# `gpui-kit/test-support`: that feature names `gpui-fast?/test-support`, and Cargo's lockfile
+# resolver takes a weak feature as a hard edge, which pulls the whole `gpui-fast` tree into
+# Cargo.lock, where its `=` pins conflict with the `gpui-pre` tree (cocoa, unicode-properties).
+headless = ["dep:gpui-pre", "dep:gpui-pre-platform"]
+
+[dependencies]
+gc-contract.workspace = true
+gpui-kit.workspace = true
+# Same snapshot the Kit pins (`gpui-kit 0.8.0` -> `=0.3.9`); present only to carry `test-support`.
+# Code still imports GPUI as `gpui_kit::*` and the platform as `gpui_kit::platform`.
+gpui-pre = { version = "=0.3.9", optional = true, features = ["test-support"] }
+gpui-pre-platform = { version = "=0.3.9", optional = true, features = ["test-support"] }
+# xattr 0.2.3 (gpui-pre -> gpui-pre-http-client -> zed-async-tar) references `libc::ENOATTR`, removed in libc 0.2.190.
+# Keep libc in the range that still compiles until gpui updates its tar dependency (same pin as amethyst-gpui).
+libc = ">=0.2.182, <=0.2.189"

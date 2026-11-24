@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# internal crates (add an entry here when a crate is created; see docs/DESIGN.md §4)
+gc-contract = { path = "crates/gc-contract" }
+gc-showcase = { path = "crates/gc-showcase" }
+gc-gallery = { path = "crates/gc-gallery" }
+
+# third party
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+# GPUI Kit pins its own GPUI snapshot (`gpui-pre =0.3.9`) and re-exports it as `gpui_kit::*`.
+# Never add a separate `gpui` dependency. Same version as /workspace/amethyst.
+gpui-kit = "=0.8.0"

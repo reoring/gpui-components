@@ -1,0 +1,219 @@
+# gpui-components prototype: design record
+
+Status: prototype. Worktree `/workspace/wip/gpui-components`, branch `main`.
+
+## 1. Goal
+
+Bring the outer layers of Meta's Astryx design system (https://astryx.atmeta.com) to GPUI: the
+agent-facing CLI, compile-checked examples, and page templates. The components themselves are
+GPUI Kit's (`gpui-kit = "=0.8.0"`, the release `/workspace/amethyst` uses); this repository never
+reimplements one.
+
+The prototype answers two questions:
+
+1. Can component docs be **derived** from the Kit's rustdoc JSON, so they cannot drift from the code?
+   → `gpc component Button --json`
+2. Can an agent **see** a GPUI view on a host without a display?
+   → `gpc render <showcase> --json` writes a PNG.
+
+Non-goals of the prototype: theme packs and palette generation, `doctor` lint, upgrade codemods,
+an MCP server, template scaffolding into a user's project, accessibility-tree dumps, publishing.
+
+## 2. Domain model
+
+| Entity | Owner | Meaning | Invariants |
+|---|---|---|---|
+| **Catalog** | `gc-catalog` | The components of one Kit release, derived from its rustdoc JSON. | Generated, never hand-edited. `kitVersion` equals `gc_contract::KIT_VERSION`. Components sorted by name; names unique. |
+| **Component** (`ComponentDoc`) | `gc-catalog` | A public element type of `gpui-component` plus the ways to configure it: constructors, builders ("props"), Kit trait impls, related enums. | Every field comes from rustdoc JSON. `examples` is empty in the file and filled only at answer time. |
+| **Showcase** | `gc-gallery` (authors), `gc-showcase` (type) | One mountable, copyable example: a component's variants, or a page **template**. | Id unique and kebab-case. Root element is `gc_showcase::stage`. Colours only from `cx.theme()`. Deterministic: no file, network, clock or random input. `source` is the showcase's own file. |
+| **Host** | `gc-render`, `gpc-gallery` | Something that mounts a showcase in a window. | Receives a `gc_showcase::Registry`; never names a showcase. Performs the four host duties documented in `gc-showcase`. |
+| **Command** | `gc-cli` (built in) or a `gpc-<name>` executable (external) | One thing an agent can run. | Answers `--json` only in `gc-contract` shapes. Described by a `CommandManifest`. |
+
+Relations: a Showcase names at most one Component (`component`); a Component lists the Showcases
+that name it (`examples`). The link is the component's type name and is resolved at answer time,
+so the catalog and the gallery do not depend on each other.
+
+## 3. Contracts
+
+### 3.1 Wire contract — `crates/gc-contract/src/lib.rs` (authoritative)
+
+- Success: `Envelope<T>` = `{ apiVersion, type, data, meta: { answeredBy: { cli, kit } } }` on stdout, exit 0.
+- Failure: `ErrorEnvelope` = `{ apiVersion, error, code, suggestions? }` on **stdout** when `--json`
+  was given, otherwise the message on stderr. Exit code is `ErrorCode::exit_code()` (2 for usage
+  errors, 1 otherwise).
+- `ResponseType` and `ErrorCode` are append-only. Clients branch on `code`, never on `error`.
+- Library entry points return `Result<_, gc_contract::GpcError>`; a binary's `main` is a thin
+  wrapper: parse arguments, call the library, print the envelope or the text form.
+- Text (non-`--json`) output is the command owner's choice. Keep it short and greppable: agents
+  read it too.
+
+### 3.2 Showcase contract — `crates/gc-showcase/src/lib.rs` (authoritative)
+
+`Showcase { id, title, kind, component, size, source, build }`, `Showcase::meta()`,
+`type Registry = fn() -> Vec<Showcase>`, `stage(cx) -> Div`, and the re-export
+`gc_showcase::gpui_kit`. Every crate that needs GPUI imports it through that re-export; only
+`gc-showcase` names the `gpui-kit` dependency (and carries the `libc` pin it needs).
+
+Feature `gc-showcase/headless` turns on `test-support` of the GPUI snapshot crates (`gpui-pre`,
+`gpui-pre-platform`, both `=0.3.9`), which is what makes GPUI compile `HeadlessAppContext`,
+`Window::render_to_image` and `gpui_kit::platform::current_headless_renderer`. Only off-screen
+hosts enable it. It is **not** `gpui-kit/test-support`: that feature names
+`gpui-fast?/test-support`, Cargo's lockfile resolver treats the weak feature as a hard edge, and
+the `gpui-fast` tree's `=` pins (cocoa, unicode-properties) then conflict with the `gpui-pre` tree.
+Consequence: `gpui_kit::test` (the Kit's UI-test helpers) is not available in this workspace.
+
+### 3.3 External command protocol
+
+`gpc` stays free of GPUI. A command that needs the toolkit is its own executable, like `git`:
+
+- `gpc <name> [args…]`, when `<name>` is not built in, runs `gpc-<name>` from the directory of the
+  running `gpc` executable with the arguments unchanged, inherits stdio, and returns its exit code.
+  No such executable → `ERR_UNKNOWN_COMMAND` with suggestions.
+- `gpc-<name> describe` prints one `CommandManifest` (with `external: true`) as JSON on stdout and
+  exits 0. Nothing else is printed on stdout.
+- `gpc manifest --json` lists the built-in commands, then every sibling `gpc-*` executable's
+  `describe` answer. A sibling that fails to describe itself fails the command with
+  `ERR_EXTERNAL_COMMAND`, naming the executable.
+- `gpc component <Name>` fills `examples` from `gpc-render --list --json` when a sibling
+  `gpc-render` exists (no sibling → `examples: []`; a sibling that fails → `ERR_EXTERNAL_COMMAND`).
+  `gpc search` adds showcases from the same source.
+
+Adding a command therefore adds an executable; no existing crate changes.
+
+## 4. Crates and ownership
+
+One owner per path. Nobody edits a path they do not own; a needed change in another owner's path
+is requested from the primary.
+
+| Path | Owner | Contents |
+|---|---|---|
+| `Cargo.toml`, `Cargo.lock` seed, `.gitignore`, `docs/**`, `scripts/**` | primary | Workspace, this record, `scripts/gen-rustdoc-json.sh` |
+| `crates/gc-contract/**` | primary | §3.1 |
+| `crates/gc-showcase/**` | primary | §3.2 |
+| `crates/gc-catalog/**`, `crates/gc-cli/**`, `catalog/**` | slice A (deep-worker) | Catalog derivation, generator, the `gpc` binary |
+| `crates/gc-render/**` | slice B (deep-worker) | Off-screen renderer library |
+| `crates/gc-gallery/**` | slice C (designer) | Showcases, registry, `gpc-gallery` windowed viewer |
+| `crates/gpc-render/**` | primary, at integration | `fn main() -> ExitCode { gc_render::main_with(gc_gallery::all) }` |
+
+`members = ["crates/*"]`, so a new crate needs no root edit. A crate depends on a sibling by
+`path = "../<crate>"` when the root has no `workspace.dependencies` entry for it. Third-party
+crates not in the root are declared in the owning crate's manifest with a version.
+
+Dependency direction (downward only):
+
+```
+gpc (gc-cli) ──> gc-catalog ──> gc-contract
+gpc-render ──> gc-render ──> gc-showcase ──> gc-contract, gpui-kit
+           └─> gc-gallery ─> gc-showcase
+gpc-gallery (bin of gc-gallery)
+```
+
+`gc-render` and `gc-gallery` never depend on each other.
+
+## 5. Slices
+
+### A. Catalog and `gpc`
+
+Input: `target/doc/gpui_component.json`, produced by `scripts/gen-rustdoc-json.sh`.
+
+Derivation rules (`gc-catalog`):
+
+- A **component** is a public struct of `gpui_component`, reachable through a public path, with a
+  non-blanket implementation of GPUI's `IntoElement` (this includes `#[derive(IntoElement)]`).
+- `path` is the shortest public path, written through the facade: `gpui_component::x::Y` →
+  `gpui_kit::component::x::Y`.
+- `name` is the type name. If two components share a type name, the one with the shorter path
+  keeps it and the other is named `<last module segment>::<Type>`.
+- `constructors`: inherent associated functions without a `self` receiver that return `Self`.
+  `builders`: inherent methods taking `self` by value and returning `Self`.
+  `traits`: non-blanket, non-auto trait impls whose trait is defined in `gpui_component` or
+  `gpui_base`, each with the trait's own methods.
+  `related`: public enums and structs of the component's module that appear in those signatures.
+- `summary` is the first paragraph of the item's docs; `docs` the whole Markdown.
+
+Artifacts: `gc-catalog` (library: derive, load, look up, search; binary `gc-catalog-gen
+<rustdoc.json> <out.json>`), `catalog/gpui-component.json` (committed; embedded in `gpc` with
+`include_str!`), `gc-cli` (binary `gpc`).
+
+Commands: `gpc component [Name] [--json]` (no name → `component.list`), `gpc search <query>
+[--limit <n>] [--json]`, `gpc manifest [--json]`, external dispatch per §3.3. An unknown component
+answers `ERR_UNKNOWN_COMPONENT` with the nearest names as suggestions.
+
+### B. Off-screen renderer
+
+`gc-render` is a library; it never names a showcase.
+
+```rust
+pub struct RenderOptions { pub theme: gc_contract::ThemeChoice, pub out: std::path::PathBuf }
+pub fn render(showcase: &gc_showcase::Showcase, options: &RenderOptions) -> Result<gc_contract::RenderData, gc_contract::GpcError>;
+pub fn describe() -> gc_contract::CommandManifest;          // name "render", external: true
+pub fn main_with(registry: gc_showcase::Registry) -> std::process::ExitCode;  // the whole CLI of gpc-render
+```
+
+CLI served by `main_with` (the executable is `gpc-render`):
+
+- `gpc-render describe`
+- `gpc-render --list [--json]` → `render.list`
+- `gpc-render <id> [--out <path>] [--theme light|dark] [--json]` → `render`. Default `--out` is
+  `out/<id>-<theme>.png` under the current directory; parent directories are created.
+  `width`/`height`/`scale` report what was actually drawn.
+
+Unknown id → `ERR_UNKNOWN_SHOWCASE` with suggestions. No usable adapter →
+`ERR_RENDER_UNAVAILABLE`. Draw or read-back failure → `ERR_RENDER_FAILED`. Write failure →
+`ERR_WRITE_FAILED`.
+
+Mechanism (GPUI snapshot `gpui-pre 0.3.9`, needs `gc-showcase/headless`):
+`HeadlessAppContext::with_platform(gpui_platform::current_platform(true).text_system(), assets,
+gpui_platform::current_headless_renderer)`, `open_window`, draw a frame, `capture_screenshot` /
+`Window::render_to_image`. Reference use: `/workspace/agent-harness/app/harness-app/src/sprites.rs`
+(`rendered_braille_matches_device_pixel_layout`).
+
+### C. Gallery
+
+`gc-gallery`: one module per showcase under `src/showcases/`, each exporting
+`pub fn showcase() -> Showcase`; `all()` is the registry. Showcases of the prototype:
+
+| id | kind | component | Shows |
+|---|---|---|---|
+| `smoke` | component | `Button` | Exists; reference for the conventions |
+| `button-variants` | component | `Button` | Variants, sizes, disabled, loading, with icon |
+| `input-basic` | component | `Input` | Empty with placeholder, filled, disabled, with prefix/suffix |
+| `form-controls` | component | `Checkbox` | Checkbox, Switch, Radio: on, off, disabled |
+| `tag-variants` | component | `Tag` | Tag variants and sizes |
+| `settings-page` | template | — | Sidebar navigation plus a content column of titled sections with form rows |
+
+`gpc-gallery` (binary of `gc-gallery`): the windowed host, for people. `gpc-gallery describe`,
+`gpc-gallery --list`, `gpc-gallery <id> [--theme light|dark]` opens one window of the showcase's
+size. It follows §3.3, so `gpc gallery <id>` works.
+
+## 6. Environment facts (observed 2026-11-24, host `ubuntu2404-vagrant`)
+
+- Toolchain: `stable` = rustc/cargo 1.100.0. No `rust-toolchain.toml`; the workspace builds with
+  the default toolchain.
+- `Cargo.lock` was seeded from `/workspace/amethyst/Cargo.lock` so the GPUI tree resolves to the
+  versions amethyst builds with; the only additions are `test-support`'s dependencies (proptest,
+  postage, futures-concurrency). `libc` must stay `<= 0.2.189` (see `crates/gc-showcase/Cargo.toml`).
+  Never run a bare `cargo update`.
+- No display (`DISPLAY`, `WAYLAND_DISPLAY` unset). `Xvfb` and `xvfb-run` are installed.
+- GPU: `libvulkan.so.1` is installed but no Vulkan ICD (`/etc/vulkan/icd.d` is empty,
+  `/usr/share/vulkan/icd.d` is absent). Mesa EGL/GL (`libEGL_mesa`, `libgallium`) is installed.
+  GPUI's headless renderer enumerates `wgpu::Backends::all()`
+  (`gpui-pre-wgpu-0.3.9/src/wgpu_context.rs`, `create_headless`). Whether a software adapter is
+  accepted is slice B's first measurement.
+- Heavy commands (`cargo build`, `cargo test`, `cargo rustdoc`) go through
+  `~/.codex/skills/serialize-vm-tests/scripts/serialize-vm-tests -- <argv>` with
+  `SERIALIZE_VM_TESTS_TARGET=local`. All slices share `target/`; build only your own package
+  (`-p <crate>`).
+- Kit sources as compiled: `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/`
+  (`gpui-kit-0.8.0`, `gpui-component-0.8.0`, `gpui-base-0.8.0`, `gpui-pre-0.3.9`,
+  `gpui-pre-platform-0.3.9`, `gpui-pre-wgpu-0.3.9`). Kit usage in a real app:
+  `/workspace/amethyst/crates/amethyst-gpui/src/` (read-only).
+
+## 7. Deviations and open points
+
+- The working directory the request named, `/workspace/gpui-components`, is `root:root 755` and
+  not writable by the working user; the prototype lives in `/workspace/wip/gpui-components`.
+- Names (`gpc`, `gc-*`) are working names.
+- A workspace-wide `cargo build` unifies features and gives the windowed viewer a GPUI built with
+  `test-support`. Build hosts per package until the off-screen host is split out or GPUI offers
+  `render_to_image` without `test-support`.

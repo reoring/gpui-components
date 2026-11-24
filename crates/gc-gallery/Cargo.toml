@@ -1,0 +1,11 @@
+[package]
+name = "gc-gallery"
+description = "The showcases: component examples and page templates built on GPUI Kit, plus the registry hosts receive."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gc-contract.workspace = true
+gc-showcase.workspace = true
