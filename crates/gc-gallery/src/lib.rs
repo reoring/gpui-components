@@ -7,5 +7,12 @@ pub mod showcases;
 
 /// Every showcase, in display order. Ids are unique.
 pub fn all() -> Vec<Showcase> {
-    vec![showcases::smoke::showcase()]
+    vec![
+        showcases::smoke::showcase(),
+        showcases::button_variants::showcase(),
+        showcases::input_basic::showcase(),
+        showcases::form_controls::showcase(),
+        showcases::tag_variants::showcase(),
+        showcases::settings_page::showcase(),
+    ]
 }

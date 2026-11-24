@@ -1,0 +1,11 @@
+[package]
+name = "gpc-render"
+description = "The external `gpc render` command: the off-screen host wired to the gallery's showcases."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gc-gallery.workspace = true
+gc-render = { path = "../gc-render" }
