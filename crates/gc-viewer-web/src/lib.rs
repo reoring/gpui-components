@@ -3,15 +3,13 @@
 //! The page loads the `wasm-bindgen` output and calls [`start`]; `scripts/build-web.sh` assembles
 //! the site. GPUI draws into a canvas it appends to `<body>`. Icons are downloaded on demand from
 //! `assets/icons/` next to the page (see `icons`), the card previews from `assets/thumbs/`
-//! (through GPUI's fetch client), and the fonts are embedded because a browser gives GPUI no
-//! system fonts.
+//! (through GPUI's fetch client), and the font bundle of `gc-themes` is embedded because a
+//! browser gives GPUI no system fonts.
 //!
 //! On native targets the crate is empty: it stays a buildable workspace member.
 #![cfg(target_family = "wasm")]
 
 mod icons;
-
-use std::borrow::Cow;
 
 use gc_showcase::gpui_kit::base::Root;
 use gc_showcase::gpui_kit::component::{Theme, ThemeMode};
@@ -19,24 +17,9 @@ use gc_showcase::gpui_kit::{self, AppContext as _, TitlebarOptions, WindowOption
 use gc_viewer::{Thumbnails, Viewer};
 use wasm_bindgen::prelude::*;
 
-/// The UI family: IBM Plex Sans in four weights (licence in `fonts/LICENSE-IBM-PLEX`).
-const UI_FONT: &str = "IBM Plex Sans";
-
-/// IBM Plex Sans Regular, Medium, SemiBold and Bold; DejaVu Sans and Sans Bold as the base family,
-/// because GPUI resolves its system UI font before the theme names Plex and panics without a face
-/// for it; DejaVu Sans Mono for code (licence in `fonts/LICENSE`).
-const FONTS: [&[u8]; 7] = [
-    include_bytes!("../fonts/IBMPlexSans-400.ttf"),
-    include_bytes!("../fonts/IBMPlexSans-500.ttf"),
-    include_bytes!("../fonts/IBMPlexSans-600.ttf"),
-    include_bytes!("../fonts/IBMPlexSans-700.ttf"),
-    include_bytes!("../fonts/DejaVuSans.ttf"),
-    include_bytes!("../fonts/DejaVuSans-Bold.ttf"),
-    include_bytes!("../fonts/DejaVuSansMono.ttf"),
-];
-
-/// Opens the viewer in the page. Host duties as `gc-showcase` documents them: init the Kit,
-/// select the theme, open the (one, page-filling) window, and wrap the viewer in the Kit's `Root`.
+/// Opens the viewer in the page. Host duties as `gc-showcase` documents them: register the font
+/// bundle, init the Kit, select the theme mode (the viewer applies the default theme in it), open
+/// the (one, page-filling) window, and wrap the viewer in the Kit's `Root`.
 #[wasm_bindgen]
 pub fn start() -> Result<(), JsValue> {
     gpui_kit::platform::web_init();
@@ -47,12 +30,10 @@ pub fn start() -> Result<(), JsValue> {
         .with_assets(icons)
         .run(move |cx| {
             cx.text_system()
-                .add_fonts(FONTS.iter().map(|font| Cow::Borrowed(*font)).collect())
-                .expect("the embedded fonts load");
+                .add_fonts(gc_themes::fonts())
+                .expect("the bundled fonts load");
             gpui_kit::init(cx);
             Theme::change(ThemeMode::Light, None, cx);
-            // The theme modes name no family, so switching modes keeps it.
-            Theme::update(cx, |theme| theme.font_family = UI_FONT.into());
 
             cx.spawn(async move |cx| {
                 while icon_ready.recv().await.is_ok() {
@@ -75,6 +56,7 @@ pub fn start() -> Result<(), JsValue> {
                     Viewer::new(
                         gc_gallery::all,
                         gc_gallery::component_categories,
+                        gc_gallery::theme_board,
                         thumbnails,
                         window,
                         cx,

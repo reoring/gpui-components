@@ -226,13 +226,27 @@ pub fn component_categories() -> Vec<(&'static str, Vec<&'static str>)> {
     ]
 }
 
+/// Showcase ids that show a theme off, in display order: a spread of surfaces, text, form
+/// controls, semantic colours and charts. Hosts with a theme page mount these live.
+pub fn theme_board() -> Vec<&'static str> {
+    vec![
+        "dashboard-page",
+        "sign-in-page",
+        "settings-form",
+        "chat-panel",
+        "alert-variants",
+        "button-variants",
+        "data-table-page",
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
     use gc_showcase::Subject;
 
-    use super::{all, component_categories};
+    use super::{all, component_categories, theme_board};
 
     #[test]
     fn every_showcased_component_is_in_exactly_one_category() {
@@ -258,5 +272,14 @@ mod tests {
         let titles: BTreeSet<&str> = categories.iter().map(|(title, _)| *title).collect();
         assert_eq!(titles.len(), categories.len());
         assert!(categories.iter().all(|(_, names)| !names.is_empty()));
+    }
+
+    #[test]
+    fn the_theme_board_names_registered_showcases_once() {
+        let ids: BTreeSet<&str> = all().iter().map(|showcase| showcase.id).collect();
+        let board = theme_board();
+        let unique: BTreeSet<&str> = board.iter().copied().collect();
+        assert_eq!(unique.len(), board.len());
+        assert!(unique.is_subset(&ids), "{:?}", unique.difference(&ids));
     }
 }

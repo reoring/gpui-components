@@ -110,15 +110,21 @@ pub(crate) struct Library {
     pub components_by_title: Vec<usize>,
     /// The template categories that have a template, in `gc_templates::CATEGORIES` order.
     pub template_categories: Vec<&'static str>,
+    /// The showcases the Themes page mounts live, as indices into [`Library::showcases`], in
+    /// the order the host lists them.
+    pub board: Vec<usize>,
 }
 
 impl Library {
     /// `categories` is category title → component names, as `gc_gallery::component_categories`
-    /// answers. A showcase whose template is not in `TEMPLATES` belongs to no entry; a category
-    /// name without a showcase is skipped.
+    /// answers; `board` is showcase ids, as `gc_gallery::theme_board` answers. A showcase whose
+    /// template is not in `TEMPLATES` belongs to no entry; a category name without a showcase is
+    /// skipped. The board skips an unknown id and an overlay template's showcase, which would
+    /// cover the whole window instead of its own place on the board.
     pub fn new(
         showcases: Vec<Showcase>,
         categories: Vec<(&'static str, Vec<&'static str>)>,
+        board: Vec<&'static str>,
     ) -> Self {
         let mut entries: Vec<Entry> = TEMPLATES
             .iter()
@@ -192,6 +198,17 @@ impl Library {
                     .any(|entry| entry.is_template() && entry.category == *category)
             })
             .collect();
+        let board = board
+            .into_iter()
+            .filter_map(|id| showcases.iter().position(|showcase| showcase.id == id))
+            .filter(|&ix| match showcases[ix].subject {
+                Subject::Template(id) => TEMPLATES
+                    .iter()
+                    .find(|template| template.id == id)
+                    .is_none_or(|template| !matches!(template.kind, TemplateKind::Overlay)),
+                Subject::Component(_) => true,
+            })
+            .collect();
 
         Self {
             showcases,
@@ -199,7 +216,15 @@ impl Library {
             component_sections,
             components_by_title,
             template_categories,
+            board,
         }
+    }
+
+    /// The entry whose detail page shows showcase `ix`.
+    pub fn entry_of(&self, ix: usize) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|entry| entry.showcases.contains(&ix))
     }
 
     /// The showcase a card of `entry` previews: its first.
@@ -332,6 +357,7 @@ mod tests {
                 showcase("e", Subject::Template("not-a-template")),
             ],
             Vec::new(),
+            Vec::new(),
         );
         assert_eq!(library.template_entries().count(), TEMPLATES.len());
         assert_eq!(library.entries[0].showcases, [1]);
@@ -363,6 +389,7 @@ mod tests {
                 ("Empty", vec!["NotShowcased"]),
                 ("Selection", vec!["Switch", "alert"]),
             ],
+            Vec::new(),
         );
         let title = |entry: usize| library.entries[entry].title();
         let sections: Vec<(&str, Vec<&str>)> = library
@@ -398,6 +425,7 @@ mod tests {
         let library = Library::new(
             vec![showcase("a", Subject::Component("Button"))],
             vec![("Action", vec!["Button"])],
+            Vec::new(),
         );
         let line = |id: &str| {
             let entry = library
@@ -417,11 +445,27 @@ mod tests {
 
     #[test]
     fn template_categories_follow_the_vocabulary_order() {
-        let library = Library::new(Vec::new(), Vec::new());
+        let library = Library::new(Vec::new(), Vec::new(), Vec::new());
         let expected: Vec<&str> = gc_templates::CATEGORIES.to_vec();
         assert_eq!(library.template_categories, expected);
         for entry in library.template_entries() {
             assert!(expected.contains(&library.entries[entry].category));
         }
+    }
+
+    #[test]
+    fn the_board_keeps_the_host_order_without_unknown_ids_or_overlays() {
+        let library = Library::new(
+            vec![
+                showcase("buttons", Subject::Component("Button")),
+                showcase("palette", Subject::Template("command-palette")),
+                showcase("settings", Subject::Template("settings-page")),
+            ],
+            Vec::new(),
+            vec!["settings", "missing", "palette", "buttons"],
+        );
+        assert_eq!(library.board, [2, 0]);
+        let settings = library.entry_of(2).unwrap();
+        assert_eq!(library.entries[settings].title(), "Settings page");
     }
 }

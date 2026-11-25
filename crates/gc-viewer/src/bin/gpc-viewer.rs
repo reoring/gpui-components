@@ -96,13 +96,23 @@ fn default_thumbnails() -> PathBuf {
 }
 
 /// Runs the windowed app until the window closes. Host duties as `gc-showcase` documents them:
-/// init the Kit, select the theme, open the window, and wrap the viewer in the Kit's `Root`.
+/// register the font bundle, init the Kit, select the theme mode (the viewer applies the
+/// default theme in it), open the window, and wrap the viewer in the Kit's `Root`.
 fn open(theme: ThemeArg, thumbnails: PathBuf) -> Result<(), GpcError> {
     let failure: Rc<RefCell<Option<GpcError>>> = Rc::default();
     let failed = failure.clone();
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
+            let fonts = cx
+                .text_system()
+                .add_fonts(gc_themes::fonts())
+                .map_err(|err| {
+                    GpcError::new(
+                        ErrorCode::Unknown,
+                        format!("cannot register the bundled fonts: {err:#}"),
+                    )
+                });
             gpui_kit::init(cx);
             let mode = match theme {
                 ThemeArg::Light => ThemeMode::Light,
@@ -124,7 +134,9 @@ fn open(theme: ThemeArg, thumbnails: PathBuf) -> Result<(), GpcError> {
             };
             // Without a display server GPUI's Linux platform falls back to headless windows,
             // which nobody would see: fail instead of running invisibly.
-            let opened = if cx.compositor_name() == "headless" {
+            let opened = if let Err(err) = fonts {
+                Err(err)
+            } else if cx.compositor_name() == "headless" {
                 Err(GpcError::new(
                     ErrorCode::DisplayUnavailable,
                     "cannot open the viewer: no display server (set DISPLAY or WAYLAND_DISPLAY)",
@@ -136,6 +148,7 @@ fn open(theme: ThemeArg, thumbnails: PathBuf) -> Result<(), GpcError> {
                         Viewer::new(
                             gc_gallery::all,
                             gc_gallery::component_categories,
+                            gc_gallery::theme_board,
                             thumbnails,
                             window,
                             cx,

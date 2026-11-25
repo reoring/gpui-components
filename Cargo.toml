@@ -12,6 +12,7 @@ publish = false
 # internal crates (add an entry here when a crate is created; see docs/DESIGN.md §4)
 gc-contract = { path = "crates/gc-contract" }
 gc-showcase = { path = "crates/gc-showcase" }
+gc-docs = { path = "crates/gc-docs" }
 gc-gallery = { path = "crates/gc-gallery" }
 gc-templates = { path = "crates/gc-templates" }
 gc-themes = { path = "crates/gc-themes" }

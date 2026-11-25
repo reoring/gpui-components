@@ -18,7 +18,7 @@ use gc_showcase::gpui_kit::{
 };
 
 use crate::library::{Library, variant_label};
-use crate::pages::surface;
+use crate::pages::{live_frame, surface};
 
 /// Widest the summary runs before it wraps.
 const SUMMARY_MAX_WIDTH: f32 = 44.;
@@ -192,21 +192,9 @@ impl Render for Detail {
                 );
 
         let example = match (&self.view, self.active) {
-            (Some(view), Some(ix)) => {
-                let (width, height) = library.showcases[ix].size;
-                div()
-                    .w(px(width as f32))
-                    .max_w_full()
-                    .h(px(height as f32))
-                    .flex_none()
-                    .relative()
-                    .overflow_hidden()
-                    .rounded(theme.radius_lg)
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.background)
-                    .child(view.clone())
-            }
+            (Some(view), Some(ix)) => live_frame(library.showcases[ix].size, cx)
+                .max_w_full()
+                .child(view.clone()),
             _ => div()
                 .py_16()
                 .text_sm()

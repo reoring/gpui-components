@@ -1,5 +1,6 @@
 //! The site's pages: the top bar, the components sidebar, the two grid pages with their heroes
-//! and cards, and the frame of the detail page.
+//! and cards, and the frame of the detail page. The Themes page is in `themes`, the Docs page in
+//! `docs`.
 
 use gc_showcase::gpui_kit::assets::IconName;
 use gc_showcase::gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -9,20 +10,22 @@ use gc_showcase::gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_f
 use gc_showcase::gpui_kit::prelude::FluentBuilder as _;
 use gc_showcase::gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, ScrollHandle, SharedString,
+    IntoElement, ParentElement as _, Pixels, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, div, img, point, px, relative, size,
 };
 
-use crate::thumbnail::{Thumbnail, fit, is_opaque, natural_size};
+use crate::thumbnail::{Thumbnail, Thumbnails, fit, is_opaque, natural_size};
 use crate::{Page, Viewer};
 
 const TOP_BAR_HEIGHT: f32 = 60.;
-const SIDEBAR_WIDTH: f32 = 272.;
+pub(crate) const SIDEBAR_WIDTH: f32 = 272.;
 /// Narrower windows hide the sidebar; the grid keeps every component.
 const SIDEBAR_MIN_WINDOW: f32 = 960.;
+/// Narrower windows leave the Kit version out of the top bar, so the navigation keeps its room.
+const VERSION_MIN_WINDOW: f32 = 1120.;
 const SIDEBAR_ROW_HEIGHT: f32 = 34.;
 /// Space between the main column's content and the window or sidebar edge.
-const PAGE_PADDING: f32 = 40.;
+pub(crate) const PAGE_PADDING: f32 = 40.;
 const CONTENT_MAX_WIDTH: f32 = 1240.;
 /// Below this content width the grids have two columns instead of three.
 const THREE_COLUMNS_MIN: f32 = 760.;
@@ -35,6 +38,8 @@ const TILE_PADDING: f32 = 24.;
 /// Space around a template's page inside its frame.
 const FRAME_PADDING: f32 = 12.;
 const HERO_TITLE_SIZE: f32 = 52.;
+/// Widest a hero's description runs before it wraps.
+const HERO_TEXT_MAX_WIDTH: f32 = 680.;
 const SECTION_TITLE_SIZE: f32 = 24.;
 const MARK_SIZE: f32 = 26.;
 /// What a hero's first pill shows: how to add the Kit to an application.
@@ -42,13 +47,13 @@ const INSTALL: &str = "cargo add gpui-kit";
 
 /// How wide the grid's cards are in a main column `main` wide.
 #[derive(Clone, Copy)]
-struct Grid {
+pub(crate) struct Grid {
     columns: usize,
     card_width: Pixels,
 }
 
 impl Grid {
-    fn new(main: Pixels) -> Self {
+    pub(crate) fn new(main: Pixels) -> Self {
         let content = (main - px(2. * PAGE_PADDING)).min(px(CONTENT_MAX_WIDTH));
         let columns = if content >= px(THREE_COLUMNS_MIN) {
             3
@@ -67,7 +72,7 @@ impl Grid {
     }
 
     /// `cards` in rows; a short last row keeps the card width with empty cells.
-    fn rows(&self, cards: Vec<AnyElement>) -> Div {
+    pub(crate) fn rows(&self, cards: Vec<AnyElement>) -> Div {
         let mut cards = cards.into_iter().peekable();
         let mut rows = Vec::new();
         while cards.peek().is_some() {
@@ -102,8 +107,8 @@ impl Viewer {
         let viewport = window.viewport_size().width;
         let with_sidebar = viewport >= px(SIDEBAR_MIN_WINDOW)
             && match self.page {
-                Page::Components => true,
-                Page::Templates => false,
+                Page::Docs | Page::Components => true,
+                Page::Templates | Page::Themes => false,
                 Page::Detail(entry) => !self.library.entries[entry].is_template(),
             };
         let main_width = if with_sidebar {
@@ -113,7 +118,14 @@ impl Viewer {
         };
         let grid = Grid::new(main_width);
 
+        // The Docs page's outline stays beside the scrolled article, over the main column.
+        let mut aside = None;
         let (scroll, content): (ScrollHandle, AnyElement) = match self.page {
+            Page::Docs => {
+                let (article, outline) = self.docs_page(main_width, !with_sidebar, cx);
+                aside = outline;
+                (self.guide.scroll.clone(), article)
+            }
             Page::Components => (
                 self.components_scroll.clone(),
                 self.components_page(grid, window, cx).into_any_element(),
@@ -121,6 +133,11 @@ impl Viewer {
             Page::Templates => (
                 self.templates_scroll.clone(),
                 self.templates_page(grid, window, cx).into_any_element(),
+            ),
+            // The board runs the full width of the main column, past the content's width.
+            Page::Themes => (
+                self.themes_scroll.clone(),
+                self.themes_page(main_width, window, cx).into_any_element(),
             ),
             Page::Detail(_) => (
                 self.detail_scroll.clone(),
@@ -134,29 +151,29 @@ impl Viewer {
             .h_full()
             .overflow_y_scroll()
             .track_scroll(&scroll)
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(CONTENT_MAX_WIDTH + 2. * PAGE_PADDING))
-                    .mx_auto()
-                    .px(px(PAGE_PADDING))
-                    .pb_24()
-                    .child(content),
-            );
+            .map(|main| match self.page {
+                Page::Themes | Page::Docs => main.child(content),
+                _ => main.child(content_column().pb_24().child(content)),
+            });
 
         v_flex()
             .size_full()
             .bg(background)
             .text_color(foreground)
             .font_family(font)
-            .child(self.top_bar(cx))
+            .child(self.top_bar(viewport >= px(VERSION_MIN_WINDOW), cx))
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .items_start()
-                    .when(with_sidebar, |row| row.child(self.sidebar(cx)))
+                    .when(with_sidebar, |row| {
+                        row.child(match self.page {
+                            Page::Docs => self.docs_sidebar(cx),
+                            _ => self.sidebar(cx),
+                        })
+                    })
                     .child(
                         div()
                             .relative()
@@ -164,18 +181,18 @@ impl Viewer {
                             .min_w_0()
                             .h_full()
                             .child(main)
+                            .children(aside)
                             .vertical_scrollbar(&scroll),
                     ),
             )
     }
 
-    fn top_bar(&self, cx: &mut Context<Self>) -> Div {
+    fn top_bar(&self, with_version: bool, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let current = match self.page {
-            Page::Components => Page::Components,
-            Page::Templates => Page::Templates,
             Page::Detail(entry) if self.library.entries[entry].is_template() => Page::Templates,
             Page::Detail(_) => Page::Components,
+            page => page,
         };
         let link = |id: &'static str, label: &'static str, page: Page, cx: &mut Context<Self>| {
             let theme = cx.theme();
@@ -200,6 +217,7 @@ impl Viewer {
         };
         let dark = theme.is_dark();
         let (muted, border) = (theme.muted_foreground, theme.border);
+        let theme_menu = self.theme_menu(cx);
 
         h_flex()
             .flex_none()
@@ -219,28 +237,34 @@ impl Viewer {
                 h_flex()
                     .flex_none()
                     .gap_2()
+                    .child(link("nav-docs", "Docs", Page::Docs, cx))
                     .child(link("nav-components", "Components", Page::Components, cx))
-                    .child(link("nav-templates", "Templates", Page::Templates, cx)),
+                    .child(link("nav-templates", "Templates", Page::Templates, cx))
+                    .child(link("nav-themes", "Themes", Page::Themes, cx)),
             )
             .child(
                 h_flex()
                     .flex_1()
                     .justify_end()
-                    .gap_3()
+                    .gap_2()
+                    .when(with_version, |end| {
+                        end.child(
+                            div()
+                                .pr_1()
+                                .text_sm()
+                                .text_color(muted)
+                                .child(format!("GPUI Kit {}", gc_contract::KIT_VERSION)),
+                        )
+                    })
+                    .children(theme_menu)
                     .child(
-                        div()
-                            .text_sm()
-                            .text_color(muted)
-                            .child(format!("GPUI Kit {}", gc_contract::KIT_VERSION)),
-                    )
-                    .child(
-                        Button::new("theme")
+                        Button::new("mode")
                             .ghost()
                             .icon(if dark { IconName::Sun } else { IconName::Moon })
-                            .tooltip(if dark { "Light theme" } else { "Dark theme" })
-                            .on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_theme(cx)),
-                            ),
+                            .tooltip(if dark { "Light mode" } else { "Dark mode" })
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.toggle_mode(window, cx)
+                            })),
                     ),
             )
     }
@@ -249,26 +273,9 @@ impl Viewer {
         let theme = cx.theme();
         let selected = match self.page {
             Page::Detail(entry) => Some(entry),
-            Page::Components | Page::Templates => None,
+            Page::Docs | Page::Components | Page::Templates | Page::Themes => None,
         };
-        let row = |id: (&'static str, usize), label: SharedString, active: bool, cx: &App| {
-            let theme = cx.theme();
-            div()
-                .id(id)
-                .h(px(SIDEBAR_ROW_HEIGHT))
-                .flex_none()
-                .flex()
-                .items_center()
-                .px_3()
-                .rounded(theme.radius)
-                .text_sm()
-                .cursor_pointer()
-                .when(active, |row| {
-                    row.bg(theme.secondary).font_weight(FontWeight::MEDIUM)
-                })
-                .when(!active, |row| row.hover(|row| row.bg(theme.secondary)))
-                .child(div().truncate().child(label))
-        };
+        let row = sidebar_row;
 
         let matches = self.matching_components();
         let mut rows: Vec<AnyElement> = vec![
@@ -544,15 +551,20 @@ impl Viewer {
         let Some(cover) = self.library.cover(entry) else {
             return note("No showcase yet".into(), None, cx).into_any_element();
         };
-        match self.thumbnails.load(cover.id, theme.is_dark(), window, cx) {
+        let Some(theme_id) = self.theme_id() else {
+            return note("No theme registered".into(), None, cx).into_any_element();
+        };
+        match self
+            .thumbnails
+            .load(theme_id, cover.id, theme.is_dark(), window, cx)
+        {
             Thumbnail::Loading => div().into_any_element(),
             Thumbnail::Missing => note(
                 "Preview not built".into(),
                 Some(format!(
-                    "{}{}-{}.png (scripts/build-web.sh renders it)",
+                    "{}{} (scripts/build-web.sh renders it)",
                     self.thumbnails.location(),
-                    cover.id,
-                    if theme.is_dark() { "dark" } else { "light" }
+                    Thumbnails::file(theme_id, cover.id, theme.is_dark()),
                 )),
                 cx,
             )
@@ -570,7 +582,33 @@ impl Viewer {
     }
 }
 
-/// The product mark: a rounded square of four dots in the theme's primary colours.
+/// A row of a page's sidebar: `label` on one line, marked when `active`.
+pub(crate) fn sidebar_row(
+    id: (&'static str, usize),
+    label: SharedString,
+    active: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    div()
+        .id(id)
+        .h(px(SIDEBAR_ROW_HEIGHT))
+        .flex_none()
+        .flex()
+        .items_center()
+        .px_3()
+        .rounded(theme.radius)
+        .text_sm()
+        .cursor_pointer()
+        .when(active, |row| {
+            row.bg(theme.secondary).font_weight(FontWeight::MEDIUM)
+        })
+        .when(!active, |row| row.hover(|row| row.bg(theme.secondary)))
+        .child(div().truncate().child(label))
+}
+
+/// The product mark: a square of four dots in the theme's primary colours, its corners a little
+/// rounder than the theme's controls.
 fn mark(cx: &App) -> Div {
     let theme = cx.theme();
     let dot = || div().size_1p5().rounded_full().bg(theme.primary_foreground);
@@ -580,10 +618,19 @@ fn mark(cx: &App) -> Div {
         .items_center()
         .justify_center()
         .gap(px(3.))
-        .rounded(px(7.))
+        .rounded((theme.radius * 1.2).min(px(MARK_SIZE / 2.)))
         .bg(theme.primary)
         .child(h_flex().gap(px(3.)).child(dot()).child(dot()))
         .child(h_flex().gap(px(3.)).child(dot()).child(dot()))
+}
+
+/// A page's content column: the main column's width up to the content's, centred, padded.
+pub(crate) fn content_column() -> Div {
+    div()
+        .w_full()
+        .max_w(px(CONTENT_MAX_WIDTH + 2. * PAGE_PADDING))
+        .mx_auto()
+        .px(px(PAGE_PADDING))
 }
 
 /// A grid page's centred heading: title, one line of description, and the `gpc` command for
@@ -603,6 +650,20 @@ fn hero(title: &'static str, description: String, command: &'static str, cx: &Ap
             .when(!filled, |pill| pill.bg(theme.secondary))
             .child(text)
     };
+    let actions = h_flex()
+        .gap_3()
+        .child(pill(INSTALL, true))
+        .child(pill(command, false));
+    hero_frame(title, description, actions, cx)
+}
+
+/// A page's centred heading: title, description, and `actions` under them.
+pub(crate) fn hero_frame(
+    title: &'static str,
+    description: String,
+    actions: impl IntoElement,
+    cx: &App,
+) -> Div {
     v_flex()
         .items_center()
         .gap_4()
@@ -617,18 +678,13 @@ fn hero(title: &'static str, description: String, command: &'static str, cx: &Ap
         )
         .child(
             div()
+                .max_w(px(HERO_TEXT_MAX_WIDTH))
                 .text_lg()
-                .text_color(theme.muted_foreground)
+                .text_color(cx.theme().muted_foreground)
                 .text_center()
                 .child(description),
         )
-        .child(
-            h_flex()
-                .pt_2()
-                .gap_3()
-                .child(pill(INSTALL, true))
-                .child(pill(command, false)),
-        )
+        .child(div().pt_2().child(actions))
 }
 
 /// The soft surface previews sit on: the theme's quietest filled colour, a step off the page
@@ -636,6 +692,32 @@ fn hero(title: &'static str, description: String, command: &'static str, cx: &Ap
 /// The Kit has no token by that name; its tab bar background is that colour in both modes.
 pub(crate) fn surface(cx: &App) -> Hsla {
     cx.theme().tab_bar
+}
+
+/// The frame a showcase is mounted live in, `size` being the showcase's own: bordered, rounded
+/// like the theme's large surfaces, on the theme's background. GPUI clips a child to the
+/// frame's rectangle, not to its rounded corners, so the showcase is inset just far enough that
+/// its square corners stay inside them; the inset shows the showcase's own background colour.
+pub(crate) fn live_frame(size: (u32, u32), cx: &App) -> Div {
+    let theme = cx.theme();
+    let inset = live_frame_inset(cx);
+    div()
+        .flex_none()
+        .w(px(size.0 as f32) + inset * 2.)
+        .h(px(size.1 as f32) + inset * 2.)
+        .p(inset)
+        .relative()
+        .overflow_hidden()
+        .rounded(theme.radius_lg)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.background)
+}
+
+/// How far [`live_frame`] insets its showcase: where a square corner meets a corner arc of the
+/// theme's large radius `r`, `r (1 - 1/√2)` along each edge.
+pub(crate) fn live_frame_inset(cx: &App) -> Pixels {
+    (cx.theme().radius_lg * (1. - std::f32::consts::FRAC_1_SQRT_2)).ceil()
 }
 
 fn divider(cx: &App) -> Div {

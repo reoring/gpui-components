@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Build the browser viewer and assemble a complete static site in the git-ignored out/web:
-# index.html, pkg/ (wasm-bindgen output and the embedded fonts' licences), assets/icons/ (the
-# Kit's icons, downloaded on demand, with their Lucide licence) and assets/thumbs/ (the card
-# previews: the first showcase of every template and component, rendered off screen by
-# gpc-render in both themes and reduced to card size).
+# index.html, pkg/ (wasm-bindgen output and the licences of the font bundle it embeds),
+# assets/icons/ (the Kit's icons, downloaded on demand, with their Lucide licence) and
+# assets/thumbs/<theme>/ (the card previews: the first showcase of every template and component,
+# rendered off screen by gpc-render in every registered theme and both modes, reduced to card
+# size).
 # Serve out/ or out/web with any static file server. Rerunning replaces the site.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 root=$PWD
 site="$root/out/web"
-# Raw renders, kept between runs: a render is redone only when gpc-render is newer than it.
+# Raw renders, `<theme>/<showcase>-<mode>.png`, kept between runs: a render is redone only when
+# gpc-render (which embeds the themes) is newer than it.
 renders="$root/out/web-renders"
 target=wasm32-unknown-unknown
 target_dir="$root/target"
@@ -38,34 +40,43 @@ start=$(date +%s%N)
 "$root/scripts/cargo.sh" build -p gc-viewer-web --target "$target" --release
 end=$(date +%s%N)
 wasm="$target_dir/$target/release/gc_viewer_web.wasm"
+# One package per invocation, so each resolves the features it is built with everywhere else.
 "$root/scripts/cargo.sh" build -p gpc-render
+"$root/scripts/cargo.sh" build -p gc-cli
 render="$target_dir/debug/gpc-render"
 
-# The first showcase of every subject, in registry order: what a card shows.
+# The registered themes the viewer offers (`gc_themes::docs()`, as `gpc theme` lists them), and
+# the first showcase of every subject, in registry order: what a card shows.
 mkdir -p "$renders"
+"$target_dir/debug/gpc" theme --json | jq -er '.data.themes[].id' > "$renders/themes.txt"
 "$render" --list --json |
     jq -e '.data.showcases | to_entries | group_by(.value.subject | tostring) | map(min_by(.key))
         | sort_by(.key) | map({id: .value.id, subject: (.value.subject | keys[0])})' \
         > "$renders/first.json"
+# Every render a card needs: `<theme> <showcase> <mode>` lines.
+wanted() {
+    while IFS= read -r pack; do
+        jq -r '.[].id' "$renders/first.json" | while IFS= read -r id; do
+            printf '%s %s light\n%s %s dark\n' "$pack" "$id" "$pack" "$id"
+        done
+    done < "$renders/themes.txt"
+}
 thumbs_start=$(date +%s%N)
-jq -r '.[].id' "$renders/first.json" | while IFS= read -r id; do
-    for theme in light dark; do
-        png="$renders/$id-$theme.png"
-        [[ -f "$png" && "$png" -nt "$render" ]] || printf '%s %s\n' "$id" "$theme"
-    done
-done | RENDER="$render" RENDERS="$renders" xargs -r -P "$(( $(nproc) > 8 ? 4 : 2 ))" -n 2 sh -c \
-    '"$RENDER" "$0" --theme "$1" --out "$RENDERS/$0-$1.png" > /dev/null 2>&1' || true
+wanted | while read -r pack id mode; do
+    png="$renders/$pack/$id-$mode.png"
+    [[ -f "$png" && "$png" -nt "$render" ]] || printf '%s %s %s\n' "$pack" "$id" "$mode"
+done | RENDER="$render" RENDERS="$renders" xargs -r -P "$(( $(nproc) > 8 ? 4 : 2 ))" -n 3 sh -c \
+    'mkdir -p "$RENDERS/$0" && "$RENDER" "$1" --theme "$2" --pack "$0" --out "$RENDERS/$0/$1-$2.png" > /dev/null 2>&1' || true
 # xargs hides which render failed; check every file instead.
-jq -r '.[].id' "$renders/first.json" | while IFS= read -r id; do
-    for theme in light dark; do
-        png="$renders/$id-$theme.png"
-        [[ -f "$png" && "$png" -nt "$render" ]] || {
-            printf 'gpc-render %s --theme %s failed:\n' "$id" "$theme" >&2
-            "$render" "$id" --theme "$theme" --out "$png" >&2
-            exit 1
-        }
-    done
+wanted | while read -r pack id mode; do
+    png="$renders/$pack/$id-$mode.png"
+    [[ -f "$png" && "$png" -nt "$render" ]] || {
+        printf 'gpc-render %s --theme %s --pack %s failed:\n' "$id" "$mode" "$pack" >&2
+        "$render" "$id" --theme "$mode" --pack "$pack" --out "$png" >&2
+        exit 1
+    }
 done
+renders_end=$(date +%s%N)
 
 # Assemble beside the live site, then swap, so a server never sees half a site.
 staging="$root/out/web.staging"
@@ -75,15 +86,16 @@ mkdir -p "$staging/pkg" "$staging/assets/thumbs"
 cp crates/gc-viewer-web/www/index.html "$staging/index.html"
 cp -R "$icons" "$staging/assets/icons"
 chmod -R u+w "$staging/assets/icons"
-# Both licences require their notice in every copy: the icons beside them, the fonts (inside the
-# wasm module) beside pkg/.
+# The licences require their notice in every copy: the icons beside them, the font bundle
+# (inside the wasm module) beside pkg/, as `LICENSE-<family>-FONTS`.
 cp "$lucide_licence" "$staging/assets/icons/LICENSE-LUCIDE"
-cp crates/gc-viewer-web/fonts/LICENSE "$staging/pkg/LICENSE-DEJAVU-FONTS"
-cp crates/gc-viewer-web/fonts/LICENSE-IBM-PLEX "$staging/pkg/LICENSE-IBM-PLEX-FONTS"
+for licence in crates/gc-themes/fonts/LICENSE-*; do
+    cp "$licence" "$staging/pkg/$(basename -- "$licence")-FONTS"
+done
 
-# Card previews, `<showcase-id>-<light|dark>.png`, drawn by gc-viewer at half their pixel size.
-# When a render's edges are the plain stage colour it is cut to its content: a template's page
-# keeps its own background, a component's stage colour is made transparent from the edges
+# Card previews, `<theme>/<showcase-id>-<light|dark>.png`, drawn by gc-viewer at half their pixel
+# size. When a render's edges are the plain stage colour it is cut to its content: a template's
+# page keeps its own background, a component's stage colour is made transparent from the edges
 # inwards so the card's own tile shows around it. A render drawn as a scene (a dialog or sheet
 # over a dimmed page) is kept whole. Templates are fitted into TEMPLATE_BOX logical pixels,
 # components into COMPONENT_BOX at most COMPONENT_MAX of their real size. Palette PNGs: these are
@@ -100,6 +112,7 @@ MARGIN = {"template": 4 * RENDER_SCALE, "component": 8 * RENDER_SCALE}  # kept a
 CUT = 12  # channel difference from the stage colour that still counts as stage
 renders, out = Path(sys.argv[1]), Path(sys.argv[2])
 first = json.loads((renders / "first.json").read_text())
+packs = (renders / "themes.txt").read_text().split()
 
 
 def edge_colours(image):
@@ -108,20 +121,21 @@ def edge_colours(image):
     return {colour for box in strips for _, colour in image.crop(box).getcolors(2 * (w + h))}
 
 
-def stage_colour(theme):
+def stage_colour(pack, mode):
     """The colour of a plain showcase stage: the most common uniform edge among components."""
     counts = collections.Counter()
     for item in first:
         if item["subject"] == "component":
-            edges = edge_colours(Image.open(renders / f"{item['id']}-{theme}.png").convert("RGBA"))
+            image = Image.open(renders / pack / f"{item['id']}-{mode}.png").convert("RGBA")
+            edges = edge_colours(image)
             if len(edges) == 1:
                 counts.update(edges)
     return counts.most_common(1)[0][0]
 
 
 def reduce(job):
-    item, theme, stage = job
-    image = Image.open(renders / f"{item['id']}-{theme}.png").convert("RGBA")
+    item, pack, mode, stage = job
+    image = Image.open(renders / pack / f"{item['id']}-{mode}.png").convert("RGBA")
     kind = item["subject"]
     plain = edge_colours(image) == {stage}
     if kind == "template":
@@ -144,13 +158,15 @@ def reduce(job):
     if plain and kind == "component":
         ImageDraw.floodfill(image, (0, 0), (0, 0, 0, 0), thresh=4 * CUT)
     palette = image.quantize(256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
-    palette.save(out / f"{item['id']}-{theme}.png", optimize=True)
+    palette.save(out / pack / f"{item['id']}-{mode}.png", optimize=True)
 
 
-stages = {theme: stage_colour(theme) for theme in ("light", "dark")}
-jobs = [(item, theme, stages[theme]) for theme in stages for item in first]
+variants = [(pack, mode) for pack in packs for mode in ("light", "dark")]
+for pack in packs:
+    (out / pack).mkdir()
 with Pool() as pool:
-    pool.map(reduce, jobs)
+    stages = dict(zip(variants, pool.starmap(stage_colour, variants)))
+    pool.map(reduce, [(item, *variant, stages[variant]) for variant in variants for item in first])
 PY
 thumbs_end=$(date +%s%N)
 
@@ -162,9 +178,9 @@ rm -rf -- "$site.old"
 size=$(stat -c %s "$site/pkg/gc_viewer_web_bg.wasm")
 thumbs=$(find "$site/assets/thumbs" -name '*.png' | wc -l)
 thumb_bytes=$(du -sb "$site/assets/thumbs" | cut -f1)
-printf 'Built %s: wasm %s bytes (%.1f MiB), cargo build %.1fs, %s icons, %s thumbnails %s bytes (%.1f MiB, %.1fs)\n' \
-    "$site" "$size" "$(awk -v s="$size" 'BEGIN { print s / 1048576 }')" \
-    "$(awk -v a="$start" -v b="$end" 'BEGIN { print (b - a) / 1e9 }')" \
-    "$(find "$site/assets/icons" -name '*.svg' | wc -l)" \
+seconds() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.1f", (b - a) / 1e9 }'; }
+printf 'Built %s: wasm %s bytes (%.1f MiB), cargo build %ss, %s icons, %s themes, %s thumbnails %s bytes (%.1f MiB; renders %ss, reduction %ss)\n' \
+    "$site" "$size" "$(awk -v s="$size" 'BEGIN { print s / 1048576 }')" "$(seconds "$start" "$end")" \
+    "$(find "$site/assets/icons" -name '*.svg' | wc -l)" "$(wc -l < "$renders/themes.txt")" \
     "$thumbs" "$thumb_bytes" "$(awk -v s="$thumb_bytes" 'BEGIN { print s / 1048576 }')" \
-    "$(awk -v a="$thumbs_start" -v b="$thumbs_end" 'BEGIN { print (b - a) / 1e9 }')"
+    "$(seconds "$thumbs_start" "$renders_end")" "$(seconds "$renders_end" "$thumbs_end")"

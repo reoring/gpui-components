@@ -11,9 +11,13 @@ name = "gpc-viewer"
 path = "src/bin/gpc-viewer.rs"
 
 [dependencies]
+# The guide the Docs page shows.
+gc-docs.workspace = true
 gc-contract.workspace = true
 gc-showcase.workspace = true
 gc-templates = { workspace = true, features = ["views"] }
+# The themes the site is shown in; `fonts` embeds the bundle the hosts register.
+gc-themes = { workspace = true, features = ["fonts"] }
 # The binary's registry; the library receives a `Registry` and never names a showcase.
 gc-gallery.workspace = true
 clap.workspace = true

@@ -1,9 +1,9 @@
-//! Card previews: a PNG of an entry's first showcase per theme mode,
-//! `<showcase-id>-<light|dark>.png`, rendered off screen by `gpc-render` and reduced to card size
-//! by `scripts/build-web.sh`. The images are drawn at half their pixel size, so they stay sharp on
-//! a display of scale 2. A component's image is transparent around the component when it was
-//! drawn on the plain stage, so the card's tile shows through; a scene (a dialog over a page) is
-//! opaque to its corners.
+//! Card previews: a PNG of an entry's first showcase per registered theme and mode,
+//! `<theme-id>/<showcase-id>-<light|dark>.png`, rendered off screen by `gpc-render --pack` and
+//! reduced to card size by `scripts/build-web.sh`, so the cards show the theme the site is in.
+//! The images are drawn at half their pixel size, so they stay sharp on a display of scale 2. A
+//! component's image is transparent around the component when it was drawn on the plain stage,
+//! so the card's tile shows through; a scene (a dialog over a page) is opaque to its corners.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,24 +29,34 @@ pub(crate) enum Thumbnail {
 }
 
 impl Thumbnails {
-    fn resource(&self, showcase: &str, dark: bool) -> Resource {
-        let file = format!("{showcase}-{}.png", if dark { "dark" } else { "light" });
+    /// The preview's path below the directory or URL.
+    pub(crate) fn file(theme: &str, showcase: &str, dark: bool) -> String {
+        format!(
+            "{theme}/{showcase}-{}.png",
+            if dark { "dark" } else { "light" }
+        )
+    }
+
+    fn resource(&self, theme: &str, showcase: &str, dark: bool) -> Resource {
+        let file = Self::file(theme, showcase, dark);
         match self {
             Self::Directory(directory) => Resource::Path(Arc::from(directory.join(file))),
             Self::Url(base) => Resource::Uri(SharedUri::from(format!("{base}{file}"))),
         }
     }
 
-    /// The preview of `showcase` in the given mode. Loading asks GPUI's asset cache, which
-    /// repaints the calling view when the image arrives; a failure is cached and logged once.
+    /// The preview of `showcase` in theme `theme` and the given mode. Loading asks GPUI's asset
+    /// cache, which repaints the calling view when the image arrives; a failure is cached and
+    /// logged once.
     pub(crate) fn load(
         &self,
+        theme: &str,
         showcase: &str,
         dark: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> Thumbnail {
-        match window.use_asset::<ImgResourceLoader>(&self.resource(showcase, dark), cx) {
+        match window.use_asset::<ImgResourceLoader>(&self.resource(theme, showcase, dark), cx) {
             None => Thumbnail::Loading,
             Some(Ok(image)) => Thumbnail::Ready(image),
             Some(Err(_)) => Thumbnail::Missing,
@@ -95,22 +105,22 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn previews_are_named_by_showcase_and_mode() {
+    fn previews_are_named_by_theme_showcase_and_mode() {
         let on_disk = Thumbnails::Directory(PathBuf::from("/site/thumbs"));
-        match on_disk.resource("button-variants", true) {
+        match on_disk.resource("paper", "button-variants", true) {
             Resource::Path(path) => {
                 assert_eq!(
                     &*path,
-                    PathBuf::from("/site/thumbs/button-variants-dark.png")
+                    PathBuf::from("/site/thumbs/paper/button-variants-dark.png")
                 )
             }
             _ => panic!("a directory gives paths"),
         }
         let on_web = Thumbnails::Url("http://localhost/web/assets/thumbs/".to_owned());
-        match on_web.resource("smoke", false) {
+        match on_web.resource("neutral", "smoke", false) {
             Resource::Uri(uri) => assert_eq!(
                 uri.as_ref(),
-                "http://localhost/web/assets/thumbs/smoke-light.png"
+                "http://localhost/web/assets/thumbs/neutral/smoke-light.png"
             ),
             _ => panic!("a URL gives URIs"),
         }

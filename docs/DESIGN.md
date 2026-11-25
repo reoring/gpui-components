@@ -371,8 +371,11 @@ theme file.
   change: they already take every colour from `cx.theme()`.
 - A theme is app-wide (the Kit's `Theme` is a global). A page cannot show two themes at once; the
   viewer switches the whole window.
-- Reference theme: `themes/neutral.json`, the Kit's default theme (Apache-2.0, after shadcn/ui)
-  with rule 3's keys made explicit. It is the default.
+- Reference theme: `themes/neutral.json`, the look the Kit's default theme (Apache-2.0, after
+  shadcn/ui) actually draws, with rule 3's keys made explicit and two corrections: the four
+  semantic pairs (danger, success, warning, info) are adjusted to meet rule 5, which the Kit's
+  default fails (1.8:1 to 3.6:1 in light, 1.7:1 to 2.0:1 in dark), and seven colour keys the Kit's
+  own file misspells, and therefore ignores, carry the names the Kit reads. It is the default.
 
 ### 10.2 Themes of this phase
 
@@ -410,4 +413,8 @@ slices independent.
   equals applying B alone.
 - Viewer: a `Themes` page (theme cards, the selected theme applied to the whole site, a board of
   live templates, the copy command) and a theme menu in the top bar on every page. Card
-  thumbnails stay in the default theme.
+  thumbnails follow the theme too: `build-web.sh` renders them per theme and mode (10.6 MiB for
+  six themes, measured; the first plan kept them in the default theme).
+- GPUI clips to rectangles, never to rounded corners (`ContentMask`). A rounded frame cannot hide
+  a child's square fill: a surface rounds its own fills, and showcases of edge-docked templates
+  (bars, shells, split views) are framed as rectangular window regions.

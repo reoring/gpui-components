@@ -13,6 +13,8 @@ crate-type = ["cdylib"]
 [target.'cfg(target_family = "wasm")'.dependencies]
 gc-gallery.workspace = true
 gc-showcase.workspace = true
+# The font bundle the themes name; a browser gives GPUI no system fonts.
+gc-themes = { workspace = true, features = ["fonts"] }
 gc-viewer.workspace = true
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
