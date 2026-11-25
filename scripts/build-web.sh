@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the browser viewer and assemble a complete static site in the git-ignored out/web:
-# index.html, pkg/ (wasm-bindgen output) and assets/icons/ (the Kit's icons, downloaded on demand).
+# index.html, pkg/ (wasm-bindgen output and the embedded fonts' licence) and assets/icons/ (the
+# Kit's icons, downloaded on demand, with their Lucide licence).
 # Serve out/ or out/web with any static file server. Rerunning replaces the site.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
@@ -26,6 +27,8 @@ installed=$("$bindgen" --version | awk '{ print $2 }')
 icons=$(cargo metadata --format-version 1 --locked --filter-platform "$target" |
     jq -er '.packages[] | select(.name == "gpui-kit-assets") | .manifest_path | sub("Cargo.toml$"; "assets/icons")')
 [[ -d "$icons" ]] || { printf 'Icon directory not found: %s\n' "$icons" >&2; exit 1; }
+lucide_licence="$icons/../../LICENSE-LUCIDE"
+[[ -f "$lucide_licence" ]] || { printf 'Lucide licence not found: %s\n' "$lucide_licence" >&2; exit 1; }
 
 # GPUI's web scheduler uses an unstable feature (through wasm_thread), hence RUSTC_BOOTSTRAP.
 build=(env RUSTC_BOOTSTRAP=1 cargo build --locked -p gc-viewer-web --target "$target" --release)
@@ -47,6 +50,10 @@ mkdir -p "$staging/pkg" "$staging/assets"
 cp crates/gc-viewer-web/www/index.html "$staging/index.html"
 cp -R "$icons" "$staging/assets/icons"
 chmod -R u+w "$staging/assets/icons"
+# Both licences require their notice in every copy: the icons beside them, the fonts (inside the
+# wasm module) beside pkg/.
+cp "$lucide_licence" "$staging/assets/icons/LICENSE-LUCIDE"
+cp crates/gc-viewer-web/fonts/LICENSE "$staging/pkg/LICENSE-DEJAVU-FONTS"
 rm -rf -- "$site.old"
 [[ ! -e "$site" ]] || mv -- "$site" "$site.old"
 mv -- "$staging" "$site"
