@@ -1,0 +1,20 @@
+[package]
+name = "gc-viewer"
+description = "The viewer: one GPUI Kit window that lists the templates and component showcases and mounts the selected one live; shared by the native `gpc-viewer` and the browser host."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "gpc-viewer"
+path = "src/bin/gpc-viewer.rs"
+
+[dependencies]
+gc-contract.workspace = true
+gc-showcase.workspace = true
+gc-templates = { workspace = true, features = ["views"] }
+# The binary's registry; the library receives a `Registry` and never names a showcase.
+gc-gallery.workspace = true
+clap.workspace = true
+serde_json.workspace = true

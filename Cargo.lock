@@ -2116,6 +2116,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "gc-viewer"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "gc-contract",
+ "gc-gallery",
+ "gc-showcase",
+ "gc-templates",
+ "serde_json",
+]
+
+[[package]]
+name = "gc-viewer-web"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "gc-gallery",
+ "gc-showcase",
+ "gc-viewer",
+ "gpui-pre-reqwest",
+ "log",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"

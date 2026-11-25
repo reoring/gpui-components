@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GPUI Kit components</title>
+<style>
+  /* GPUI appends its canvas to <body> at 100% of it: the body is the viewport. */
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  #status { margin: 0; padding: 16px 20px; font: 14px/1.5 system-ui, sans-serif; }
+</style>
+</head>
+<body>
+<p id="status">Starting the viewer…</p>
+<script type="module">
+  const status = document.getElementById("status");
+  const fail = (reason) => {
+    status.textContent = `The viewer could not start: ${reason}`;
+    status.hidden = false;
+  };
+  // Until GPUI has its canvas, an uncaught error means the start failed. After that, errors
+  // belong to the running app and go to the console.
+  const started = () => document.querySelector("canvas") !== null;
+  addEventListener("error", (event) => { if (!started()) fail(event.message); });
+  addEventListener("unhandledrejection", (event) => { if (!started()) fail(event.reason); });
+
+  if (typeof WebAssembly !== "object") {
+    fail("this browser does not support WebAssembly.");
+  } else {
+    try {
+      const { default: init, start } = await import("./pkg/gc_viewer_web.js");
+      await init();
+      start();
+      status.hidden = true;
+    } catch (error) {
+      fail(error);
+    }
+  }
+</script>
+</body>
+</html>
