@@ -24,11 +24,13 @@ keep the site's HTML, fonts and icons. It runs
 `exec <command...>` runs a tool/binary in the remote checkout under the same lock, e.g.
 `scripts/remote.sh exec target/debug/gpc render smoke --out .remote/smoke.png --json`.
 
-Caller changes (not applied here): in `build-web.sh`, replace the cargo runner block with
-`"$root/scripts/cargo.sh" build -p gc-viewer-web --target "$target" --release`.
-For remote assembly instead, replace the cargo/bindgen stages with
+`build-web.sh` builds through `scripts/cargo.sh`, then renders the first showcase of every
+component and template in both themes with `target/debug/gpc-render` (Linux only; cached in
+`out/web-renders/`) and reduces them to card thumbnails under `out/web/assets/thumbs/` (needs
+python3 with Pillow). To assemble the wasm remotely instead, replace its cargo/bindgen stages with
 `"$root/scripts/remote.sh" web crates/gc-viewer-web/Cargo.toml gc_viewer_web "$staging/pkg"`
 after staging-directory creation; retain the HTML/icon/licence copies and remove local-tool prechecks.
+Other caller changes, not applied:
 In `check-templates.sh`, replace each `"$runner" -- cargo` with `"$root/scripts/cargo.sh"`;
 its generated standalone manifest needs a matching lockfile first, because copied root locks
 cannot be rewritten by this entry point. In `gen-rustdoc-json.sh`, replace `cargo rustdoc`

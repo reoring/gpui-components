@@ -341,6 +341,7 @@ mod tests {
             title: "Copy test",
             kind: TemplateKind::Block,
             module: "copy_test",
+            category: "Tools",
             source: "// Source stays byte for byte.\r\n",
         };
         let nested = directory.join("nested");

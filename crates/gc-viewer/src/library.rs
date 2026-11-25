@@ -1,11 +1,15 @@
 //! What the viewer lists: the templates in registry order, then the components the showcases are
-//! about in the order they first appear, each with the showcases whose subject it is.
+//! about in the order they first appear, each with the showcases whose subject it is, and the
+//! categories both are browsed by.
 
 use gc_contract::TemplateKind;
 use gc_showcase::{Showcase, Subject};
-use gc_templates::{TEMPLATES, Template};
+use gc_templates::{CATEGORIES, TEMPLATES, Template};
 
-/// The subject of one navigation entry.
+/// Section of the components no category names.
+pub(crate) const UNCATEGORISED: &str = "Other";
+
+/// The subject of one entry.
 pub(crate) enum Item {
     Template(&'static Template),
     /// A Kit component, by its catalog name.
@@ -14,6 +18,8 @@ pub(crate) enum Item {
 
 pub(crate) struct Entry {
     pub item: Item,
+    /// A template's own category, or the component category that lists the component.
+    pub category: &'static str,
     /// Indices into [`Library::showcases`], in registry order. Empty for a template that no
     /// showcase mounts yet.
     pub showcases: Vec<usize>,
@@ -43,13 +49,32 @@ impl Entry {
         }
     }
 
+    /// The category, unless it only repeats the kind (an overlay in `Overlay`).
+    pub fn distinct_category(&self) -> Option<&'static str> {
+        (!self.category.eq_ignore_ascii_case(self.kind())).then_some(self.category)
+    }
+
+    /// The kind as a label: `Page`, `Overlay`, `Block`, `Component`.
+    pub fn kind_title(&self) -> String {
+        capitalized(self.kind()).unwrap_or_default()
+    }
+
+    /// Kind and category as a card's second line: `Page · Settings`, or `Overlay` alone.
+    pub fn kind_line(&self) -> String {
+        let kind = self.kind_title();
+        match self.distinct_category() {
+            Some(category) => format!("{kind} · {category}"),
+            None => kind,
+        }
+    }
+
     /// One sentence about the subject: a template's first documentation paragraph, without the
     /// template's name it opens with, since the title stands right above it.
     pub fn summary(&self) -> String {
         match self.item {
             Item::Template(template) => after_name(&summary(template.source), template.title),
             Item::Component(_) => {
-                "A GPUI Kit component, used as the Kit ships it; its showcases show its variants \
+                "A GPUI Kit component, used as the Kit ships it; its examples show its variants \
                  and states."
                     .to_owned()
             }
@@ -66,25 +91,51 @@ impl Entry {
     }
 }
 
-/// The registry's showcases and the entries that group them.
+/// A titled group of entries, in display order.
+pub(crate) struct Section {
+    pub title: &'static str,
+    /// Indices into [`Library::entries`].
+    pub entries: Vec<usize>,
+}
+
+/// The registry's showcases, the entries that group them, and how the entries are browsed.
 pub(crate) struct Library {
     pub showcases: Vec<Showcase>,
     /// Templates first, then components.
     pub entries: Vec<Entry>,
+    /// The components by category, in the order the categories list them; a component no
+    /// category names closes the list under [`UNCATEGORISED`].
+    pub component_sections: Vec<Section>,
+    /// Every component entry, ordered by title regardless of letter case.
+    pub components_by_title: Vec<usize>,
+    /// The template categories that have a template, in `gc_templates::CATEGORIES` order.
+    pub template_categories: Vec<&'static str>,
 }
 
 impl Library {
-    /// A showcase whose template is not in `TEMPLATES` belongs to no entry.
-    pub fn new(showcases: Vec<Showcase>) -> Self {
+    /// `categories` is category title → component names, as `gc_gallery::component_categories`
+    /// answers. A showcase whose template is not in `TEMPLATES` belongs to no entry; a category
+    /// name without a showcase is skipped.
+    pub fn new(
+        showcases: Vec<Showcase>,
+        categories: Vec<(&'static str, Vec<&'static str>)>,
+    ) -> Self {
         let mut entries: Vec<Entry> = TEMPLATES
             .iter()
             .map(|template| Entry {
                 item: Item::Template(template),
+                category: template.category,
                 showcases: (0..showcases.len())
                     .filter(|&ix| showcases[ix].subject == Subject::Template(template.id))
                     .collect(),
             })
             .collect();
+        let category_of = |name: &str| {
+            categories
+                .iter()
+                .find(|(_, names)| names.contains(&name))
+                .map_or(UNCATEGORISED, |(title, _)| *title)
+        };
         for (ix, showcase) in showcases.iter().enumerate() {
             let Subject::Component(name) = showcase.subject else {
                 continue;
@@ -96,22 +147,71 @@ impl Library {
                 Some(entry) => entry.showcases.push(ix),
                 None => entries.push(Entry {
                     item: Item::Component(name),
+                    category: category_of(name),
                     showcases: vec![ix],
                 }),
             }
         }
-        Self { showcases, entries }
-    }
 
-    pub fn showcase_index(&self, id: &str) -> Option<usize> {
-        self.showcases.iter().position(|showcase| showcase.id == id)
-    }
-
-    pub fn template_count(&self) -> usize {
-        self.entries
+        let component_entry = |name: &str| {
+            entries
+                .iter()
+                .position(|entry| matches!(entry.item, Item::Component(other) if other == name))
+        };
+        let mut component_sections: Vec<Section> = categories
             .iter()
-            .filter(|entry| entry.is_template())
-            .count()
+            .map(|(title, names)| Section {
+                title,
+                entries: names
+                    .iter()
+                    .filter_map(|name| component_entry(name))
+                    .collect(),
+            })
+            .filter(|section| !section.entries.is_empty())
+            .collect();
+        let uncategorised: Vec<usize> = (0..entries.len())
+            .filter(|&ix| !entries[ix].is_template() && entries[ix].category == UNCATEGORISED)
+            .collect();
+        if !uncategorised.is_empty() {
+            component_sections.push(Section {
+                title: UNCATEGORISED,
+                entries: uncategorised,
+            });
+        }
+
+        let mut components_by_title: Vec<usize> = (0..entries.len())
+            .filter(|&ix| !entries[ix].is_template())
+            .collect();
+        components_by_title.sort_by_cached_key(|&ix| entries[ix].title().to_lowercase());
+        let template_categories = CATEGORIES
+            .iter()
+            .copied()
+            .filter(|category| {
+                entries
+                    .iter()
+                    .any(|entry| entry.is_template() && entry.category == *category)
+            })
+            .collect();
+
+        Self {
+            showcases,
+            entries,
+            component_sections,
+            components_by_title,
+            template_categories,
+        }
+    }
+
+    /// The showcase a card of `entry` previews: its first.
+    pub fn cover(&self, entry: usize) -> Option<&Showcase> {
+        self.entries[entry]
+            .showcases
+            .first()
+            .map(|&ix| &self.showcases[ix])
+    }
+
+    pub fn template_entries(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.entries.len()).filter(|&ix| self.entries[ix].is_template())
     }
 }
 
@@ -160,7 +260,7 @@ fn capitalized(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Item, Library, after_name, summary, variant_label};
+    use super::{Item, Library, UNCATEGORISED, after_name, summary, variant_label};
     use gc_showcase::gpui_kit::{AnyView, App, Window};
     use gc_showcase::{Showcase, Subject};
     use gc_templates::TEMPLATES;
@@ -223,14 +323,17 @@ mod tests {
     #[test]
     fn templates_lead_and_components_group_their_showcases() {
         let first = TEMPLATES[0].id;
-        let library = Library::new(vec![
-            showcase("a", Subject::Component("Button")),
-            showcase("b", Subject::Template(first)),
-            showcase("c", Subject::Component("Input")),
-            showcase("d", Subject::Component("Button")),
-            showcase("e", Subject::Template("not-a-template")),
-        ]);
-        assert_eq!(library.template_count(), TEMPLATES.len());
+        let library = Library::new(
+            vec![
+                showcase("a", Subject::Component("Button")),
+                showcase("b", Subject::Template(first)),
+                showcase("c", Subject::Component("Input")),
+                showcase("d", Subject::Component("Button")),
+                showcase("e", Subject::Template("not-a-template")),
+            ],
+            Vec::new(),
+        );
+        assert_eq!(library.template_entries().count(), TEMPLATES.len());
         assert_eq!(library.entries[0].showcases, [1]);
         let components: Vec<(&str, Vec<usize>)> = library.entries[TEMPLATES.len()..]
             .iter()
@@ -240,6 +343,85 @@ mod tests {
             })
             .collect();
         assert_eq!(components, [("Button", vec![0, 3]), ("Input", vec![2])]);
-        assert_eq!(library.showcase_index("d"), Some(3));
+        assert_eq!(
+            library.cover(TEMPLATES.len()).map(|cover| cover.id),
+            Some("a")
+        );
+    }
+
+    #[test]
+    fn components_are_sectioned_by_category_and_listed_by_title() {
+        let library = Library::new(
+            vec![
+                showcase("a", Subject::Component("Switch")),
+                showcase("b", Subject::Component("alert")),
+                showcase("c", Subject::Component("Button")),
+                showcase("d", Subject::Component("Orphan")),
+            ],
+            vec![
+                ("Action", vec!["Button", "NotShowcased"]),
+                ("Empty", vec!["NotShowcased"]),
+                ("Selection", vec!["Switch", "alert"]),
+            ],
+        );
+        let title = |entry: usize| library.entries[entry].title();
+        let sections: Vec<(&str, Vec<&str>)> = library
+            .component_sections
+            .iter()
+            .map(|section| {
+                (
+                    section.title,
+                    section.entries.iter().map(|&e| title(e)).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            sections,
+            [
+                ("Action", vec!["Button"]),
+                ("Selection", vec!["Switch", "alert"]),
+                (UNCATEGORISED, vec!["Orphan"]),
+            ]
+        );
+        let by_title: Vec<&str> = library
+            .components_by_title
+            .iter()
+            .map(|&e| title(e))
+            .collect();
+        assert_eq!(by_title, ["alert", "Button", "Orphan", "Switch"]);
+        let switch = library.components_by_title[3];
+        assert_eq!(library.entries[switch].category, "Selection");
+    }
+
+    #[test]
+    fn the_kind_line_does_not_repeat_the_kind() {
+        let library = Library::new(
+            vec![showcase("a", Subject::Component("Button"))],
+            vec![("Action", vec!["Button"])],
+        );
+        let line = |id: &str| {
+            let entry = library
+                .entries
+                .iter()
+                .find(|entry| match entry.item {
+                    Item::Template(template) => template.id == id,
+                    Item::Component(name) => name == id,
+                })
+                .unwrap();
+            entry.kind_line()
+        };
+        assert_eq!(line("settings-page"), "Page · Settings");
+        assert_eq!(line("command-palette"), "Overlay");
+        assert_eq!(line("Button"), "Component · Action");
+    }
+
+    #[test]
+    fn template_categories_follow_the_vocabulary_order() {
+        let library = Library::new(Vec::new(), Vec::new());
+        let expected: Vec<&str> = gc_templates::CATEGORIES.to_vec();
+        assert_eq!(library.template_categories, expected);
+        for entry in library.template_entries() {
+            assert!(expected.contains(&library.entries[entry].category));
+        }
     }
 }

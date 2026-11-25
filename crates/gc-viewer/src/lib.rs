@@ -1,132 +1,156 @@
-//! The viewer: one window that lists the templates and the component showcases and shows the
-//! selected one live, so it can be clicked and typed into.
+//! The viewer: one window, laid out as the library's website, that lists the templates and the
+//! component showcases and shows each one live, so it can be clicked and typed into.
 //!
-//! The frame is the project's own `app-shell` template: a left column with a Templates panel and
-//! a Components panel, the preview as the main region, and a status bar with the light/dark
-//! switch. Selecting an entry builds its first showcase into the window; an entry with several
-//! showcases switches between them with the `tab-strip` template. Selecting an entry again builds
-//! it afresh, which is how a dismissed overlay is opened again.
+//! Every page has a top bar: the product name, the `Components` and `Templates` pages, the
+//! light/dark switch and the Kit version. The Components page has a sidebar that lists every
+//! component (a search field narrows it) and a grid of cards by category; the Templates page has
+//! a grid of cards that category pills filter. A card shows a pre-rendered preview of the entry's
+//! first showcase (see [`Thumbnails`]); clicking a card or a sidebar row opens the entry's detail
+//! page, which mounts its showcases live. Going back returns to the grid where it was scrolled.
 //!
 //! # Host
 //!
 //! A host performs the host duties of `gc-showcase` for its one window (init the Kit, select the
 //! theme mode, open the window, wrap the root view in the Kit's `Root`) with [`Viewer`] as the
-//! view inside `Root`. The viewer then mounts showcases inside itself: it fills the main region
-//! with each one instead of opening a window of `Showcase::size`.
+//! view inside `Root`, and tells it where the card previews are. The viewer then mounts
+//! showcases inside itself: in an example panel at the showcase's size instead of a window.
 //!
-//! An overlay showcase keeps its own behaviour: the command palette covers the preview, and a
-//! dialog opened through the Kit's `Root` covers the whole window until it is answered. A dialog
-//! still open when another showcase is mounted is closed with the showcase that opened it.
+//! An overlay showcase keeps its own behaviour: the command palette covers its example panel,
+//! and a dialog opened through the Kit's `Root` covers the whole window until it is answered. A
+//! dialog still open when the page changes is closed with the showcase that opened it.
 
+mod detail;
 mod library;
-mod navigation;
-mod preview;
+mod pages;
+mod thumbnail;
 
 use std::rc::Rc;
 
 use gc_showcase::Registry;
-use gc_showcase::gpui_kit::assets::IconName;
+use gc_showcase::gpui_kit::component::input::{InputEvent, InputState};
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gc_showcase::gpui_kit::{
-    AnyView, AppContext as _, Context, Entity, IntoElement, Render, SharedString, Subscription,
-    Window,
+    AppContext as _, Context, Entity, IntoElement, Render, ScrollHandle, Subscription, Window,
+    point, px,
 };
-use gc_templates::app_shell::{AppShell, AppShellEvent, Panel, StatusItem};
 
+use detail::{Detail, DetailEvent};
 use library::Library;
-use navigation::{Navigation, NavigationEvent, Row};
-use preview::Preview;
+pub use thumbnail::Thumbnails;
 
-/// Status item id of the light/dark switch.
-const THEME_ITEM: &str = "theme";
+/// Where a host gets the component categories from: category title → catalog component names,
+/// in display order, as `gc_gallery::component_categories` answers.
+pub type Categories = fn() -> Vec<(&'static str, Vec<&'static str>)>;
+
+/// The page the window shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Components,
+    Templates,
+    /// One entry, by index into `Library::entries`.
+    Detail(usize),
+}
 
 pub struct Viewer {
     library: Rc<Library>,
-    shell: Entity<AppShell>,
-    lists: Vec<Entity<Navigation>>,
-    preview: Entity<Preview>,
+    thumbnails: Thumbnails,
+    page: Page,
+    /// The selected template category pill; `None` is All.
+    template_filter: Option<&'static str>,
+    search: Entity<InputState>,
+    /// The sidebar search, trimmed and in lower case.
+    query: String,
+    detail: Entity<Detail>,
+    components_scroll: ScrollHandle,
+    templates_scroll: ScrollHandle,
+    detail_scroll: ScrollHandle,
+    sidebar_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Viewer {
     /// Lists `registry`'s showcases under the templates of `gc_templates::TEMPLATES` and the
-    /// components they show, and mounts the first entry.
-    pub fn new(registry: Registry, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let library = Rc::new(Library::new(registry()));
-        let preview = cx.new(|cx| Preview::new(library.clone(), window, cx));
-
-        let (templates, components): (Vec<Row>, Vec<Row>) = library
-            .entries
-            .iter()
-            .enumerate()
-            .map(|(entry, item)| Row {
-                entry,
-                title: item.title().into(),
-                detail: item.is_template().then(|| item.kind().into()),
-            })
-            .partition(|row| library.entries[row.entry].is_template());
-        let lists: Vec<(Entity<Navigation>, &'static str, &'static str)> = [
-            ("templates", "Templates", templates),
-            ("components", "Components", components),
-        ]
-        .into_iter()
-        .filter(|(_, _, rows)| !rows.is_empty())
-        .map(|(id, title, rows)| (cx.new(|_| Navigation::new(id, rows)), id, title))
-        .collect();
-
-        let panels = lists
-            .iter()
-            .map(|(list, id, title)| Panel {
-                id: (*id).into(),
-                title: (*title).into(),
-                actions: Vec::new(),
-                collapsed: false,
-                body: AnyView::from(list.clone()),
-            })
-            .collect();
-        let main = AnyView::from(preview.clone());
-        let shell = cx.new(|cx| AppShell::new(panels, main, Vec::new(), cx));
-
-        let mut subscriptions: Vec<Subscription> = lists
-            .iter()
-            .map(|(list, _, _)| {
-                cx.subscribe_in(
-                    list,
-                    window,
-                    |this, _, event: &NavigationEvent, window, cx| match event {
-                        NavigationEvent::Select(entry) => this.select(*entry, window, cx),
-                    },
-                )
-            })
-            .collect();
-        subscriptions.push(cx.subscribe(&shell, |this, _, event: &AppShellEvent, cx| {
-            if let AppShellEvent::StatusItemClicked(id) = event
-                && id.as_ref() == THEME_ITEM
-            {
-                this.toggle_theme(cx);
-            }
-        }));
-
-        let mut viewer = Self {
+    /// components they show, grouped by `categories`, with card previews from `thumbnails`, and
+    /// opens on the Components page.
+    pub fn new(
+        registry: Registry,
+        categories: Categories,
+        thumbnails: Thumbnails,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let library = Rc::new(Library::new(registry(), categories()));
+        let detail = cx.new(|_| Detail::new(library.clone()));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search components"));
+        let subscriptions = vec![
+            cx.subscribe_in(
+                &detail,
+                window,
+                |this, _, event: &DetailEvent, window, cx| match event {
+                    DetailEvent::Back => this.back(window, cx),
+                },
+            ),
+            cx.subscribe_in(
+                &search,
+                window,
+                |this, search, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        this.query = search.read(cx).value().trim().to_lowercase();
+                        this.sidebar_scroll.set_offset(point(px(0.), px(0.)));
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        if let Some(&entry) = this.matching_components().first() {
+                            this.open(entry, window, cx);
+                        }
+                    }
+                    InputEvent::Focus | InputEvent::Blur => {}
+                },
+            ),
+        ];
+        Self {
             library,
-            shell,
-            lists: lists.into_iter().map(|(list, _, _)| list).collect(),
-            preview,
+            thumbnails,
+            page: Page::Components,
+            template_filter: None,
+            search,
+            query: String::new(),
+            detail,
+            components_scroll: ScrollHandle::new(),
+            templates_scroll: ScrollHandle::new(),
+            detail_scroll: ScrollHandle::new(),
+            sidebar_scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
-        };
-        viewer.update_status(cx);
-        if !viewer.library.entries.is_empty() {
-            viewer.select(0, window, cx);
         }
-        viewer
     }
 
-    fn select(&mut self, entry: usize, window: &mut Window, cx: &mut Context<Self>) {
-        for list in &self.lists {
-            list.update(cx, |list, cx| list.set_selected(entry, cx));
+    /// Opens `entry`'s detail page with its first showcase mounted.
+    fn open(&mut self, entry: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = Page::Detail(entry);
+        self.detail_scroll.set_offset(point(px(0.), px(0.)));
+        self.detail
+            .update(cx, |detail, cx| detail.show(entry, window, cx));
+        cx.notify();
+    }
+
+    /// Shows a grid page; leaving a detail page unmounts its showcase.
+    fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.page, Page::Detail(_)) {
+            self.detail
+                .update(cx, |detail, cx| detail.clear(window, cx));
         }
-        self.preview
-            .update(cx, |preview, cx| preview.show(entry, window, cx));
+        self.page = page;
+        cx.notify();
+    }
+
+    /// From a detail page, the grid its entry is on, scrolled where it was left.
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = match self.page {
+            Page::Detail(entry) if self.library.entries[entry].is_template() => Page::Templates,
+            Page::Detail(_) | Page::Components => Page::Components,
+            Page::Templates => Page::Templates,
+        };
+        self.go(page, window, cx);
     }
 
     fn toggle_theme(&mut self, cx: &mut Context<Self>) {
@@ -136,47 +160,32 @@ impl Viewer {
             ThemeMode::Dark
         };
         Theme::change(mode, None, cx);
-        self.update_status(cx);
+        cx.notify();
     }
 
-    fn update_status(&mut self, cx: &mut Context<Self>) {
-        let templates = self.library.template_count();
-        let counts = format!(
-            "{templates} templates · {} components · {} showcases",
-            self.library.entries.len() - templates,
-            self.library.showcases.len()
-        );
-        let (label, icon) = if cx.theme().is_dark() {
-            ("Light theme", IconName::Sun)
-        } else {
-            ("Dark theme", IconName::Moon)
-        };
-        let item = |id: &'static str, text: SharedString, icon, clickable| StatusItem {
-            id: id.into(),
-            text,
-            icon,
-            clickable,
-        };
-        let left = vec![item("counts", counts.into(), None, false)];
-        let right = vec![
-            item(
-                "kit",
-                format!("GPUI Kit {}", gc_contract::KIT_VERSION).into(),
-                None,
-                false,
-            ),
-            item(THEME_ITEM, label.into(), Some(icon), true),
-        ];
-        self.shell
-            .update(cx, |shell, cx| shell.set_status(left, right, cx));
+    /// The component entries the sidebar lists: all of them by title, or those whose title
+    /// contains the search.
+    fn matching_components(&self) -> Vec<usize> {
+        self.library
+            .components_by_title
+            .iter()
+            .copied()
+            .filter(|&entry| {
+                self.query.is_empty()
+                    || self.library.entries[entry]
+                        .title()
+                        .to_lowercase()
+                        .contains(&self.query)
+            })
+            .collect()
     }
 }
 
 impl Render for Viewer {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.shell.clone()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_site(window, cx)
     }
 }
 
 /// The window title hosts give the viewer's window.
-pub const TITLE: &str = "GPUI Kit components";
+pub const TITLE: &str = "gpui-components";

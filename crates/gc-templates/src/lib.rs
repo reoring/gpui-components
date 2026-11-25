@@ -43,12 +43,15 @@ pub struct Template {
     pub kind: TemplateKind,
     /// Module name and file stem, e.g. `command_palette`.
     pub module: &'static str,
+    /// What the template is for: one of [`CATEGORIES`], so a browser of the templates can group
+    /// and filter them.
+    pub category: &'static str,
     /// The module's source, exactly as an application receives it.
     pub source: &'static str,
 }
 
 macro_rules! templates {
-    ($($module:ident: $id:literal, $title:literal, $kind:ident;)*) => {
+    ($($module:ident: $id:literal, $title:literal, $kind:ident, $category:literal;)*) => {
         $(
             #[cfg(feature = "views")]
             pub mod $module;
@@ -61,33 +64,71 @@ macro_rules! templates {
                 title: $title,
                 kind: TemplateKind::$kind,
                 module: stringify!($module),
+                category: $category,
                 source: include_str!(concat!(stringify!($module), ".rs")),
             },)*
         ];
     };
 }
 
+/// The vocabulary of [`Template::category`], in display order. Every entry has a template.
+pub const CATEGORIES: &[&str] = &[
+    "Dashboard",
+    "Table",
+    "Form",
+    "Settings",
+    "Sign-in",
+    "Tools",
+    "Content",
+    "AI Chat",
+    "Shell",
+    "Overlay",
+];
+
 templates! {
-    settings_page: "settings-page", "Settings page", Page;
-    app_shell: "app-shell", "Application shell", Page;
-    tab_strip: "tab-strip", "Tab strip", Block;
-    find_bar: "find-bar", "Find bar", Block;
-    command_palette: "command-palette", "Command palette", Overlay;
-    confirm_dialog: "confirm-dialog", "Confirm dialog", Overlay;
-    form_dialog: "form-dialog", "Form dialog", Overlay;
-    chat_panel: "chat-panel", "Chat panel", Page;
-    welcome_page: "welcome-page", "Welcome page", Page;
-    data_table_page: "data-table-page", "Data table page", Page;
-    file_tree: "file-tree", "File tree", Block;
-    kanban_board: "kanban-board", "Kanban board", Page;
-    notification_center: "notification-center", "Notification center", Page;
-    sign_in_page: "sign-in-page", "Sign-in page", Page;
-    dashboard_page: "dashboard-page", "Dashboard page", Page;
-    master_detail: "master-detail", "Master-detail page", Page;
-    empty_and_error_states: "empty-and-error-states", "Empty and error states", Block;
-    profile_page: "profile-page", "Profile page", Page;
-    shortcuts_page: "shortcuts-page", "Shortcuts page", Page;
-    icon_picker: "icon-picker", "Icon picker", Block;
-    about_dialog: "about-dialog", "About dialog", Overlay;
-    settings_form: "settings-form", "Settings form", Page;
+    settings_page: "settings-page", "Settings page", Page, "Settings";
+    app_shell: "app-shell", "Application shell", Page, "Shell";
+    tab_strip: "tab-strip", "Tab strip", Block, "Shell";
+    find_bar: "find-bar", "Find bar", Block, "Tools";
+    command_palette: "command-palette", "Command palette", Overlay, "Overlay";
+    confirm_dialog: "confirm-dialog", "Confirm dialog", Overlay, "Overlay";
+    form_dialog: "form-dialog", "Form dialog", Overlay, "Form";
+    chat_panel: "chat-panel", "Chat panel", Page, "AI Chat";
+    welcome_page: "welcome-page", "Welcome page", Page, "Content";
+    data_table_page: "data-table-page", "Data table page", Page, "Table";
+    file_tree: "file-tree", "File tree", Block, "Tools";
+    kanban_board: "kanban-board", "Kanban board", Page, "Dashboard";
+    notification_center: "notification-center", "Notification center", Page, "Content";
+    sign_in_page: "sign-in-page", "Sign-in page", Page, "Sign-in";
+    dashboard_page: "dashboard-page", "Dashboard page", Page, "Dashboard";
+    master_detail: "master-detail", "Master-detail page", Page, "Table";
+    empty_and_error_states: "empty-and-error-states", "Empty and error states", Block, "Content";
+    profile_page: "profile-page", "Profile page", Page, "Settings";
+    shortcuts_page: "shortcuts-page", "Shortcuts page", Page, "Settings";
+    icon_picker: "icon-picker", "Icon picker", Block, "Tools";
+    about_dialog: "about-dialog", "About dialog", Overlay, "Overlay";
+    settings_form: "settings-form", "Settings form", Page, "Form";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CATEGORIES, TEMPLATES};
+
+    #[test]
+    fn categories_are_the_vocabulary_and_each_one_is_used() {
+        for template in TEMPLATES {
+            assert!(
+                CATEGORIES.contains(&template.category),
+                "{}: unknown category {:?}",
+                template.id,
+                template.category
+            );
+        }
+        for category in CATEGORIES {
+            assert!(
+                TEMPLATES.iter().any(|template| template.category == *category),
+                "no template in {category:?}"
+            );
+        }
+    }
 }

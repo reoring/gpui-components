@@ -1,5 +1,6 @@
 //! The showcase registry. One module per showcase under [`showcases`]; [`all`] lists them in
-//! display order and is the `gc_showcase::Registry` hosts receive.
+//! display order and is the `gc_showcase::Registry` hosts receive. [`component_categories`]
+//! groups the components the showcases are about, for hosts that browse them by kind.
 
 use gc_showcase::Showcase;
 
@@ -8,8 +9,8 @@ pub mod showcases;
 /// Every showcase, in display order. Ids are unique.
 pub fn all() -> Vec<Showcase> {
     vec![
-        showcases::smoke::showcase(),
         showcases::button_variants::showcase(),
+        showcases::smoke::showcase(),
         showcases::input_basic::showcase(),
         showcases::form_controls::showcase(),
         showcases::tag_variants::showcase(),
@@ -109,4 +110,153 @@ pub fn all() -> Vec<Showcase> {
         showcases::area_chart_series::showcase(),
         showcases::pie_chart_share::showcase(),
     ]
+}
+
+/// The components that have a showcase, grouped: category title → catalog component names
+/// (`Subject::Component`), both in display order. Every such component appears exactly once.
+pub fn component_categories() -> Vec<(&'static str, Vec<&'static str>)> {
+    vec![
+        (
+            "Action",
+            vec![
+                "Button",
+                "ButtonGroup",
+                "DropdownButton",
+                "Link",
+                "Clipboard",
+                "Toolbar",
+            ],
+        ),
+        (
+            "Input",
+            vec![
+                "Input",
+                "Textarea",
+                "NumberInput",
+                "OtpInput",
+                "InputGroup",
+                "Form",
+                "Slider",
+                "Rating",
+                "ColorPicker",
+            ],
+        ),
+        (
+            "Selection",
+            vec![
+                "Checkbox",
+                "Switch",
+                "Select",
+                "Combobox",
+                "ToggleGroup",
+                "DatePicker",
+                "Calendar",
+                "TimeField",
+            ],
+        ),
+        (
+            "Feedback",
+            vec![
+                "Alert",
+                "Badge",
+                "Tag",
+                "Progress",
+                "ProgressCircle",
+                "Skeleton",
+                "Spinner",
+                "Empty",
+            ],
+        ),
+        (
+            "Overlay",
+            vec![
+                "Dialog",
+                "AlertDialog",
+                "Sheet",
+                "Popover",
+                "HoverCard",
+                "Tooltip",
+                "ContextMenu",
+            ],
+        ),
+        (
+            "Data display",
+            vec![
+                "Table",
+                "DataTable",
+                "List",
+                "DescriptionList",
+                "Avatar",
+                "Icon",
+                "Carousel",
+            ],
+        ),
+        (
+            "Navigation",
+            vec![
+                "TabBar",
+                "Breadcrumb",
+                "Pagination",
+                "Sidebar",
+                "Stepper",
+                "Tree",
+            ],
+        ),
+        (
+            "Layout",
+            vec![
+                "Accordion",
+                "Collapsible",
+                "GroupBox",
+                "Separator",
+                "Scrollable",
+            ],
+        ),
+        (
+            "Charts",
+            vec![
+                "BarChart",
+                "LineChart",
+                "AreaChart",
+                "PieChart",
+                "tooltip::Tooltip",
+            ],
+        ),
+        ("Typography", vec!["TextView", "Diff", "Label", "Kbd"]),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use gc_showcase::Subject;
+
+    use super::{all, component_categories};
+
+    #[test]
+    fn every_showcased_component_is_in_exactly_one_category() {
+        let showcased: BTreeSet<&str> = all()
+            .iter()
+            .filter_map(|showcase| match showcase.subject {
+                Subject::Component(name) => Some(name),
+                Subject::Template(_) => None,
+            })
+            .collect();
+        let listed: Vec<&str> = component_categories()
+            .into_iter()
+            .flat_map(|(_, names)| names)
+            .collect();
+        let unique: BTreeSet<&str> = listed.iter().copied().collect();
+        assert_eq!(unique.len(), listed.len(), "a component is listed twice");
+        assert_eq!(unique, showcased);
+    }
+
+    #[test]
+    fn categories_have_unique_titles_and_members() {
+        let categories = component_categories();
+        let titles: BTreeSet<&str> = categories.iter().map(|(title, _)| *title).collect();
+        assert_eq!(titles.len(), categories.len());
+        assert!(categories.iter().all(|(_, names)| !names.is_empty()));
+    }
 }
