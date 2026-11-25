@@ -3,7 +3,7 @@
 
 use gc_showcase::gpui_kit::component::alert::Alert;
 use gc_showcase::gpui_kit::component::button::Button;
-use gc_showcase::gpui_kit::component::{IconName, Sizable as _, v_flex};
+use gc_showcase::gpui_kit::component::{IconName, Sizable as _, h_flex, v_flex};
 use gc_showcase::gpui_kit::{
     AnyView, App, AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _,
     Window,
@@ -48,14 +48,17 @@ impl Render for AlertVariants {
                             cx.notify();
                         })),
                 )
+                // In a row, so the button keeps its own width instead of the column's.
                 .children((!self.closable_visible).then(|| {
-                    Button::new("show-again")
-                        .small()
-                        .label("Show the closable alert again")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.closable_visible = true;
-                            cx.notify();
-                        }))
+                    h_flex().child(
+                        Button::new("show-again")
+                            .small()
+                            .label("Show the closable alert again")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.closable_visible = true;
+                                cx.notify();
+                            })),
+                    )
                 })),
         )
     }

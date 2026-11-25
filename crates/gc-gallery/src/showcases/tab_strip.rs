@@ -10,7 +10,7 @@ use gc_showcase::gpui_kit::{
     SharedString, Styled as _, Subscription, Window, div, rems,
 };
 use gc_showcase::{Showcase, Subject, stage};
-use gc_templates::tab_strip::{TabItem, TabStrip, TabStripEvent};
+use gc_templates::tab_strip::{TabItem, TabStrip, TabStripEvent, neighbour};
 
 /// `(folder, file, icon, pinned, modified)` of each open file.
 const FILES: [(&str, &str, Option<IconName>, bool, bool); 10] = [
@@ -78,7 +78,12 @@ impl TabStripDemo {
         let _events = cx.subscribe(&strip, |this, _, event: &TabStripEvent, cx| {
             match event {
                 TabStripEvent::Activate(id) => this.active = Some(id.clone()),
-                TabStripEvent::Close(id) => this.tabs.retain(|tab| &tab.id != id),
+                TabStripEvent::Close(id) => {
+                    if this.active.as_ref() == Some(id) {
+                        this.active = neighbour(&this.tabs, id);
+                    }
+                    this.tabs.retain(|tab| &tab.id != id);
+                }
                 TabStripEvent::CloseOthers(id) => {
                     this.tabs.retain(|tab| &tab.id == id || tab.pinned);
                     this.active = Some(id.clone());
@@ -88,13 +93,6 @@ impl TabStripDemo {
                         tab.pinned = !tab.pinned;
                     }
                 }
-            }
-            if !this
-                .tabs
-                .iter()
-                .any(|tab| Some(&tab.id) == this.active.as_ref())
-            {
-                this.active = this.tabs.last().map(|tab| tab.id.clone());
             }
             let (tabs, active) = (this.tabs.clone(), this.active.clone());
             this.strip

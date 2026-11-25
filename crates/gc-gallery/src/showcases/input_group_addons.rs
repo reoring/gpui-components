@@ -1,7 +1,8 @@
 //! A Kit `InputGroup`: one frame around a text control and its addons. Text addons on both
 //! sides; an icon and a button that shows or hides a password; a textarea with a footer of
 //! helper text and a send button; an email field the view validates on every edit (invalid
-//! frame plus an error line); and a disabled group, whose buttons are disabled with it.
+//! frame plus an error line); and a disabled group, whose buttons are disabled with it. The
+//! window leaves room for the note at its four-row limit.
 
 use gc_showcase::gpui_kit::assets::IconName;
 use gc_showcase::gpui_kit::component::button::ButtonVariants as _;
@@ -229,7 +230,7 @@ pub fn showcase() -> Showcase {
         id: "input-group-addons",
         title: "Input group",
         subject: Subject::Component("InputGroup"),
-        size: (480, 376),
+        size: (480, 408),
         source: include_str!("input_group_addons.rs"),
         build,
     }

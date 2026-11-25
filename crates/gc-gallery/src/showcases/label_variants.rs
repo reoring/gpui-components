@@ -57,7 +57,12 @@ impl Render for LabelVariants {
                     "Masked",
                     h_flex()
                         .gap_2()
-                        .child(Label::new("hunter2-correct-horse").masked(masked))
+                        // A fixed width holds the eye button in place whichever form shows.
+                        .child(
+                            div()
+                                .w_48()
+                                .child(Label::new("hunter2-correct-horse").masked(masked)),
+                        )
                         .child(
                             Button::new("reveal")
                                 .ghost()

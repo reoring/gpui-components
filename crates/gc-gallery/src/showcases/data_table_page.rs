@@ -59,7 +59,7 @@ fn build(window: &mut Window, cx: &mut App) -> AnyView {
 pub fn showcase() -> Showcase {
     Showcase {
         id: "data-table-page",
-        title: "Data table · sorted records",
+        title: "Data table page",
         subject: Subject::Template("data-table-page"),
         size: (1040, 530),
         source: include_str!("data_table_page.rs"),

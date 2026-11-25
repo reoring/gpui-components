@@ -1,7 +1,8 @@
 //! Usage example of the `confirm-dialog` template's destructive confirmation: a document page asks
 //! before deleting the document, with the danger button named for the action. Enter does not
-//! delete unless that button has the focus; the page notes the answer where a real application
-//! would delete.
+//! delete unless that button has the focus. Every answer returns the focus to what had it (the
+//! Delete document button after a keyboard press, otherwise the page); the page notes the answer
+//! where a real application would delete.
 
 use gc_showcase::gpui_kit::component::button::{Button, ButtonVariants as _};
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
@@ -19,7 +20,11 @@ struct ConfirmDangerDemo {
 
 impl ConfirmDangerDemo {
     fn ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
+        // The button that asked keeps the focus; without a focus inside the page, the page takes
+        // it, so the answer has somewhere to return it to.
+        if !self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         let question = Question {
             title: "Delete “Roadmap.md”?".into(),
             detail: "The document and its version history are deleted for everyone in the \

@@ -1,8 +1,8 @@
 //! Kit `Toggle` and `ToggleGroup`: standalone toggles with an icon or a label, a group where any
 //! number of toggles can be on (text style), a segmented group used as a single choice (text
 //! alignment), an outline group of labels, and a disabled group. The view holds every on/off
-//! value and the group callbacks write them back, so each click flips what it should; the line
-//! at the bottom reads the current choices.
+//! value and the group callbacks write them back, so each click flips what it should; the two
+//! lines at the bottom read every current choice.
 
 use gc_showcase::gpui_kit::assets::IconName;
 use gc_showcase::gpui_kit::component::button::{Toggle, ToggleGroup, ToggleVariants as _};
@@ -43,6 +43,36 @@ fn chosen(next: &[bool], current: usize) -> usize {
         .unwrap_or(current)
 }
 
+/// The names in `names` whose flag in `on` is set, comma separated, or `none`.
+fn names_on<'a>(names: impl IntoIterator<Item = &'a str>, on: &[bool], none: &str) -> String {
+    let names: Vec<&str> = names
+        .into_iter()
+        .zip(on)
+        .filter_map(|(name, &on)| on.then_some(name))
+        .collect();
+    if names.is_empty() {
+        none.to_owned()
+    } else {
+        names.join(", ")
+    }
+}
+
+impl ToggleGroups {
+    /// The bottom lines: the text choices, then the standalone toggles and the filters.
+    fn summary(&self) -> [String; 2] {
+        let styles = names_on(STYLES.map(|(_, name)| name), &self.styles, "plain");
+        let filters = names_on(FILTERS, &self.filters, "nothing");
+        [
+            format!("Style: {styles} · Align: {}", ALIGNMENTS[self.alignment].1),
+            format!(
+                "{} · Wrap {} · Show: {filters}",
+                if self.pinned { "Pinned" } else { "Not pinned" },
+                if self.wrap { "on" } else { "off" },
+            ),
+        ]
+    }
+}
+
 /// One labelled row: the label in a fixed column, the toggles after it.
 fn row(label: &'static str, content: impl IntoElement, cx: &App) -> Div {
     h_flex()
@@ -60,20 +90,7 @@ fn row(label: &'static str, content: impl IntoElement, cx: &App) -> Div {
 
 impl Render for ToggleGroups {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let styles: Vec<&str> = STYLES
-            .iter()
-            .zip(&self.styles)
-            .filter_map(|(&(_, name), &on)| on.then_some(name))
-            .collect();
-        let summary = format!(
-            "Style: {} · Align: {}",
-            if styles.is_empty() {
-                "plain".to_owned()
-            } else {
-                styles.join(", ")
-            },
-            ALIGNMENTS[self.alignment].1,
-        );
+        let [choices, toggles] = self.summary();
 
         stage(cx).child(
             v_flex()
@@ -159,10 +176,12 @@ impl Render for ToggleGroups {
                     cx,
                 ))
                 .child(
-                    div()
+                    v_flex()
+                        .gap_1()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child(summary),
+                        .child(choices)
+                        .child(toggles),
                 ),
         )
     }
@@ -184,8 +203,54 @@ pub fn showcase() -> Showcase {
         id: "toggle-group",
         title: "Toggle group",
         subject: Subject::Component("ToggleGroup"),
-        size: (440, 312),
+        size: (440, 336),
         source: include_str!("toggle_group.rs"),
         build,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ToggleGroups, chosen};
+
+    #[test]
+    fn a_single_choice_click_moves_to_the_new_toggle_and_keeps_a_reclick() {
+        assert_eq!(chosen(&[true, true, false], 0), 1);
+        assert_eq!(chosen(&[false, false, true], 0), 2);
+        // Clicking the chosen toggle turns it off and nothing else on.
+        assert_eq!(chosen(&[false, false, false], 1), 1);
+    }
+
+    #[test]
+    fn the_summary_reads_every_choice() {
+        let groups = ToggleGroups {
+            pinned: true,
+            wrap: false,
+            styles: vec![true, false, true],
+            alignment: 1,
+            filters: vec![true, true, false],
+        };
+        assert_eq!(
+            groups.summary(),
+            [
+                "Style: Bold, Underline · Align: Center",
+                "Pinned · Wrap off · Show: Open, Merged",
+            ]
+        );
+
+        let empty = ToggleGroups {
+            pinned: false,
+            wrap: true,
+            styles: vec![false; 3],
+            alignment: 2,
+            filters: vec![false; 3],
+        };
+        assert_eq!(
+            empty.summary(),
+            [
+                "Style: plain · Align: Right",
+                "Not pinned · Wrap on · Show: nothing",
+            ]
+        );
     }
 }

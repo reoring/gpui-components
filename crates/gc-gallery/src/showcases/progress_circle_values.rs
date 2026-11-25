@@ -56,10 +56,10 @@ impl Render for ProgressCircleValues {
                         .gap_4()
                         .child(
                             // `with_size` takes the ring's box; the ring is drawn at three
-                            // quarters of it.
+                            // quarters of it, so 80 px leaves room for "100%" inside.
                             ProgressCircle::new("value")
                                 .value(value)
-                                .with_size(px(64.))
+                                .with_size(px(80.))
                                 .child(div().text_xs().child(format!("{value:.0}%"))),
                         )
                         .child(
@@ -123,7 +123,7 @@ pub fn showcase() -> Showcase {
         id: "progress-circle-values",
         title: "Progress circle values",
         subject: Subject::Component("ProgressCircle"),
-        size: (420, 224),
+        size: (420, 240),
         source: include_str!("progress_circle_values.rs"),
         build,
     }

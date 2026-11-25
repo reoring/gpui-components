@@ -1,6 +1,8 @@
 //! A Kit `Rating` of stars: a five-star rating with its value beside it, the three sizes, a
 //! ten-star scale, a rating in the theme's danger colour and a disabled one. The view holds
-//! every value and `on_click` writes it back, so clicking a star sets that many stars.
+//! every value and `on_click` writes it back. Clicking an empty star fills up to it; clicking a
+//! filled star empties it and the ones after it, so the rating drops to the star before (Kit
+//! 0.8.0's rule: with three stars, clicking the first leaves none).
 
 use gc_showcase::gpui_kit::component::rating::Rating;
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, Size, h_flex, v_flex};

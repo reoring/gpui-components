@@ -1,7 +1,8 @@
 //! Usage example of the `about-dialog` template: a plain application page with the About dialog
 //! open over it — mark, name and version, three build lines, two links, the licence, and Copy
 //! Details beside OK. The page puts copied details on the clipboard and notes link requests;
-//! "About Quartz" opens the dialog again after it is closed.
+//! "About Quartz" opens the dialog again after it is closed, and gets the focus back when the
+//! keyboard pressed it.
 
 use gc_showcase::gpui_kit::assets::IconName;
 use gc_showcase::gpui_kit::component::button::Button;
@@ -47,7 +48,11 @@ struct AboutDialogDemo {
 
 impl AboutDialogDemo {
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
+        // The button that asked keeps the focus; without a focus inside the page, the page takes
+        // it, so the dialog has somewhere to return it to.
+        if !self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         let view = cx.entity().downgrade();
         open_about(about(), window, cx, move |action, _, cx| {
             let note = match action {

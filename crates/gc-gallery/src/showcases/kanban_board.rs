@@ -97,13 +97,25 @@ fn build(_: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         let board = cx.new(|_| KanbanBoard::new("Release workspace", columns));
         let _events = cx.subscribe(&board, |this: &mut Demo, board, event: &BoardEvent, cx| {
-            this.status = match event {
-                BoardEvent::Moved(change) => format!(
-                    "Card {} moved to column {} · position {}",
-                    change.card,
-                    change.to,
-                    change.index + 1
-                ),
+            // Card and column titles as the board holds them after the change.
+            let names = |cx: &App, card: u64, column: u64| {
+                let columns = board.read(cx).columns();
+                let column = columns.iter().find(|item| item.id == column);
+                let card = column
+                    .and_then(|column| column.cards.iter().find(|item| item.id == card))
+                    .map_or_else(|| "Card".into(), |card| format!("“{}”", card.title));
+                (
+                    card,
+                    column.map_or_else(Default::default, |c| c.title.clone()),
+                )
+            };
+            match event {
+                BoardEvent::Moved(change) => {
+                    let (card, column) = names(cx, change.card, change.to);
+                    this.status =
+                        format!("{card} moved to {column}, position {}", change.index + 1).into();
+                }
+                // The status is written when the card arrives, by `Added`.
                 BoardEvent::AddRequested(column) => {
                     let id = this.next_id;
                     this.next_id += 1;
@@ -119,13 +131,15 @@ fn build(_: &mut Window, cx: &mut App) -> AnyView {
                             cx,
                         );
                     });
-                    format!("Created draft {id} · a real host would open its card editor")
                 }
                 BoardEvent::Added { card, column } => {
-                    format!("Draft {card} added to column {column}")
+                    let (card, column) = names(cx, *card, *column);
+                    this.status = format!(
+                        "{card} added to {column} · a real host would open its card editor"
+                    )
+                    .into();
                 }
             }
-            .into();
             cx.notify();
         });
         Demo {
@@ -142,7 +156,7 @@ fn build(_: &mut Window, cx: &mut App) -> AnyView {
 pub fn showcase() -> Showcase {
     Showcase {
         id: "kanban-board",
-        title: "Kanban board · release workspace",
+        title: "Kanban board",
         subject: Subject::Template("kanban-board"),
         size: (1110, 690),
         source: include_str!("kanban_board.rs"),

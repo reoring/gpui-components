@@ -1,5 +1,6 @@
 //! The `chat-panel` template while a request is in flight: the reply streams in under the
 //! question, the prompt's Send has turned into Stop, and Stop keeps the partial reply, marked.
+//! After Stop the demo answers the panel's other events as the `chat-panel` example does.
 
 use gc_showcase::gpui_kit::component::ActiveTheme as _;
 use gc_showcase::gpui_kit::{
@@ -15,34 +16,65 @@ const PARTIAL_REPLY: &str = "Three changes stand out:\n\n\
 2. **Offline mode**: edits queue up and sync when you reconnect.\n\
 3. ";
 
+/// What Add puts in the context, the first one not there yet; a real application opens a picker.
+const ADDABLE: [&str; 2] = ["CHANGELOG.md", "release-notes.md"];
+
 struct ChatPanelBusyDemo {
     panel: Entity<ChatPanel>,
+    chips: Vec<ContextChip>,
     _events: Subscription,
 }
 
 impl ChatPanelBusyDemo {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let chips = vec![ContextChip {
+            label: "CHANGELOG.md".into(),
+            warning: None,
+        }];
         let panel = cx.new(|cx| {
             let mut panel = ChatPanel::new("Anthropic · claude-sonnet", window, cx);
             panel.set_messages(vec![ChatMessage::user(QUESTION)], cx);
-            panel.set_context(
-                vec![ContextChip {
-                    label: "CHANGELOG.md".into(),
-                    warning: None,
-                }],
-                cx,
-            );
+            panel.set_context(chips.clone(), cx);
             panel.begin_reply(cx);
             panel.append_reply(PARTIAL_REPLY, cx);
             panel
         });
-        let _events = cx.subscribe(&panel, |_, panel, event: &ChatPanelEvent, cx| {
-            // A real application cancels its request first.
-            if let ChatPanelEvent::Stop = event {
-                panel.update(cx, |panel, cx| panel.end_reply(true, cx));
-            }
+        let _events = cx.subscribe(&panel, |this, panel, event: &ChatPanelEvent, cx| {
+            panel.update(cx, |panel, cx| match event {
+                // A real application sends the prompt and streams the answer.
+                ChatPanelEvent::Submit(prompt) => {
+                    panel.push_message(ChatMessage::user(prompt.clone()), cx);
+                    panel.begin_reply(cx);
+                }
+                // A real application cancels its request first.
+                ChatPanelEvent::Stop => panel.end_reply(true, cx),
+                ChatPanelEvent::RemoveChip(index) => {
+                    this.chips.remove(*index);
+                    panel.set_context(this.chips.clone(), cx);
+                }
+                ChatPanelEvent::AddContext => {
+                    let missing = ADDABLE
+                        .iter()
+                        .find(|label| this.chips.iter().all(|chip| chip.label != **label));
+                    if let Some(label) = missing {
+                        this.chips.push(ContextChip {
+                            label: (*label).into(),
+                            warning: None,
+                        });
+                        panel.set_context(this.chips.clone(), cx);
+                    }
+                }
+                ChatPanelEvent::NewConversation => {
+                    panel.end_reply(true, cx);
+                    panel.set_messages(Vec::new(), cx);
+                }
+            })
         });
-        Self { panel, _events }
+        Self {
+            panel,
+            chips,
+            _events,
+        }
     }
 }
 

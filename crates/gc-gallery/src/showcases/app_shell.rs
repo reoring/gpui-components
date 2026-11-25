@@ -44,6 +44,10 @@ impl Render for Navigation {
             ListItem::new(ix)
                 .text_sm()
                 .selected(ix == self.selected)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected = ix;
+                    cx.notify();
+                }))
                 .child(
                     h_flex()
                         .gap_2()
@@ -68,7 +72,13 @@ impl Render for Outline {
             .p_3()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            .child("No headings in this document")
+            // A box that may shrink, so the hint wraps in a narrow column instead of overflowing.
+            .child(
+                div()
+                    .min_w_0()
+                    .text_center()
+                    .child("No headings in this document"),
+            )
     }
 }
 

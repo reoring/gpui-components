@@ -1,4 +1,4 @@
-//! A caller-grouped notification list. Tabs, read actions and dismiss update the live view.
+//! The `notification-center` template with no notifications: the all-caught-up empty state.
 use gc_showcase::gpui_kit::{
     AnyView, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Window,
 };
@@ -22,7 +22,7 @@ fn build(_: &mut Window, cx: &mut App) -> AnyView {
 pub fn showcase() -> Showcase {
     Showcase {
         id: "notification-center-empty",
-        title: "Notification center · all caught up",
+        title: "Notification center, all caught up",
         subject: Subject::Template("notification-center"),
         size: (880, 680),
         source: include_str!("notification_center_empty.rs"),

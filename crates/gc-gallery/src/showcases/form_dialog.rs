@@ -1,7 +1,8 @@
 //! Usage example of the `form-dialog` template: a workspace page opens the invite dialog with the
 //! address and the role already filled in, so the form is valid and Send invite is enabled. The
 //! page accepts what the dialog sends and notes it where a real application would send the
-//! invitation (or return `Err` with a message to keep the dialog open).
+//! invitation (or return `Err` with a message to keep the dialog open). Every way out returns the
+//! focus to what had it: the Invite people button after a keyboard press, otherwise the page.
 
 use gc_showcase::gpui_kit::component::button::{Button, ButtonVariants as _};
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
@@ -20,7 +21,11 @@ struct FormDialogDemo {
 
 impl FormDialogDemo {
     fn invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
+        // The button that asked keeps the focus; without a focus inside the page, the page takes
+        // it, so the dialog has somewhere to return it to.
+        if !self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         let initial = Invitation {
             email: "grace@example.com".into(),
             role: "editor".into(),

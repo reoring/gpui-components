@@ -20,6 +20,9 @@ const FOLLOW_UP: &str = "And for a list that keeps growing?";
 const FOLLOW_UP_ANSWER: &str =
     "Use a virtual list and append rows as they arrive: it lays out only the rows on screen.";
 
+/// What Add puts in the context, the first one not there yet; a real application opens a picker.
+const ADDABLE: [&str; 3] = ["views.md", "models.md", "Open tabs"];
+
 struct ChatPanelDemo {
     panel: Entity<ChatPanel>,
     chips: Vec<ContextChip>,
@@ -65,9 +68,23 @@ impl ChatPanelDemo {
                     this.chips.remove(*index);
                     panel.set_context(this.chips.clone(), cx);
                 }
-                // A real application opens a picker of things to add.
-                ChatPanelEvent::AddContext => {}
-                ChatPanelEvent::NewConversation => panel.set_messages(Vec::new(), cx),
+                ChatPanelEvent::AddContext => {
+                    let missing = ADDABLE
+                        .iter()
+                        .find(|label| this.chips.iter().all(|chip| chip.label != **label));
+                    if let Some(label) = missing {
+                        this.chips.push(ContextChip {
+                            label: (*label).into(),
+                            warning: None,
+                        });
+                        panel.set_context(this.chips.clone(), cx);
+                    }
+                }
+                // A real application cancels a request in flight first.
+                ChatPanelEvent::NewConversation => {
+                    panel.end_reply(true, cx);
+                    panel.set_messages(Vec::new(), cx);
+                }
             })
         });
         Self {

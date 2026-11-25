@@ -1,6 +1,7 @@
 //! The `master-detail` template before anything is selected, framed like a window region: the
 //! list with its unread rows and the detail pane's "Nothing selected" state. Clicking a row opens
-//! it; this example's body view shows the row's subject.
+//! it; this example's body view says how many files the folder holds, and the header's Share
+//! action is reported in the corner.
 
 use gc_showcase::gpui_kit::assets::IconName;
 use gc_showcase::gpui_kit::component::ActiveTheme as _;
@@ -12,7 +13,9 @@ use gc_showcase::{Showcase, Subject, stage};
 use gc_templates::master_detail::{DetailAction, Item, MasterDetail, MasterDetailEvent};
 
 /// Id, title, subtitle, meta, unread.
-const FILES: [(&str, &str, &str, &str, bool); 6] = [
+type Folder = (&'static str, &'static str, &'static str, &'static str, bool);
+
+static FILES: [Folder; 6] = [
     (
         "f1",
         "Design review",
@@ -74,7 +77,12 @@ impl Render for FolderBody {
 
 struct MasterDetailEmptyDemo {
     page: Entity<MasterDetail>,
+    last: Option<SharedString>,
     _events: Subscription,
+}
+
+fn folder(id: &str) -> Option<&'static Folder> {
+    FILES.iter().find(|f| f.0 == id)
 }
 
 impl MasterDetailEmptyDemo {
@@ -95,31 +103,52 @@ impl MasterDetailEmptyDemo {
             tooltip: "Share".into(),
         }];
         let page = cx.new(|cx| MasterDetail::new(items, actions, window, cx));
-        let _events = cx.subscribe(&page, |_, page, event: &MasterDetailEvent, cx| {
-            if let MasterDetailEvent::Selected(id) = event {
-                let text = FILES
-                    .iter()
-                    .find(|f| f.0 == id.as_ref())
-                    .map_or("", |f| f.2);
-                let body = cx.new(|_| FolderBody { text: text.into() }).into();
-                page.update(cx, |page, cx| page.set_body(body, cx));
+        let _events = cx.subscribe(&page, |this, page, event: &MasterDetailEvent, cx| {
+            match event {
+                MasterDetailEvent::Selected(id) => {
+                    let text = folder(id).map_or_else(String::new, |&(_, title, _, meta, _)| {
+                        format!("{title} holds {meta}.")
+                    });
+                    let body = cx.new(|_| FolderBody { text: text.into() }).into();
+                    page.update(cx, |page, cx| page.set_body(body, cx));
+                    this.last = None;
+                }
+                MasterDetailEvent::Action { item, .. } => {
+                    let title = folder(item).map_or("", |f| f.1);
+                    this.last = Some(format!("Share pressed · “{title}”").into());
+                }
             }
+            cx.notify();
         });
-        Self { page, _events }
+        Self {
+            page,
+            last: None,
+            _events,
+        }
     }
 }
 
 impl Render for MasterDetailEmptyDemo {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        stage(cx).child(
-            div()
-                .size_full()
-                .border_1()
-                .border_color(theme.border)
-                .overflow_hidden()
-                .child(self.page.clone()),
-        )
+        stage(cx)
+            .child(
+                div()
+                    .size_full()
+                    .border_1()
+                    .border_color(theme.border)
+                    .overflow_hidden()
+                    .child(self.page.clone()),
+            )
+            .children(self.last.clone().map(|last| {
+                div()
+                    .absolute()
+                    .top_1()
+                    .right_6()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(last)
+            }))
     }
 }
 

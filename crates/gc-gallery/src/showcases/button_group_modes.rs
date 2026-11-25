@@ -1,7 +1,8 @@
 //! The Kit's `ButtonGroup`: buttons joined into one control. Single selection (one of three
 //! alignments), multiple selection (any of bold, italic, underline), the outline style with text,
 //! the vertical layout, and the disabled group. The group reports the indices that are selected
-//! after a click; the showcase keeps them and marks the buttons `selected`.
+//! after a click; the showcase keeps them and marks the buttons `selected`. Icon-only buttons
+//! carry a tooltip, which is also their accessible name.
 
 use gc_showcase::gpui_kit::assets::IconName;
 use gc_showcase::gpui_kit::component::button::{Button, ButtonGroup};
@@ -14,12 +15,16 @@ use gc_showcase::gpui_kit::{
 };
 use gc_showcase::{Showcase, Subject, stage};
 
-const ALIGN: [IconName; 3] = [
-    IconName::TextAlignStart,
-    IconName::TextAlignCenter,
-    IconName::TextAlignEnd,
+const ALIGN: [(IconName, &str); 3] = [
+    (IconName::TextAlignStart, "Align start"),
+    (IconName::TextAlignCenter, "Align center"),
+    (IconName::TextAlignEnd, "Align end"),
 ];
-const STYLE: [IconName; 3] = [IconName::Bold, IconName::Italic, IconName::Underline];
+const STYLE: [(IconName, &str); 3] = [
+    (IconName::Bold, "Bold"),
+    (IconName::Italic, "Italic"),
+    (IconName::Underline, "Underline"),
+];
 const VIEWS: [&str; 3] = ["Day", "Week", "Month"];
 const PANES: [&str; 3] = ["Top", "Middle", "Bottom"];
 
@@ -48,12 +53,12 @@ fn row(label: &'static str, content: impl IntoElement, cx: &App) -> Div {
 impl Render for ButtonGroupModes {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let single = ButtonGroup::new("align")
-            .children(
-                ALIGN
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, icon)| Button::new(ix).icon(*icon).selected(ix == self.align)),
-            )
+            .children(ALIGN.iter().enumerate().map(|(ix, &(icon, name))| {
+                Button::new(ix)
+                    .icon(icon)
+                    .tooltip(name)
+                    .selected(ix == self.align)
+            }))
             .on_click(cx.listener(|this, selected: &Vec<usize>, _, cx| {
                 if let Some(ix) = selected.first() {
                     this.align = *ix;
@@ -63,12 +68,12 @@ impl Render for ButtonGroupModes {
 
         let multiple = ButtonGroup::new("style")
             .multiple(true)
-            .children(
-                STYLE
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, icon)| Button::new(ix).icon(*icon).selected(self.style[ix])),
-            )
+            .children(STYLE.iter().enumerate().map(|(ix, &(icon, name))| {
+                Button::new(ix)
+                    .icon(icon)
+                    .tooltip(name)
+                    .selected(self.style[ix])
+            }))
             .on_click(cx.listener(|this, selected: &Vec<usize>, _, cx| {
                 this.style = [0, 1, 2].map(|ix| selected.contains(&ix));
                 cx.notify();

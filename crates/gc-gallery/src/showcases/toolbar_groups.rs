@@ -34,6 +34,8 @@ struct ToolbarGroups {
     inserted: Vec<SharedString>,
     redo: Vec<SharedString>,
     format: [bool; FORMATS.len()],
+    /// How many times Share ran.
+    shared: usize,
 }
 
 /// An icon-only command: icon-only buttons carry a tooltip, which is also their accessible name.
@@ -77,6 +79,7 @@ impl ToolbarGroups {
                 .children(FORMATS.iter().enumerate().map(|(ix, &(label, icon))| {
                     command(label, label, icon, off)
                         .selected(self.format[ix])
+                        .toggled(self.format[ix])
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.format[ix] = !this.format[ix];
                             cx.notify();
@@ -107,7 +110,11 @@ impl ToolbarGroups {
                     .primary()
                     .small()
                     .label("Share")
-                    .disabled(off),
+                    .disabled(off)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.shared += 1;
+                        cx.notify();
+                    })),
             )
     }
 }
@@ -153,7 +160,7 @@ impl Render for ToolbarGroups {
             .map(|item| item.as_ref())
             .collect::<Vec<_>>()
             .join(", ");
-        let document = format!(
+        let mut document = format!(
             "Format: {} · Inserted: {}",
             if format.is_empty() {
                 "plain".into()
@@ -166,6 +173,11 @@ impl Render for ToolbarGroups {
                 &inserted
             },
         );
+        match self.shared {
+            0 => {}
+            1 => document.push_str(" · Shared once"),
+            n => document.push_str(&format!(" · Shared {n} times")),
+        }
 
         stage(cx).child(
             v_flex()
@@ -189,6 +201,7 @@ fn build(_: &mut Window, cx: &mut App) -> AnyView {
         inserted: vec!["Link".into()],
         redo: Vec::new(),
         format: [true, false, false],
+        shared: 0,
     })
     .into()
 }

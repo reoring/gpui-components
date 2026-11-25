@@ -1,7 +1,8 @@
-//! The Kit's boolean controls side by side: `Checkbox`, `Switch` and `Radio`, each on, off,
-//! disabled on and disabled off. Each control's label names its state, and a `RadioGroup` shows
-//! how radios form one choice. The controls are drawn from fixed values; wire `on_click` to your
-//! own state to make them interactive.
+//! The Kit's boolean controls side by side: `Checkbox`, `Switch` and `Radio`, two live ones and
+//! two disabled ones (on and off) per row, and a `RadioGroup` making one choice of three. Every
+//! label names its control's state. The view holds the live values and each `on_click` writes
+//! its value back, so a click (or Space on a focused control) flips the checkbox or switch; the
+//! two live radios form one choice, so clicking the off one moves the selection to it.
 
 use gc_showcase::gpui_kit::component::checkbox::Checkbox;
 use gc_showcase::gpui_kit::component::radio::{Radio, RadioGroup};
@@ -13,20 +14,23 @@ use gc_showcase::gpui_kit::{
 };
 use gc_showcase::{Showcase, Subject, stage};
 
-/// The four states every row shows, as (index, label, checked, disabled).
-fn states() -> impl Iterator<Item = (usize, &'static str, bool, bool)> {
-    [
-        ("On", true, false),
-        ("Off", false, false),
-        ("Disabled on", true, true),
-        ("Disabled off", false, true),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(ix, (label, checked, disabled))| (ix, label, checked, disabled))
+const PLANS: [&str; 3] = ["Free", "Pro", "Team"];
+
+struct FormControls {
+    checkboxes: [bool; 2],
+    switches: [bool; 2],
+    /// Which of the two live radios is on.
+    radio: usize,
+    plan: usize,
 }
 
-struct FormControls;
+/// A live control's label: its state.
+fn state_label(on: bool) -> &'static str {
+    if on { "On" } else { "Off" }
+}
+
+/// The two disabled examples of a row, as (index, label, checked).
+const DISABLED: [(usize, &str, bool); 2] = [(2, "Disabled on", true), (3, "Disabled off", false)];
 
 /// One labelled row: the label in a fixed column, the content after it.
 fn row(label: &'static str, content: impl IntoElement, cx: &App) -> Div {
@@ -54,44 +58,70 @@ fn cells(controls: impl IntoIterator<Item = impl IntoElement>) -> Div {
 
 impl Render for FormControls {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let checkboxes = (0..2)
+            .map(|ix| {
+                Checkbox::new(("checkbox", ix))
+                    .label(state_label(self.checkboxes[ix]))
+                    .checked(self.checkboxes[ix])
+                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                        this.checkboxes[ix] = *on;
+                        cx.notify();
+                    }))
+            })
+            .chain(DISABLED.map(|(ix, label, checked)| {
+                Checkbox::new(("checkbox", ix))
+                    .label(label)
+                    .checked(checked)
+                    .disabled(true)
+            }));
+        let switches = (0..2)
+            .map(|ix| {
+                Switch::new(("switch", ix))
+                    .label(state_label(self.switches[ix]))
+                    .checked(self.switches[ix])
+                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                        this.switches[ix] = *on;
+                        cx.notify();
+                    }))
+            })
+            .chain(DISABLED.map(|(ix, label, checked)| {
+                Switch::new(("switch", ix))
+                    .label(label)
+                    .checked(checked)
+                    .disabled(true)
+            }));
+        let radios = (0..2)
+            .map(|ix| {
+                Radio::new(("radio", ix))
+                    .label(state_label(self.radio == ix))
+                    .checked(self.radio == ix)
+                    .on_click(cx.listener(move |this, _: &bool, _, cx| {
+                        this.radio = ix;
+                        cx.notify();
+                    }))
+            })
+            .chain(DISABLED.map(|(ix, label, checked)| {
+                Radio::new(("radio", ix))
+                    .label(label)
+                    .checked(checked)
+                    .disabled(true)
+            }));
+
         stage(cx).child(
             v_flex()
                 .gap_5()
-                .child(row(
-                    "Checkbox",
-                    cells(states().map(|(ix, label, checked, disabled)| {
-                        Checkbox::new(("checkbox", ix))
-                            .label(label)
-                            .checked(checked)
-                            .disabled(disabled)
-                    })),
-                    cx,
-                ))
-                .child(row(
-                    "Switch",
-                    cells(states().map(|(ix, label, checked, disabled)| {
-                        Switch::new(("switch", ix))
-                            .label(label)
-                            .checked(checked)
-                            .disabled(disabled)
-                    })),
-                    cx,
-                ))
-                .child(row(
-                    "Radio",
-                    cells(states().map(|(ix, label, checked, disabled)| {
-                        Radio::new(("radio", ix))
-                            .label(label)
-                            .checked(checked)
-                            .disabled(disabled)
-                    })),
-                    cx,
-                ))
+                .child(row("Checkbox", cells(checkboxes), cx))
+                .child(row("Switch", cells(switches), cx))
+                .child(row("Radio", cells(radios), cx))
                 .child(row(
                     "Radio group",
                     RadioGroup::horizontal("plan")
-                        .children(["Free", "Pro", "Team"])
-                        .selected_index(Some(1)),
+                        .children(PLANS)
+                        .selected_index(Some(self.plan))
+                        .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                            this.plan = *ix;
+                            cx.notify();
+                        })),
                     cx,
                 )),
         )
@@ -99,7 +129,13 @@ impl Render for FormControls {
 }
 
 fn build(_: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|_| FormControls).into()
+    cx.new(|_| FormControls {
+        checkboxes: [true, false],
+        switches: [true, false],
+        radio: 0,
+        plan: 1,
+    })
+    .into()
 }
 
 pub fn showcase() -> Showcase {

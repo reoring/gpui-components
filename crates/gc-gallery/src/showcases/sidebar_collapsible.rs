@@ -1,7 +1,8 @@
 //! The Kit's `Sidebar`: a `SidebarHeader`, `SidebarGroup`s of `SidebarMenu` items (one with an
 //! open submenu), and a `SidebarFooter`. The sidebar holds no state: the showcase keeps the active
-//! item and whether the sidebar is collapsed to icons. Click an item to make it active; click the
-//! `SidebarToggleButton` beside the page title to collapse or expand the sidebar.
+//! item and whether the sidebar is collapsed to icons. Click an item to make it active, click
+//! Projects to open or close its submenu, and click the `SidebarToggleButton` beside the page
+//! title to collapse or expand the sidebar.
 
 use gc_showcase::gpui_kit::assets::IconName;
 use gc_showcase::gpui_kit::component::avatar::Avatar;
@@ -64,13 +65,16 @@ impl Render for SidebarCollapsible {
             .map(|&(group, items)| {
                 SidebarGroup::new(group).child(SidebarMenu::new().children(items.iter().map(
                     |&(label, icon)| {
-                        let item = self.item(label, cx).icon(icon);
                         if label == "Projects" {
-                            item.default_open(true)
+                            // A group of pages, not a page: a click opens or closes the
+                            // submenu and leaves the active page where it is.
+                            SidebarMenuItem::new(label)
+                                .icon(icon)
+                                .default_open(true)
                                 .click_to_toggle(true)
                                 .children(PROJECTS.map(|project| self.item(project, cx)))
                         } else {
-                            item
+                            self.item(label, cx).icon(icon)
                         }
                     },
                 )))

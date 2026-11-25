@@ -1,12 +1,14 @@
 //! Usage example of the `command-palette` template with a query already typed: the rows are the
 //! ranked matches of "save" — the exact title first, then the titles it begins, then a fuzzy
-//! match — and the first one is highlighted, ready for Enter.
+//! match — and the first one is highlighted, ready for Enter. Once it is closed, Ctrl+Shift+P
+//! opens it again with an empty query.
 
 use gc_showcase::gpui_kit::assets::IconName;
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, v_flex};
 use gc_showcase::gpui_kit::{
-    AnyView, App, AppContext as _, Context, Entity, FontWeight, IntoElement, Keystroke,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, deferred, div,
+    AnyView, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, Modifiers, ParentElement as _,
+    Render, SharedString, Styled as _, Subscription, Window, deferred, div,
 };
 use gc_showcase::{Showcase, Subject, stage};
 use gc_templates::command_palette::{CommandPalette, CommandPaletteEvent, PaletteItem};
@@ -65,17 +67,35 @@ fn items() -> Vec<PaletteItem> {
         .collect()
 }
 
+/// Whether `event` is the page's palette key, Ctrl+Shift+P.
+fn opens_palette(event: &KeyDownEvent) -> bool {
+    let modifiers = Modifiers {
+        control: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+    event.keystroke.key == "p" && event.keystroke.modifiers == modifiers
+}
+
 struct CommandPaletteQueryDemo {
+    /// The page's focus. The palette gives the focus back to it on closing, so the page hears
+    /// Ctrl+Shift+P again.
+    focus: FocusHandle,
     palette: Option<(Entity<CommandPalette>, Subscription)>,
     /// The last command chosen; a real application runs it.
     ran: Option<SharedString>,
 }
 
 impl CommandPaletteQueryDemo {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Open the palette with `query` typed.
+    fn open(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            return;
+        }
+        window.focus(&self.focus, cx);
         let palette = cx.new(|cx| {
             let mut palette = CommandPalette::new(items(), window, cx);
-            palette.set_query("save", window, cx);
+            palette.set_query(query, window, cx);
             palette
         });
         let subscription = cx.subscribe_in(
@@ -90,10 +110,8 @@ impl CommandPaletteQueryDemo {
             },
         );
         palette.update(cx, |palette, cx| palette.focus(window, cx));
-        Self {
-            palette: Some((palette, subscription)),
-            ran: None,
-        }
+        self.palette = Some((palette, subscription));
+        cx.notify();
     }
 }
 
@@ -101,6 +119,13 @@ impl Render for CommandPaletteQueryDemo {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         stage(cx)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if opens_palette(event) {
+                    cx.stop_propagation();
+                    this.open("", window, cx);
+                }
+            }))
             .child(
                 v_flex()
                     .gap_2()
@@ -129,7 +154,16 @@ impl Render for CommandPaletteQueryDemo {
 }
 
 fn build(window: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|cx| CommandPaletteQueryDemo::new(window, cx)).into()
+    cx.new(|cx| {
+        let mut demo = CommandPaletteQueryDemo {
+            focus: cx.focus_handle(),
+            palette: None,
+            ran: None,
+        };
+        demo.open("save", window, cx);
+        demo
+    })
+    .into()
 }
 
 pub fn showcase() -> Showcase {

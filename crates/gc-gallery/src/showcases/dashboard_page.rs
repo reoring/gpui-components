@@ -84,7 +84,8 @@ fn dashboard(period: usize) -> Dashboard {
             summary: format!("{:.0} orders", 1_124. * scale).into(),
             points: CHANNELS
                 .iter()
-                .map(|&(label, orders)| point(label.to_owned(), orders * scale))
+                // Orders are counts: scaled, they stay whole.
+                .map(|&(label, orders)| point(label.to_owned(), (orders * scale).round()))
                 .collect(),
         },
         activity: vec![
@@ -158,7 +159,12 @@ impl DashboardDemo {
                 }
                 DashboardPageEvent::ActionPressed => this.last = Some("Export pressed".into()),
                 DashboardPageEvent::ActivityActivated(id) => {
-                    this.last = Some(format!("Opened {id}").into())
+                    let activity = dashboard(0).activity;
+                    let title = activity
+                        .iter()
+                        .find(|item| &item.id == id)
+                        .map_or_else(|| id.clone(), |item| item.title.clone());
+                    this.last = Some(format!("Opened {title}").into())
                 }
             }
             cx.notify();

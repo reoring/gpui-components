@@ -1,6 +1,6 @@
 //! A Kit `Accordion` whose open items live in the view: click a title to open or close it, the
-//! switch lets several stay open at once, and the last item is disabled. Items carry an icon; the
-//! first one starts open.
+//! switch lets several stay open at once (turning it off keeps only the topmost open item), and
+//! the last item is disabled. Items carry an icon; the first one starts open.
 
 use gc_showcase::gpui_kit::component::accordion::Accordion;
 use gc_showcase::gpui_kit::component::switch::Switch;
@@ -41,6 +41,18 @@ struct AccordionItems {
     multiple: bool,
 }
 
+impl AccordionItems {
+    /// Turning "several open" off keeps only the topmost open item, so the accordion never shows
+    /// more than one open item while it allows one.
+    fn set_multiple(&mut self, multiple: bool) {
+        self.multiple = multiple;
+        if !multiple {
+            self.open.sort_unstable();
+            self.open.truncate(1);
+        }
+    }
+}
+
 impl Render for AccordionItems {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let last = ITEMS.len() - 1;
@@ -75,7 +87,7 @@ impl Render for AccordionItems {
                         .label("Allow several open")
                         .checked(self.multiple)
                         .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                            this.multiple = *checked;
+                            this.set_multiple(*checked);
                             cx.notify();
                         })),
                 )
@@ -97,8 +109,43 @@ pub fn showcase() -> Showcase {
         id: "accordion-items",
         title: "Accordion items",
         subject: Subject::Component("Accordion"),
-        size: (560, 300),
+        // Tall enough for every enabled item open at once.
+        size: (560, 372),
         source: include_str!("accordion_items.rs"),
         build,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AccordionItems;
+
+    #[test]
+    fn turning_multiple_off_keeps_the_topmost_open_item() {
+        let mut items = AccordionItems {
+            open: vec![2, 1],
+            multiple: true,
+        };
+        items.set_multiple(false);
+        assert_eq!(items.open, [1]);
+        assert!(!items.multiple);
+    }
+
+    #[test]
+    fn turning_multiple_on_keeps_what_is_open() {
+        let mut items = AccordionItems {
+            open: vec![0],
+            multiple: false,
+        };
+        items.set_multiple(true);
+        assert_eq!(items.open, [0]);
+        assert!(items.multiple);
+
+        let mut none = AccordionItems {
+            open: Vec::new(),
+            multiple: true,
+        };
+        none.set_multiple(false);
+        assert!(none.open.is_empty());
     }
 }

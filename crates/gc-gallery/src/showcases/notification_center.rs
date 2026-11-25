@@ -58,7 +58,7 @@ fn build(_: &mut Window, cx: &mut App) -> AnyView {
 pub fn showcase() -> Showcase {
     Showcase {
         id: "notification-center",
-        title: "Notification center · grouped updates",
+        title: "Notification center",
         subject: Subject::Template("notification-center"),
         size: (880, 680),
         source: include_str!("notification_center.rs"),

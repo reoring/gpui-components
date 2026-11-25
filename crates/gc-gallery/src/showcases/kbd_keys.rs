@@ -1,6 +1,7 @@
 //! The Kit `Kbd`: single keys, chords written the platform's way (`secondary` is ⌘ on macOS and
 //! Ctrl elsewhere), the outline style, and the bare text form inside a sentence. Click the last
-//! box, then press any key: it shows that keystroke.
+//! box, then press a key: it shows that keystroke. Tab is the exception: it moves the focus on, as
+//! everywhere else in the window, so the box never traps the keyboard.
 
 use gc_showcase::gpui_kit::component::kbd::Kbd;
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};

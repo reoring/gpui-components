@@ -1,18 +1,20 @@
 //! The Kit `Empty` state with every slot: media (an icon in its frame, or an avatar group), title,
 //! description and an action. Create project fills the left list, which then replaces its empty
-//! state, and Clear brings the empty state back; the right one is outlined with a visible border.
+//! state (newest first, scrolling once it outgrows the panel), and Clear brings the empty state
+//! back; the right one is outlined with a visible border.
 
 use gc_showcase::gpui_kit::component::avatar::{Avatar, AvatarGroup};
 use gc_showcase::gpui_kit::component::button::{Button, ButtonVariants as _};
 use gc_showcase::gpui_kit::component::empty::{
     Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
 };
+use gc_showcase::gpui_kit::component::scroll::ScrollableElement as _;
 use gc_showcase::gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex,
 };
 use gc_showcase::gpui_kit::{
-    AnyElement, AnyView, App, AppContext as _, Context, IntoElement, ParentElement as _, Render,
-    Styled as _, Window, div,
+    AnyElement, AnyView, App, AppContext as _, Context, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, Window, div,
 };
 use gc_showcase::{Showcase, Subject, stage};
 
@@ -54,17 +56,12 @@ impl EmptyState {
                 )
                 .into_any_element();
         }
+        // The buttons come first and the list scrolls under them, so they stay in the panel
+        // however many projects there are.
         v_flex()
             .size_full()
             .p_4()
-            .gap_2()
-            .children((1..=self.projects).map(|n| {
-                h_flex()
-                    .gap_2()
-                    .text_sm()
-                    .child(Icon::new(IconName::Folder).small())
-                    .child(format!("Project {n}"))
-            }))
+            .gap_3()
             .child(
                 h_flex()
                     .gap_2()
@@ -88,6 +85,21 @@ impl EmptyState {
                                 cx.notify();
                             })),
                     ),
+            )
+            .child(
+                v_flex()
+                    .id("projects")
+                    .flex_1()
+                    .min_h_0()
+                    .gap_2()
+                    .children((1..=self.projects).rev().map(|n| {
+                        h_flex()
+                            .gap_2()
+                            .text_sm()
+                            .child(Icon::new(IconName::Folder).small())
+                            .child(format!("Project {n}"))
+                    }))
+                    .overflow_y_scrollbar(),
             )
             .into_any_element()
     }

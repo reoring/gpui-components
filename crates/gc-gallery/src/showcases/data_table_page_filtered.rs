@@ -1,4 +1,5 @@
-//! A local data table over 48 fixture records; every toolbar, header and page control is live.
+//! The same 48 records opened on the query "atlas" with three rows selected, one of them outside
+//! the results: the summary counts it, the table hides it, and clearing the query shows it again.
 use gc_showcase::gpui_kit::{
     AnyView, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Window,
 };
@@ -57,7 +58,7 @@ fn build(window: &mut Window, cx: &mut App) -> AnyView {
 pub fn showcase() -> Showcase {
     Showcase {
         id: "data-table-page-filtered",
-        title: "Data table · filtered and selected",
+        title: "Data table page, filtered and selected",
         subject: Subject::Template("data-table-page"),
         size: (1040, 530),
         source: include_str!("data_table_page_filtered.rs"),

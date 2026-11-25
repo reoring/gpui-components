@@ -73,9 +73,13 @@ impl Render for SliderValues {
         let opacity = self.opacity.read(cx).value().end();
         let disabled = self.disabled.read(cx).value().end();
 
+        // Each band has a fixed width, so a wider reading ("+11 dB") never moves the sliders
+        // sideways under a dragging pointer.
         let bands = BANDS.iter().zip(&self.bands).map(|(&name, state)| {
             let gain = state.read(cx).value().end();
             v_flex()
+                .w_16()
+                .flex_none()
                 .items_center()
                 .gap_2()
                 .child(div().text_sm().child(format!("{gain:+.0} dB")))
@@ -127,7 +131,7 @@ impl Render for SliderValues {
                                 .text_color(muted)
                                 .child("Vertical"),
                         )
-                        .child(h_flex().gap_8().children(bands)),
+                        .child(h_flex().gap_2().children(bands)),
                 ),
         )
     }

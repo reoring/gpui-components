@@ -1,7 +1,7 @@
 //! Usage example of the `confirm-dialog` template: a document page asks Save / Don't Save / Cancel
-//! before closing a document with unsaved changes. The page focuses itself before asking, so every
-//! answer returns the focus to it; it notes the answer where a real application would save or
-//! close.
+//! before closing a document with unsaved changes. Every answer returns the focus to what had it:
+//! the Close document button when the keyboard pressed it, otherwise the page, which takes the
+//! focus before asking. The page notes the answer where a real application would save or close.
 
 use gc_showcase::gpui_kit::component::button::Button;
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
@@ -19,7 +19,11 @@ struct ConfirmDialogDemo {
 
 impl ConfirmDialogDemo {
     fn ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
+        // The button that asked keeps the focus; without a focus inside the page, the page takes
+        // it, so the answer has somewhere to return it to.
+        if !self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         let question = Question {
             title: "Save changes to “Roadmap.md”?".into(),
             detail: "Your changes will be lost if you don't save them.".into(),

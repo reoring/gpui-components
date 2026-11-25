@@ -1,7 +1,7 @@
 //! The Kit's `LineChart`: twelve months of a fixed series with the y axis, a dashed reference
-//! line at the average, vertical grid columns and the hover crosshair and tooltip, stroked in a
-//! theme chart colour. The segmented control picks the curve (natural, linear or step) and the
-//! switch toggles a dot on each point; both live in the showcase.
+//! line at the average, a vertical grid line through each month and the hover crosshair and
+//! tooltip, stroked in a theme chart colour. The segmented control picks the curve (natural,
+//! linear or step) and the switch toggles a dot on each point; both live in the showcase.
 
 use gc_showcase::gpui_kit::component::chart::LineChart;
 use gc_showcase::gpui_kit::component::switch::Switch;
@@ -46,7 +46,8 @@ impl Render for LineChartCurves {
             .stroke(cx.theme().chart_1)
             .y_axis(true)
             .y_tick_format(|tick| format!("{tick:.0}°"))
-            .grid_columns(MONTHS.len())
+            // Twelve points from edge to edge are eleven columns: a line through every month.
+            .grid_columns(MONTHS.len() - 1)
             .reference_line(average)
             .name("Temperature")
             .map(|chart| match self.curve {

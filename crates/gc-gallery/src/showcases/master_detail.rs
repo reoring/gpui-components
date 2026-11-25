@@ -150,7 +150,15 @@ impl MasterDetailDemo {
                     this.last = None;
                 }
                 MasterDetailEvent::Action { item, action } => {
-                    this.last = Some(format!("{action} {item}").into())
+                    let label = actions()
+                        .into_iter()
+                        .find(|candidate| &candidate.id == action)
+                        .map_or_else(|| action.clone(), |found| found.tooltip);
+                    let subject = MESSAGES
+                        .iter()
+                        .find(|m| m.0 == item.as_ref())
+                        .map_or("", |m| m.2);
+                    this.last = Some(format!("{label} pressed · “{subject}”").into())
                 }
             }
             cx.notify();

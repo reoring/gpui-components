@@ -1,9 +1,11 @@
 //! A Kit `Combobox`: a searchable single choice, a multiple choice that keeps the dropdown open
 //! while items are toggled, an empty combobox with a placeholder and a clear button, and a
 //! disabled one. Each combobox owns a `ComboboxState`; the column on the right reads the
-//! selection back, so toggling an item updates it.
+//! selection back, so toggling an item updates it. The items are a `SearchableVec`, which
+//! filters as you type in the search field; a plain `Vec` would show the field but never filter.
 
 use gc_showcase::gpui_kit::component::combobox::{Combobox, ComboboxEvent, ComboboxState};
+use gc_showcase::gpui_kit::component::select::SearchableVec;
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, IndexPath, h_flex, v_flex};
 use gc_showcase::gpui_kit::{
     AnyView, App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render,
@@ -13,7 +15,8 @@ use gc_showcase::{Showcase, Subject, stage};
 
 const FRAMEWORKS: [&str; 6] = ["GPUI", "Iced", "Slint", "egui", "Dioxus", "Tauri"];
 
-type State = Entity<ComboboxState<Vec<&'static str>>>;
+type Items = SearchableVec<&'static str>;
+type State = Entity<ComboboxState<Items>>;
 
 struct ComboboxStates {
     single: State,
@@ -27,9 +30,14 @@ impl ComboboxStates {
         let mut combobox = |selected: &[usize], multiple: bool| {
             let selected = selected.iter().copied().map(IndexPath::new).collect();
             let state = cx.new(|cx| {
-                ComboboxState::new(FRAMEWORKS.to_vec(), selected, window, cx)
-                    .searchable(true)
-                    .multiple(multiple)
+                ComboboxState::new(
+                    SearchableVec::new(FRAMEWORKS.to_vec()),
+                    selected,
+                    window,
+                    cx,
+                )
+                .searchable(true)
+                .multiple(multiple)
             });
             cx.subscribe(&state, |_, _, _: &ComboboxEvent<_>, cx| cx.notify())
                 .detach();
@@ -55,7 +63,7 @@ fn selection(state: &State, cx: &App) -> SharedString {
 }
 
 /// One labelled row: the label in a fixed column, the combobox, then what it holds.
-fn row(label: &'static str, combobox: Combobox<Vec<&'static str>>, state: &State, cx: &App) -> Div {
+fn row(label: &'static str, combobox: Combobox<Items>, state: &State, cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
     h_flex()
         .gap_4()

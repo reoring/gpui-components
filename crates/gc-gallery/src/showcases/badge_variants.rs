@@ -1,5 +1,6 @@
 //! The Kit `Badge` on the element it decorates: a count (click the bell to add one, Clear to
-//! empty it, which hides the badge), a count over its `max`, a dot, an icon, and theme colours.
+//! empty it, which hides the badge), a count over its `max` (click the inbox to add one: it stays
+//! `99+`), a dot, an icon, and theme colours.
 
 use gc_showcase::gpui_kit::component::avatar::Avatar;
 use gc_showcase::gpui_kit::component::badge::Badge;
@@ -15,6 +16,8 @@ use gc_showcase::{Showcase, Subject, stage};
 
 struct BadgeVariants {
     unread: usize,
+    /// Messages in the inbox, always over the badge's `max`.
+    inbox: usize,
 }
 
 /// A badged element centred in a fixed box over a short caption, so captions line up.
@@ -56,10 +59,15 @@ impl Render for BadgeVariants {
                             cx,
                         ))
                         .child(cell(
-                            Badge::new()
-                                .count(1250)
-                                .max(99)
-                                .child(Button::new("inbox").outline().icon(IconName::Inbox)),
+                            Badge::new().count(self.inbox).max(99).child(
+                                Button::new("inbox")
+                                    .outline()
+                                    .icon(IconName::Inbox)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.inbox += 1;
+                                        cx.notify();
+                                    })),
+                            ),
                             "Over max",
                             cx,
                         ))
@@ -104,8 +112,8 @@ impl Render for BadgeVariants {
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(format!(
-                                    "{} unread. Click the bell to add one.",
-                                    self.unread
+                                    "{} unread, {} in the inbox. Click either to add one.",
+                                    self.unread, self.inbox
                                 )),
                         ),
                 ),
@@ -114,7 +122,11 @@ impl Render for BadgeVariants {
 }
 
 fn build(_: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|_| BadgeVariants { unread: 4 }).into()
+    cx.new(|_| BadgeVariants {
+        unread: 4,
+        inbox: 1250,
+    })
+    .into()
 }
 
 pub fn showcase() -> Showcase {

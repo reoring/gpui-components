@@ -1,7 +1,7 @@
 //! The Kit's `PieChart`: a fixed browser share as slices in the theme's five chart colours, a
-//! label beside each slice, a small pad angle and the hover tooltip. The segmented control
-//! switches between a pie and a donut (`inner_radius`); click a legend row to leave that slice
-//! out or bring it back (one always stays).
+//! label beside each slice, a small pad angle and the hover tooltip, which names the slice and
+//! its share. The segmented control switches between a pie and a donut (`inner_radius`); click a
+//! legend row to leave that slice out or bring it back (one always stays).
 
 use gc_showcase::gpui_kit::component::chart::PieChart;
 use gc_showcase::gpui_kit::component::tab::TabBar;
@@ -50,7 +50,11 @@ impl Render for PieChartShare {
             .outer_radius(100.)
             .inner_radius(if self.donut { 60. } else { 0. })
             .pad_angle(0.02)
-            .name("Share");
+            .name("Share")
+            // The row names the hovered browser and its share as the legend writes it; the
+            // default would read "Share 6 (6.0%)", naming the series instead of the slice.
+            .tooltip_name(|slice| slice.1.into())
+            .tooltip_value(|_, share, _| format!("{share:.0}%").into());
 
         let legend =
             v_flex()

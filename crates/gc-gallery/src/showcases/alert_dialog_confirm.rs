@@ -18,6 +18,7 @@ enum Answer {
     Unanswered,
     Deleted,
     Kept,
+    Restored,
 }
 
 struct AlertDialogConfirm {
@@ -63,6 +64,7 @@ impl Render for AlertDialogConfirm {
             Answer::Unanswered => "Waiting for an answer.",
             Answer::Deleted => "Deleted.",
             Answer::Kept => "Kept: the deletion was cancelled.",
+            Answer::Restored => "Restored: the project is back.",
         };
         let deleted = self.answer == Answer::Deleted;
         stage(cx).child(
@@ -86,7 +88,7 @@ impl Render for AlertDialogConfirm {
                         .small()
                         .outline()
                         .label("Restore")
-                        .on_click(cx.listener(|this, _, _, cx| this.answer(Answer::Kept, cx)))
+                        .on_click(cx.listener(|this, _, _, cx| this.answer(Answer::Restored, cx)))
                 } else {
                     Button::new("delete")
                         .small()

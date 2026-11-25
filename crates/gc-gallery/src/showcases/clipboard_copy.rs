@@ -1,12 +1,13 @@
 //! The Kit `Clipboard` copy button next to the text it copies: a fixed `value`, a value computed
-//! when clicked (`value_fn`, here the invite link for the selected role), and the three sizes.
-//! Clicking writes the system clipboard, swaps the icon for a check for two seconds and calls
-//! `on_copied`, which the line at the bottom reports.
+//! when clicked (`value_fn`, here the invite link for the selected role), and the small, medium
+//! and large sizes (a `Clipboard` is extra small unless sized). Clicking writes the system
+//! clipboard, swaps the icon for a check for two seconds and calls `on_copied`, which the line
+//! at the bottom reports.
 
 use gc_showcase::gpui_kit::component::button::{Button, ButtonVariants as _};
 use gc_showcase::gpui_kit::component::clipboard::Clipboard;
 use gc_showcase::gpui_kit::component::{
-    ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex,
+    ActiveTheme as _, Selectable as _, Sizable as _, Size, h_flex, v_flex,
 };
 use gc_showcase::gpui_kit::{
     AnyView, App, AppContext as _, Context, Div, IntoElement, ParentElement as _, Render,
@@ -122,6 +123,7 @@ impl Render for ClipboardCopy {
                         )
                         .child(
                             Clipboard::new("medium")
+                                .with_size(Size::Medium)
                                 .value("A1B2-C3D4")
                                 .on_copied(on_copied.clone()),
                         )

@@ -1,7 +1,8 @@
 //! A Kit `Textarea` in its common states: one that grows with its text between one and four
 //! rows (with a live character count), an empty one with a placeholder, a read-only one and a
 //! disabled one. Each textarea owns a `TextareaState` entity, created once and kept across
-//! renders; type into the first to watch it grow.
+//! renders; type into the first to watch it grow. The window is tall enough for the first one at
+//! four rows, so growing never pushes the disabled one out of view.
 
 use gc_showcase::gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
@@ -132,7 +133,7 @@ pub fn showcase() -> Showcase {
         id: "textarea-states",
         title: "Textarea",
         subject: Subject::Component("Textarea"),
-        size: (480, 376),
+        size: (480, 416),
         source: include_str!("textarea_states.rs"),
         build,
     }

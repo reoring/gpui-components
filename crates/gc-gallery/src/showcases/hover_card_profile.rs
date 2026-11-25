@@ -1,7 +1,8 @@
 //! Kit `HoverCard`s on a document's reviewers: rest the pointer on a reviewer and, after the open
 //! delay, a profile card appears; it stays while the pointer is over the trigger or the card. The
-//! line under the reviewers follows `on_open_change`. A hover card opens only on hover and has no
-//! open state to set, so a still render shows the triggers and the hint, never a card.
+//! line above the reviewers follows `on_open_change` (above, because the card opens below its
+//! trigger and would cover it). A hover card opens only on hover and has no open state to set, so
+//! a still render shows the triggers and the hint, never a card.
 
 use std::time::Duration;
 
@@ -58,7 +59,10 @@ impl Render for HoverCardProfile {
                             .items_start()
                             .child(Avatar::new().name(name).large())
                             .child(
+                                // Takes the rest of the card's width, so the role wraps.
                                 v_flex()
+                                    .flex_1()
+                                    .min_w_0()
                                     .gap_1()
                                     .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
                                     .child(
@@ -84,13 +88,13 @@ impl Render for HoverCardProfile {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Roadmap 2027"),
                 )
+                .child(div().text_sm().text_color(muted).child(status))
                 .child(
                     h_flex()
                         .gap_5()
                         .child(div().text_sm().text_color(muted).child("Reviewers"))
                         .children(cards),
-                )
-                .child(div().text_sm().text_color(muted).child(status)),
+                ),
         )
     }
 }

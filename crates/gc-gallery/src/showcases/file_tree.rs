@@ -123,7 +123,7 @@ fn build(window: &mut Window, cx: &mut App) -> AnyView {
 pub fn showcase() -> Showcase {
     Showcase {
         id: "file-tree",
-        title: "File tree · project navigation",
+        title: "File tree",
         subject: Subject::Template("file-tree"),
         size: (520, 720),
         source: include_str!("file_tree.rs"),

@@ -102,10 +102,20 @@ impl Render for IconGallery {
                             .justify_center()
                             .rounded(theme.radius)
                             .cursor_pointer()
+                            // The selection is filled with the primary colour so that hovering
+                            // another cell never looks more selected than the selected one. The
+                            // hover style stays registered on the selected cell too (empty), so
+                            // GPUI keeps its hover state current when the selection moves.
                             .when(selected, |cell| {
-                                cell.bg(theme.accent).text_color(theme.accent_foreground)
+                                cell.bg(theme.primary).text_color(theme.primary_foreground)
                             })
-                            .hover(|cell| cell.bg(theme.secondary_hover))
+                            .hover(move |cell| {
+                                if selected {
+                                    cell
+                                } else {
+                                    cell.bg(theme.secondary_hover)
+                                }
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.selected = ix;
                                 cx.notify();

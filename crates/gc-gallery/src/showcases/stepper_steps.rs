@@ -1,7 +1,8 @@
 //! A Kit `Stepper`: a horizontal checkout flow driven by Back / Next buttons, a vertical
 //! stepper with an icon per step, and a small disabled stepper. Each enabled stepper reads its
 //! current step from the view and `on_click` writes it back, so clicking a step (or the
-//! buttons) moves the check marks; steps before the current one show as done.
+//! buttons) moves the progress: the current step and those before it are filled, and so is the
+//! line between them.
 
 use gc_showcase::gpui_kit::assets::IconName;
 use gc_showcase::gpui_kit::component::button::{Button, ButtonVariants as _};

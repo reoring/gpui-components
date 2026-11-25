@@ -1,13 +1,15 @@
 //! Usage example of the `command-palette` template: an editor page that owns the palette while it
 //! is open, opened with an empty query, so the commands show in their groups with icons and key
-//! hints. The page runs what `CommandPaletteEvent::Chosen` names; here it only notes it.
+//! hints. Ctrl+Shift+P or the button opens it again. The page runs what
+//! `CommandPaletteEvent::Chosen` names; here it only notes it.
 
 use gc_showcase::gpui_kit::assets::IconName;
 use gc_showcase::gpui_kit::component::button::Button;
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
 use gc_showcase::gpui_kit::{
-    AnyView, App, AppContext as _, Context, Entity, FontWeight, IntoElement, Keystroke,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, deferred, div,
+    AnyView, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, Modifiers, ParentElement as _,
+    Render, SharedString, Styled as _, Subscription, Window, deferred, div,
 };
 use gc_showcase::{Showcase, Subject, stage};
 use gc_templates::command_palette::{CommandPalette, CommandPaletteEvent, PaletteItem};
@@ -73,7 +75,20 @@ fn items() -> Vec<PaletteItem> {
         .collect()
 }
 
+/// Whether `event` is the page's palette key, Ctrl+Shift+P.
+fn opens_palette(event: &KeyDownEvent) -> bool {
+    let modifiers = Modifiers {
+        control: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+    event.keystroke.key == "p" && event.keystroke.modifiers == modifiers
+}
+
 struct CommandPaletteDemo {
+    /// The page's focus. The palette gives the focus back to it on closing, so the page hears
+    /// Ctrl+Shift+P again.
+    focus: FocusHandle,
     palette: Option<(Entity<CommandPalette>, Subscription)>,
     /// The last command chosen; a real application runs it.
     ran: Option<SharedString>,
@@ -81,6 +96,10 @@ struct CommandPaletteDemo {
 
 impl CommandPaletteDemo {
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            return;
+        }
+        window.focus(&self.focus, cx);
         let palette = cx.new(|cx| CommandPalette::new(items(), window, cx));
         let subscription = cx.subscribe_in(
             &palette,
@@ -103,6 +122,13 @@ impl Render for CommandPaletteDemo {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         stage(cx)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if opens_palette(event) {
+                    cx.stop_propagation();
+                    this.open(window, cx);
+                }
+            }))
             .child(
                 v_flex()
                     .gap_2()
@@ -140,6 +166,7 @@ impl Render for CommandPaletteDemo {
 fn build(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         let mut demo = CommandPaletteDemo {
+            focus: cx.focus_handle(),
             palette: None,
             ran: None,
         };

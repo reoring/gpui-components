@@ -5,7 +5,7 @@
 use gc_showcase::gpui_kit::component::avatar::Avatar;
 use gc_showcase::gpui_kit::component::skeleton::Skeleton;
 use gc_showcase::gpui_kit::component::switch::Switch;
-use gc_showcase::gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gc_showcase::gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gc_showcase::gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, Context, Div, FontWeight, IntoElement,
     ParentElement as _, Render, Styled as _, Window, div,
@@ -69,7 +69,8 @@ fn profile_skeleton(secondary: bool, cx: &App) -> AnyElement {
 fn profile(cx: &App) -> AnyElement {
     h_flex()
         .gap_3()
-        .child(Avatar::new().name("Ada Lovelace").large())
+        // The Kit's medium avatar is 48 px, the size of the placeholder circle (`size_12`).
+        .child(Avatar::new().name("Ada Lovelace"))
         .child(
             v_flex()
                 .child(
