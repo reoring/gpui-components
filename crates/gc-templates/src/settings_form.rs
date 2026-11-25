@@ -3,9 +3,12 @@
 //! the modified settings and holds Reset All.
 //!
 //! The form owns the values: plain [`Setting`] descriptors go in; every edit, reset and Reset All
-//! comes out as a [`SettingsFormEvent`]. A reset puts the default back into the row's control too,
-//! while half-typed text (a number not finished yet) changes nothing. [`is_modified`] decides the
-//! dot. For pages saved with a button instead, see the `settings-page` template.
+//! comes out as a [`SettingsFormEvent`]. A reset puts the default back into the row's control too.
+//! Text that is not a value yet changes nothing while it is typed: a half-typed number, or a
+//! number outside the range (`1` may be on its way to `12`). When the
+//! input loses the focus or Enter is pressed, a number outside the range applies clamped, and the
+//! input shows the value that applies. [`is_modified`] decides the dot. For pages saved with a
+//! button instead, see the `settings-page` template.
 //!
 //! # Use
 //!
@@ -36,12 +39,13 @@
 //!
 //! - [`Setting`]: one per setting, `default` from the application's default configuration.
 //! - [`SettingKind`]: a new kind (a list, a colour) needs its control in `new` and `control`, its
-//!   text in [`parse_input`] and `value_text`, and its reset in `restore`.
+//!   text in [`parse_input`], [`settle_input`] and `value_text`, and its reset in `restore`.
 //! - `CONTROL_WIDTH`, `NUMBER_WIDTH`, `RESET`, `RESET_ALL`, `MODIFIED`: geometry and wording.
 //!
 //! # Keys
 //!
 //! Tab moves between the controls; Up and Down step a number input; values apply as they change.
+//! Enter or leaving a number input clamps what was typed to the range.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
@@ -125,17 +129,33 @@ pub fn modified_count(settings: &[Setting]) -> usize {
         .count()
 }
 
-/// The value an input's `text` stands for: a number clamped to the kind's range, or the text
-/// itself. `None` for text that is not a value yet (`""`, `"-"`, `"1e"` in a number input), which
-/// changes nothing.
+/// The value an input's `text` stands for while it is typed: a number within the kind's range, or
+/// the text itself. `None` for text that is not a value yet, which changes nothing: `""`, `"-"`,
+/// `"1e"` in a number input, or a number outside the range (`"1"` may be on its way to `"12"`).
 pub fn parse_input(kind: &SettingKind, text: &str) -> Option<SettingValue> {
     match kind {
-        SettingKind::Number { min, max, .. } => (text.trim().parse::<f64>().ok())
-            .filter(|number| number.is_finite())
-            .map(|number| SettingValue::Number(number.clamp(*min, *max))),
+        SettingKind::Number { min, max, .. } => parse_number(text)
+            .filter(|number| (*min..=*max).contains(number))
+            .map(SettingValue::Number),
         SettingKind::Text { .. } => Some(SettingValue::Text(text.to_owned().into())),
         SettingKind::Switch | SettingKind::Choice(_) => None,
     }
+}
+
+/// The value an input settles on when it loses the focus or Enter is pressed: a typed number
+/// clamped to the kind's range, the text itself, or `current` for text that is not a number.
+pub fn settle_input(kind: &SettingKind, text: &str, current: &SettingValue) -> SettingValue {
+    match kind {
+        SettingKind::Number { min, max, .. } => parse_number(text)
+            .map(|number| SettingValue::Number(number.clamp(*min, *max)))
+            .unwrap_or_else(|| current.clone()),
+        SettingKind::Text { .. } => SettingValue::Text(text.to_owned().into()),
+        SettingKind::Switch | SettingKind::Choice(_) => current.clone(),
+    }
+}
+
+fn parse_number(text: &str) -> Option<f64> {
+    (text.trim().parse::<f64>().ok()).filter(|number| number.is_finite())
 }
 
 /// The text an input shows for `value` (`f64`'s `Display` writes `14.0` as `14`).
@@ -208,14 +228,22 @@ impl SettingsForm {
                             SettingKind::Switch | SettingKind::Choice(_) => state,
                         }
                     });
-                    subscriptions.push(cx.subscribe(&state, move |this, input, event, cx| {
-                        let text = input.read(cx).value();
-                        if matches!(event, InputEvent::Change)
-                            && let Some(value) = parse_input(&this.settings[ix].kind, &text)
-                        {
-                            this.change(ix, value, cx);
-                        }
-                    }));
+                    subscriptions.push(cx.subscribe_in(
+                        &state,
+                        window,
+                        move |this, input, event: &InputEvent, window, cx| match event {
+                            InputEvent::Change => {
+                                let text = input.read(cx).value();
+                                if let Some(value) = parse_input(&this.settings[ix].kind, &text) {
+                                    this.change(ix, value, cx);
+                                }
+                            }
+                            InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                                this.settle(ix, input, window, cx)
+                            }
+                            InputEvent::Focus => {}
+                        },
+                    ));
                     Control::Input(state)
                 }
             });
@@ -236,6 +264,24 @@ impl SettingsForm {
             cx.emit(SettingsFormEvent::Changed { id, value });
             cx.notify();
         }
+    }
+
+    /// Apply what input `ix` holds as [`settle_input`] reads it, and show that value in the input.
+    fn settle(
+        &mut self,
+        ix: usize,
+        input: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = input.read(cx).value();
+        let setting = &self.settings[ix];
+        let value = settle_input(&setting.kind, &text, &setting.value);
+        let shown = value_text(&value);
+        if shown != text {
+            input.update(cx, |input, cx| input.set_value(shown, window, cx));
+        }
+        self.change(ix, value, cx);
     }
 
     /// Put setting `ix` back to its default, in the value and in its control, without emitting
@@ -395,7 +441,8 @@ impl Render for SettingsForm {
 mod tests {
     // Not `super::*`: the glob would bring in GPUI's `test` attribute in place of the built-in one.
     use super::{
-        Setting, SettingKind, SettingValue, is_modified, modified_count, parse_input, value_text,
+        Setting, SettingKind, SettingValue, is_modified, modified_count, parse_input, settle_input,
+        value_text,
     };
 
     const NUMBER: SettingKind = SettingKind::Number {
@@ -431,15 +478,36 @@ mod tests {
     }
 
     #[test]
-    fn half_typed_numbers_change_nothing_and_others_are_clamped() {
-        for text in ["", " ", "-", "1e", ".", "NaN", "inf", "1e400", "12px"] {
+    fn numbers_apply_while_typed_only_within_the_range() {
+        for text in [
+            "", " ", "-", "1e", ".", "NaN", "inf", "1e400", "12px", "1", "40", "-3",
+        ] {
             assert_eq!(parse_input(&NUMBER, text), None, "{text:?}");
         }
         let number = |text| parse_input(&NUMBER, text);
         assert_eq!(number(" 12 "), Some(SettingValue::Number(12.)));
-        assert_eq!(number("40"), Some(SettingValue::Number(32.)));
-        assert_eq!(number("-3"), Some(SettingValue::Number(8.)));
+        assert_eq!(number("8"), Some(SettingValue::Number(8.)));
+        assert_eq!(number("32"), Some(SettingValue::Number(32.)));
         assert_eq!(number("12.5"), Some(SettingValue::Number(12.5)));
+    }
+
+    #[test]
+    fn a_settled_number_is_clamped_and_other_text_keeps_the_value() {
+        let current = SettingValue::Number(16.);
+        let settle = |text| settle_input(&NUMBER, text, &current);
+        assert_eq!(settle("40"), SettingValue::Number(32.));
+        assert_eq!(settle("3"), SettingValue::Number(8.));
+        assert_eq!(settle(" 12.5 "), SettingValue::Number(12.5));
+        for text in ["", "-", "1e", "12px", "inf"] {
+            assert_eq!(settle(text), current, "{text:?}");
+        }
+        let text = SettingKind::Text {
+            placeholder: "Guest".into(),
+        };
+        assert_eq!(
+            settle_input(&text, "Ada", &SettingValue::Text("".into())),
+            SettingValue::Text("Ada".into())
+        );
     }
 
     #[test]

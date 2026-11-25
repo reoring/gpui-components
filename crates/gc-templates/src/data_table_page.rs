@@ -4,6 +4,8 @@
 //! Mount `cx.new(|cx| DataTablePage::new(rows, options, window, cx))` in a sized region
 //! under the Kit `Root`. Subscribe to `DataTableEvent` to persist user choices. Rows need unique,
 //! stable ids. Selection belongs to ids, never page positions; `selected()` includes hidden rows.
+//! The header checkbox selects or clears every row of the current results, on every page, and
+//! reports each row that changed with its own `SelectionChanged`.
 //! The stateless Kit `Table` parts leave filtering, sorting and paging here, without a second
 //! delegate/selection model. Only a page is rendered; this is not a virtualized remote table.
 //!
@@ -37,6 +39,8 @@ const OWNER_WIDTH: f32 = 152.;
 const NUMBER_WIDTH: f32 = 108.;
 const STATUS_WIDTH: f32 = 120.;
 const DATE_WIDTH: f32 = 140.;
+/// Room for the result count, so the status filter beside it does not move as the count changes.
+const COUNT_WIDTH: f32 = 72.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Status {
@@ -154,6 +158,29 @@ pub fn select_row(selected: &mut BTreeSet<u64>, id: u64, checked: bool) {
         selected.remove(&id);
     }
 }
+/// Select or clear every id of a projection; returns the ids whose state changed, in order.
+pub fn select_all(
+    selected: &mut BTreeSet<u64>,
+    ids: impl IntoIterator<Item = u64>,
+    checked: bool,
+) -> Vec<u64> {
+    ids.into_iter()
+        .filter(|&id| {
+            if checked {
+                selected.insert(id)
+            } else {
+                selected.remove(&id)
+            }
+        })
+        .collect()
+}
+/// "1 result", "48 results".
+pub fn results_label(count: usize) -> String {
+    match count {
+        1 => "1 result".into(),
+        count => format!("{count} results"),
+    }
+}
 
 fn cell(width: f32, content: impl IntoElement) -> TableCell {
     TableCell::new().min_w_0().w(px(width)).child(content)
@@ -230,16 +257,23 @@ impl DataTablePage {
             .when_some(width, |cell, width| cell.w(px(width)).flex_shrink_0())
             .when(width.is_none(), |cell| cell.flex_1())
             .child(
+                // Pull the button left by its own padding (a small button's `px_2`) so its label
+                // starts where the cell text below it starts; the sort arrow follows the label so
+                // sorting never moves it.
                 Button::new(label)
                     .ghost()
                     .small()
+                    .ml_neg_2()
                     .label(label)
                     .when(active, |button| {
-                        button.icon(if self.options.sort.descending {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronUp
-                        })
+                        button.child(
+                            Icon::new(if self.options.sort.descending {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronUp
+                            })
+                            .small(),
+                        )
                     })
                     .tooltip("Sort ascending / descending")
                     .on_click(cx.listener(move |this, _, _, cx| this.sort(column, cx))),
@@ -275,10 +309,35 @@ impl Render for DataTablePage {
         // The frame clips to a rectangle, not to its rounded corners, so the rows that paint a
         // fill there round their own corners to fit inside its border.
         let inner_radius = (theme.radius_lg - px(1.)).max(px(0.));
+        let visible_selected = self
+            .indices
+            .iter()
+            .filter(|&&ix| self.options.selected.contains(&self.rows[ix].id))
+            .count();
+        let all_selected = !self.indices.is_empty() && visible_selected == self.indices.len();
+        let select_all_box = Checkbox::new("select-all")
+            .checked(all_selected)
+            .disabled(self.indices.is_empty())
+            .accessibility_label("Select all results")
+            .on_click(cx.listener(move |this, checked, _, cx| {
+                let ids: Vec<u64> = this.indices.iter().map(|&ix| this.rows[ix].id).collect();
+                for id in select_all(&mut this.options.selected, ids, *checked) {
+                    cx.emit(DataTableEvent::SelectionChanged {
+                        id,
+                        selected: *checked,
+                    });
+                }
+                cx.notify();
+            }));
         let header = TableRow::new()
             .rounded_t(inner_radius)
             .bg(theme.muted)
-            .child(TableHead::new().min_w_0().w(px(SELECT_WIDTH)))
+            .child(
+                TableHead::new()
+                    .min_w_0()
+                    .w(px(SELECT_WIDTH))
+                    .child(select_all_box),
+            )
             .child(self.header(Column::Name, "Name", None, cx))
             .child(self.header(Column::Owner, "Owner", Some(OWNER_WIDTH), cx))
             .child(self.header(Column::Records, "Records", Some(NUMBER_WIDTH), cx))
@@ -286,48 +345,53 @@ impl Render for DataTablePage {
             .child(self.header(Column::Date, "Updated", Some(DATE_WIDTH), cx));
         let page = page_slice(&self.indices, self.page, self.options.page_size);
         let last = page.len().saturating_sub(1);
-        let body = TableBody::new().children(page.iter().enumerate().map(|(n, &ix)| {
-            let row = &self.rows[ix];
-            let id = row.id;
-            let selected = self.options.selected.contains(&id);
-            let tag = match row.status {
-                Status::Active => Tag::success(),
-                Status::Paused => Tag::warning(),
-                Status::Archived => Tag::secondary(),
-            };
-            let checkbox = Checkbox::new(("select", ix))
-                .checked(selected)
-                .accessibility_label(format!("Select {}", row.name))
-                .on_click(cx.listener(move |this, checked, _, cx| {
-                    select_row(&mut this.options.selected, id, *checked);
-                    cx.emit(DataTableEvent::SelectionChanged {
-                        id,
-                        selected: *checked,
-                    });
-                    cx.notify();
-                }));
-            TableRow::new()
-                .when(n == last, |row| row.rounded_b(inner_radius))
-                .when(selected, |row| row.bg(theme.accent))
-                .child(cell(SELECT_WIDTH, checkbox))
-                .child(TableCell::new().min_w_0().flex_1().child(row.name.clone()))
-                .child(cell(OWNER_WIDTH, row.owner.clone()))
-                .child(cell(NUMBER_WIDTH, row.records.to_string()))
-                .child(cell(
-                    STATUS_WIDTH,
-                    tag.small()
-                        .outline()
-                        .text_color(theme.foreground)
-                        .child(row.status.label()),
-                ))
-                .child(cell(DATE_WIDTH, row.date.clone()).text_color(muted))
-        }));
+        let empty = TableRow::new().rounded_b(inner_radius).child(
+            TableCell::new()
+                .flex_1()
+                .py_8()
+                .justify_center()
+                .text_color(muted)
+                .child("No matching records. Try another search or status."),
+        );
+        let body = TableBody::new()
+            .when(self.indices.is_empty(), |body| body.child(empty))
+            .children(page.iter().enumerate().map(|(n, &ix)| {
+                let row = &self.rows[ix];
+                let id = row.id;
+                let selected = self.options.selected.contains(&id);
+                let tag = match row.status {
+                    Status::Active => Tag::success(),
+                    Status::Paused => Tag::warning(),
+                    Status::Archived => Tag::secondary(),
+                };
+                let checkbox = Checkbox::new(("select", ix))
+                    .checked(selected)
+                    .accessibility_label(format!("Select {}", row.name))
+                    .on_click(cx.listener(move |this, checked, _, cx| {
+                        select_row(&mut this.options.selected, id, *checked);
+                        cx.emit(DataTableEvent::SelectionChanged {
+                            id,
+                            selected: *checked,
+                        });
+                        cx.notify();
+                    }));
+                TableRow::new()
+                    .when(n == last, |row| row.rounded_b(inner_radius))
+                    .when(selected, |row| row.bg(theme.accent))
+                    .child(cell(SELECT_WIDTH, checkbox))
+                    .child(TableCell::new().min_w_0().flex_1().child(row.name.clone()))
+                    .child(cell(OWNER_WIDTH, row.owner.clone()))
+                    .child(cell(NUMBER_WIDTH, row.records.to_string()))
+                    .child(cell(
+                        STATUS_WIDTH,
+                        tag.small()
+                            .outline()
+                            .text_color(theme.foreground)
+                            .child(row.status.label()),
+                    ))
+                    .child(cell(DATE_WIDTH, row.date.clone()).text_color(muted))
+            }));
         let pages = page_count(self.indices.len(), self.options.page_size);
-        let visible_selected = self
-            .indices
-            .iter()
-            .filter(|&&ix| self.options.selected.contains(&self.rows[ix].id))
-            .count();
         let summary = format!(
             "{} selected · {} in these results",
             self.options.selected.len(),
@@ -367,9 +431,12 @@ impl Render for DataTablePage {
             .text_color(muted)
             .child("Search, organize and select your records.");
         let results = div()
+            .w(px(COUNT_WIDTH))
+            .flex_shrink_0()
+            .text_right()
             .text_sm()
             .text_color(muted)
-            .child(format!("{} results", self.indices.len()));
+            .child(results_label(self.indices.len()));
         let table = Table::new()
             .small()
             .border_1()
@@ -390,14 +457,6 @@ impl Render for DataTablePage {
                     .child(results),
             )
             .child(table)
-            .when(self.indices.is_empty(), |page| {
-                page.child(
-                    div()
-                        .py_8()
-                        .text_color(muted)
-                        .child("No matching records. Try another search or status."),
-                )
-            })
             .child(
                 h_flex()
                     .justify_between()
@@ -416,7 +475,8 @@ impl Render for DataTablePage {
 #[cfg(test)]
 mod tests {
     use super::{
-        Column, Row, Sort, Status, filter_rows, page_count, page_slice, select_row, sort_rows,
+        Column, Row, Sort, Status, filter_rows, page_count, page_slice, results_label, select_all,
+        select_row, sort_rows,
     };
     use std::collections::BTreeSet;
     fn rows() -> Vec<Row> {
@@ -503,5 +563,24 @@ mod tests {
         );
         select_row(&mut selected, 1, false);
         assert!(selected.is_empty());
+    }
+    #[test]
+    fn select_all_covers_the_results_and_reports_only_changes() {
+        let rows = rows();
+        let mut selected = BTreeSet::from([1, 3]);
+        let alpha = filter_rows(&rows, "Alpha", None);
+        let ids = || alpha.iter().map(|&ix| rows[ix].id);
+        assert_eq!(select_all(&mut selected, ids(), true), [2]);
+        assert_eq!(selected, BTreeSet::from([1, 2, 3]));
+        assert!(select_all(&mut selected, ids(), true).is_empty());
+        // Clearing the results keeps the selection outside them.
+        assert_eq!(select_all(&mut selected, ids(), false), [2, 3]);
+        assert_eq!(selected, BTreeSet::from([1]));
+    }
+    #[test]
+    fn result_count_is_singular_for_one() {
+        assert_eq!(results_label(0), "0 results");
+        assert_eq!(results_label(1), "1 result");
+        assert_eq!(results_label(48), "48 results");
     }
 }

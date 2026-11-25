@@ -18,6 +18,7 @@
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -279,17 +280,22 @@ impl Render for KanbanBoard {
                                     }),
                             )
                             .child(
+                                // A visible scrollbar: a card moved into a full column lands
+                                // below the fold, and the bar is what says there is more. One
+                                // call site makes every column's scroll area, so each needs its
+                                // own id or they would share one scroll position.
                                 v_flex()
                                     .id(("column-cards", ix))
                                     .flex_1()
                                     .min_h_0()
-                                    .overflow_y_scroll()
                                     .gap_3()
                                     .children(
                                         column.cards.iter().enumerate().map(|(index, card)| {
                                             self.card(card, index, column, cx)
                                         }),
-                                    ),
+                                    )
+                                    .overflow_y_scrollbar()
+                                    .id(("column-scroll", ix)),
                             )
                             .child(
                                 Button::new(("add-card", ix))

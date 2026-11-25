@@ -173,7 +173,9 @@ impl FileTree {
             nodes,
             options,
             filter,
-            focus: cx.focus_handle(),
+            // The tab stop is the handle's: an element's `tab_index` does not reach a handle it
+            // tracks, so Tab from the filter would skip the list.
+            focus: cx.focus_handle().tab_index(0).tab_stop(true),
             scroll: ScrollHandle::new(),
             _filter_events,
         }
@@ -257,7 +259,6 @@ impl Render for FileTree {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .track_focus(&self.focus)
-            .tab_index(0)
             .on_key_down(cx.listener(Self::key))
             .children(rows.iter().enumerate().map(|(ix, row)| {
                 let id = row.node.id;
@@ -311,7 +312,12 @@ impl Render for FileTree {
                             cx.emit(FileTreeEvent::Activated(id));
                         }
                     }))
-            }));
+            }))
+            // In the list's place, not below its empty space.
+            .children(
+                rows.is_empty()
+                    .then(|| div().text_sm().text_color(muted).child("No matching files")),
+            );
         v_flex()
             .size_full()
             .gap_3()
@@ -327,10 +333,6 @@ impl Render for FileTree {
                 "Files · use arrow keys to navigate"
             }))
             .child(list)
-            .children(
-                rows.is_empty()
-                    .then(|| div().text_sm().text_color(muted).child("No matching files")),
-            )
     }
 }
 

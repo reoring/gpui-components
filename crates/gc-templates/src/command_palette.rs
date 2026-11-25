@@ -216,7 +216,11 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
         let word_start =
             prev.is_none_or(|p| !p.is_alphanumeric() || (p.is_lowercase() && c.is_uppercase()));
         for (i, lower) in c.to_lowercase().enumerate() {
-            let bonus = if i == 0 && word_start { BONUS_WORD_START } else { 0 };
+            let bonus = if i == 0 && word_start {
+                BONUS_WORD_START
+            } else {
+                0
+            };
             chars.push((lower, bonus));
         }
         prev = Some(c);
@@ -248,7 +252,9 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
         }
         best = next;
     }
-    best.into_iter().max().filter(|&score| score > UNMATCHED / 2)
+    best.into_iter()
+        .max()
+        .filter(|&score| score > UNMATCHED / 2)
 }
 
 /// `text` as matching compares it: lowercase, without whitespace.
@@ -364,7 +370,10 @@ mod tests {
     #[test]
     fn exact_beats_prefix_beats_subsequence() {
         let texts = ["Share via Email", "Save All", "Save"];
-        assert_eq!(ranked("save", &texts), ["Save", "Save All", "Share via Email"]);
+        assert_eq!(
+            ranked("save", &texts),
+            ["Save", "Save All", "Share via Email"]
+        );
         // A word-start subsequence can outscore a prefix; the prefix still comes first.
         assert!(fuzzy_score("ab", "Z aB").unwrap() > fuzzy_score("ab", "Abacus").unwrap());
         assert_eq!(ranked("ab", &["Z aB", "Abacus"]), ["Abacus", "Z aB"]);

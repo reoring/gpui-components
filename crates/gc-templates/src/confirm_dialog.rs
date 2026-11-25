@@ -100,12 +100,24 @@ pub fn ask_unsaved_changes(
 ) -> bool {
     let buttons = [
         (UnsavedChoice::Cancel, CANCEL.into(), ButtonVariant::Default),
-        (UnsavedChoice::Discard, DISCARD.into(), ButtonVariant::Danger),
+        (
+            UnsavedChoice::Discard,
+            DISCARD.into(),
+            ButtonVariant::Danger,
+        ),
         (UnsavedChoice::Save, SAVE.into(), ButtonVariant::Primary),
     ];
     let enter = Some(UnsavedChoice::Save);
     let escape = UnsavedChoice::Cancel;
-    open_choice(question, buttons.into(), enter, escape, window, cx, on_choice)
+    open_choice(
+        question,
+        buttons.into(),
+        enter,
+        escape,
+        window,
+        cx,
+        on_choice,
+    )
 }
 
 /// Ask Cancel / `confirm` (a danger button) before a destructive action; Enter only activates the
@@ -122,14 +134,30 @@ pub fn confirm_destructive(
         (ConfirmChoice::Confirm, confirm, ButtonVariant::Danger),
     ];
     let escape = ConfirmChoice::Cancel;
-    open_choice(question, buttons.into(), None, escape, window, cx, on_choice)
+    open_choice(
+        question,
+        buttons.into(),
+        None,
+        escape,
+        window,
+        cx,
+        on_choice,
+    )
 }
 
 /// Tell the user something with a single OK button (an About box, a finished task). `false` (and
 /// no dialog) while another dialog is open.
 pub fn show_notice(question: Question, window: &mut Window, cx: &mut App) -> bool {
     let buttons = [((), OK.into(), ButtonVariant::Primary)];
-    open_choice(question, buttons.into(), Some(()), (), window, cx, |_, _, _| {})
+    open_choice(
+        question,
+        buttons.into(),
+        Some(()),
+        (),
+        window,
+        cx,
+        |_, _, _| {},
+    )
 }
 
 /// Open a dialog asking `question` with `buttons` (choice, label, variant) in footer order. Enter

@@ -46,7 +46,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, v_flex,
+};
 use gpui_kit::{
     App, AppContext as _, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, Styled as _, Window, div, px,
@@ -100,7 +102,10 @@ fn problem(invitation: &Invitation) -> Option<&'static str> {
         Some("Enter the email address to invite.")
     } else if !is_email(&invitation.email) {
         Some("Enter a complete email address, like name@example.com.")
-    } else if !ROLES.iter().any(|&(value, _)| value == invitation.role.as_ref()) {
+    } else if !ROLES
+        .iter()
+        .any(|&(value, _)| value == invitation.role.as_ref())
+    {
         Some("Choose a role.")
     } else {
         None
@@ -116,9 +121,9 @@ fn is_email(text: &str) -> bool {
     !local.is_empty()
         && !domain.contains('@')
         && !text.chars().any(char::is_whitespace)
-        && domain
-            .split_once('.')
-            .is_some_and(|(name, rest)| !name.is_empty() && !rest.is_empty() && !rest.ends_with('.'))
+        && domain.split_once('.').is_some_and(|(name, rest)| {
+            !name.is_empty() && !rest.is_empty() && !rest.ends_with('.')
+        })
 }
 
 /// One labelled row.
@@ -224,7 +229,10 @@ pub fn open_invite_dialog(
         let state = draft.read(cx);
         let invitation = state.invitation(cx);
         let problem = problem(&invitation);
-        let refused = state.refused.as_ref().filter(|(values, _)| *values == invitation);
+        let refused = state
+            .refused
+            .as_ref()
+            .filter(|(values, _)| *values == invitation);
         let theme = cx.theme();
         let status = match (refused, problem) {
             (Some((_, message)), _) => Some((message.clone(), theme.danger)),
@@ -247,7 +255,8 @@ pub fn open_invite_dialog(
             .label(SEND)
             .disabled(problem.is_some())
             .on_click(move |_, window, cx| on_send(window, cx));
-        let (on_enter, enter_close, enter_cancel) = (send.clone(), close.clone(), cancel_slot.clone());
+        let (on_enter, enter_close, enter_cancel) =
+            (send.clone(), close.clone(), cancel_slot.clone());
         let on_escape = refocus.clone();
         dialog
             .w(px(WIDTH))

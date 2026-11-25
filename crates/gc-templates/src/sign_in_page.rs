@@ -50,8 +50,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::form::{Field, Form};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::link::Link;
 use gpui_kit::component::separator::Separator;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -341,17 +341,30 @@ impl Render for SignInPage {
                     })),
             )
             .child(
-                Link::new("sign-in-forgot")
-                    .child(FORGOT)
+                Button::new("sign-in-forgot")
+                    .link()
+                    .label(FORGOT)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SignInPageEvent::ForgotPassword))),
             );
+        // A loading button shows its spinner in place of its icon, so the busy button gets one.
         let submit = Button::new("sign-in-submit")
             .primary()
             .w_full()
             .label(SUBMIT)
+            .when(busy, |button| button.icon(Spinner::new()))
             .loading(busy)
-            .disabled(busy)
             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)));
+        let divider = h_flex()
+            .gap_2()
+            .child(Separator::horizontal().flex_1())
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(DIVIDER),
+            )
+            .child(Separator::horizontal().flex_1());
         let providers = sign_in.providers.iter().enumerate().map(|(ix, provider)| {
             let id = provider.id.clone();
             Button::new(("sign-in-provider", ix))
@@ -384,7 +397,7 @@ impl Render for SignInPage {
             .child(options)
             .child(submit)
             .when(!sign_in.providers.is_empty(), |card| {
-                card.child(Separator::horizontal().label(DIVIDER))
+                card.child(divider)
                     .child(h_flex().gap_2().children(providers))
             });
 
@@ -403,7 +416,7 @@ impl Render for SignInPage {
                     .text_sm()
                     .text_color(theme.muted_foreground)
                     .child(NO_ACCOUNT)
-                    .child(Link::new("sign-in-create").child(CREATE).on_click(
+                    .child(Button::new("sign-in-create").link().label(CREATE).on_click(
                         cx.listener(|_, _, _, cx| cx.emit(SignInPageEvent::CreateAccount)),
                     )),
             )

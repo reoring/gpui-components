@@ -52,8 +52,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Stateful, Styled as _, Window, actions, div, px,
+    IntoElement, KeyBinding, ParentElement as _, Render, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, actions, div, px,
 };
 
 actions!(welcome_page, [FinishSetup]);
@@ -71,7 +71,11 @@ const HEADING_ICON_SIZE: f32 = 40.;
 
 /// Bind Finish Setup's key. Call once at startup.
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("secondary-enter", FinishSetup, Some(KEY_CONTEXT))]);
+    cx.bind_keys([KeyBinding::new(
+        "secondary-enter",
+        FinishSetup,
+        Some(KEY_CONTEXT),
+    )]);
 }
 
 /// Everything the page shows.
@@ -171,7 +175,13 @@ impl WelcomePage {
         }
     }
 
-    fn set_control(&mut self, section: usize, row: usize, control: Control, cx: &mut Context<Self>) {
+    fn set_control(
+        &mut self,
+        section: usize,
+        row: usize,
+        control: Control,
+        cx: &mut Context<Self>,
+    ) {
         let row = &mut self.welcome.sections[section].rows[row];
         let event = match &control {
             Control::Switch(on) => WelcomePageEvent::Toggled {
@@ -294,7 +304,13 @@ impl WelcomePage {
                     let on = *selected == option;
                     Button::new((key.clone(), option))
                         .label(label.clone())
-                        .map(|button| if on { button.primary() } else { button.outline() })
+                        .map(|button| {
+                            if on {
+                                button.primary()
+                            } else {
+                                button.outline()
+                            }
+                        })
                         .selected(on)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let control = Control::Segmented {
@@ -326,9 +342,13 @@ impl WelcomePage {
             .gap_x_6()
             .gap_y_2()
             .child(
-                titled(title.child(row.title.clone()), Some(row.description.clone()), cx)
-                    .flex_1()
-                    .min_w(px(ROW_TEXT_MIN_WIDTH)),
+                titled(
+                    title.child(row.title.clone()),
+                    Some(row.description.clone()),
+                    cx,
+                )
+                .flex_1()
+                .min_w(px(ROW_TEXT_MIN_WIDTH)),
             )
             .child(control)
     }
@@ -469,14 +489,7 @@ impl Render for WelcomePage {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .items_center()
-                            .px_8()
-                            .py_8()
-                            .child(column),
-                    )
+                    .child(v_flex().w_full().items_center().px_8().py_8().child(column))
                     .overflow_y_scrollbar(),
             )
             .child(

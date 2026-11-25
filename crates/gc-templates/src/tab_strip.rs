@@ -5,7 +5,8 @@
 //!
 //! The strip shows what it was last given and changes nothing itself: a click, a close or a menu
 //! choice is an event, and the application answers with [`TabStrip::set_tabs`]. Tabs whose titles
-//! collide show their `detail` (a folder, a host) after the title.
+//! collide show their `detail` (a folder, a host) after the title, in the strip and in the
+//! overflow menu. When the active tab closes, [`neighbour`] names the tab to activate.
 //!
 //! # Use
 //!
@@ -13,7 +14,12 @@
 //! let strip = cx.new(|_| TabStrip::new(tabs, Some(active_id)));
 //! cx.subscribe(&strip, |this, _, event: &TabStripEvent, cx| match event {
 //!     TabStripEvent::Activate(id) => this.activate(id, cx),
-//!     TabStripEvent::Close(id) => this.close(id, cx),
+//!     TabStripEvent::Close(id) => {
+//!         if this.active.as_ref() == Some(id) {
+//!             this.active = neighbour(&this.tabs, id); // before the tab leaves the list
+//!         }
+//!         this.close(id, cx)
+//!     }
 //!     TabStripEvent::CloseOthers(id) => this.close_all_but(id, cx), // pinned tabs usually stay
 //!     TabStripEvent::TogglePin(id) => this.toggle_pin(id, cx),
 //! })
@@ -42,14 +48,14 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, ClickEvent, Context, EventEmitter, InteractiveElement as _, IntoElement, MouseButton,
-    MouseUpEvent, ParentElement as _, Render, ScrollHandle, SharedString, Styled as _, WeakEntity,
-    Window, div, px,
+    Anchor, App, ClickEvent, Context, ElementId, EventEmitter, InteractiveElement as _,
+    IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement as _, Render,
+    ScrollHandle, SharedString, Styled as _, WeakEntity, Window, div, px,
 };
 
 /// Longest title a tab shows before truncating; the overflow menu shows it whole.
@@ -85,6 +91,8 @@ pub struct TabStrip {
     tabs: Vec<TabItem>,
     active: Option<SharedString>,
     scroll: ScrollHandle,
+    /// The tab the last right-click landed on, taken by the menu that click opens.
+    menu_target: Option<SharedString>,
 }
 
 impl EventEmitter<TabStripEvent> for TabStrip {}
@@ -95,6 +103,7 @@ impl TabStrip {
             tabs,
             active,
             scroll: ScrollHandle::new(),
+            menu_target: None,
         }
     }
 
@@ -151,6 +160,17 @@ fn display_order(tabs: &[TabItem]) -> Vec<usize> {
     pinned.into_iter().chain(unpinned).collect()
 }
 
+/// The tab to activate when the tab `closing` closes: the one drawn after it, else the one before
+/// it; `None` when it is the only tab or not in `tabs`.
+pub fn neighbour(tabs: &[TabItem], closing: &SharedString) -> Option<SharedString> {
+    let order = display_order(tabs);
+    let position = order.iter().position(|&ix| &tabs[ix].id == closing)?;
+    let next = order
+        .get(position + 1)
+        .or(position.checked_sub(1).map(|p| &order[p]));
+    next.map(|&ix| tabs[ix].id.clone())
+}
+
 /// Per tab: whether it shows its detail, because another tab has the same title.
 fn shows_detail(tabs: &[TabItem]) -> Vec<bool> {
     tabs.iter()
@@ -194,6 +214,46 @@ fn tab_menu(
         .item(PopupMenuItem::new("Close others").on_click(emit(TabStripEvent::CloseOthers)))
 }
 
+/// The overflow menu: every tab in drawn order, its title followed by the detail the strip shows,
+/// the active one checked. Choosing one scrolls it into view and activates it.
+fn overflow_menu(
+    strip: WeakEntity<TabStrip>,
+    entries: Vec<(SharedString, SharedString, Option<SharedString>, bool)>,
+) -> impl IntoElement {
+    Button::new("tab-strip-overflow")
+        .xsmall()
+        .ghost()
+        .dropdown_caret(true)
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            let entries = entries.iter().enumerate();
+            entries.fold(menu.scrollable(true), |menu, (position, entry)| {
+                let (id, title, detail, active) = entry.clone();
+                let strip = strip.clone();
+                menu.item(
+                    PopupMenuItem::element(move |_, cx| {
+                        h_flex().gap_1().child(title.clone()).when_some(
+                            detail.clone(),
+                            |row, detail| {
+                                row.child(
+                                    div().text_color(cx.theme().muted_foreground).child(detail),
+                                )
+                            },
+                        )
+                    })
+                    .checked(active)
+                    .on_click(move |_, _, cx| {
+                        strip
+                            .update(cx, |strip, cx| {
+                                strip.scroll.scroll_to_item(position);
+                                cx.emit(TabStripEvent::Activate(id.clone()));
+                            })
+                            .ok();
+                    }),
+                )
+            })
+        })
+}
+
 impl Render for TabStrip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let strip = cx.entity().downgrade();
@@ -201,6 +261,20 @@ impl Render for TabStrip {
         let order = display_order(&self.tabs);
         let selected = self.active_position();
         let muted = cx.theme().muted_foreground;
+        let entries = order
+            .iter()
+            .enumerate()
+            .map(|(position, &ix)| {
+                let item = &self.tabs[ix];
+                let detail = item.detail.clone().filter(|_| details[ix]);
+                (
+                    item.id.clone(),
+                    item.title.clone(),
+                    detail,
+                    selected == Some(position),
+                )
+            })
+            .collect();
 
         let tabs: Vec<Tab> = order
             .into_iter()
@@ -208,10 +282,12 @@ impl Render for TabStrip {
             .map(|(position, ix)| {
                 let item = &self.tabs[ix];
                 let active = selected == Some(position);
-                let group = SharedString::from(format!("tab-strip-{position}"));
-                let (id, pinned) = (item.id.clone(), item.pinned);
+                // Keyed by the tab, not its position: closing a tab must not hand its hover
+                // state or its close button's tooltip to the tab that moves into its place.
+                let group = SharedString::from(format!("tab-strip-{}", item.id));
+                let close_id = ElementId::Name(format!("close-tab-{}", item.id).into());
+                let id = item.id.clone();
                 let (activate, close, middle) = (id.clone(), id.clone(), id.clone());
-                let menu_strip = strip.clone();
                 Tab::new()
                     .label(item.title.clone())
                     .group(group.clone())
@@ -222,18 +298,7 @@ impl Render for TabStrip {
                             tab.child(div().flex_shrink_0().ml_1().text_color(muted).child(detail))
                         },
                     )
-                    // Over the title: right-clicking it opens the tab's menu. The bar takes only
-                    // `Tab`s, so the menu lives on a child that covers the title.
-                    .child(
-                        div()
-                            .id(("tab-menu", position))
-                            .absolute()
-                            .inset_0()
-                            .context_menu(move |menu, _, _| {
-                                tab_menu(menu, &menu_strip, &id, pinned)
-                            }),
-                    )
-                    .when(!pinned, |tab| {
+                    .when(!item.pinned, |tab| {
                         tab.suffix(
                             div()
                                 .pr_1()
@@ -241,7 +306,7 @@ impl Render for TabStrip {
                                     el.invisible().group_hover(group, |style| style.visible())
                                 })
                                 .child(
-                                    Button::new(("close-tab", position))
+                                    Button::new(close_id)
                                         .ghost()
                                         .xsmall()
                                         .icon(IconName::Close)
@@ -257,7 +322,14 @@ impl Render for TabStrip {
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                         cx.emit(TabStripEvent::Activate(activate.clone()))
                     }))
-                    .when(!pinned, |tab| {
+                    // Anywhere on the tab: name it for the menu the strip opens (below).
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _: &MouseDownEvent, _, _| {
+                            this.menu_target = Some(id.clone());
+                        }),
+                    )
+                    .when(!item.pinned, |tab| {
                         tab.on_mouse_up(
                             MouseButton::Middle,
                             cx.listener(move |_, _: &MouseUpEvent, _, cx| {
@@ -268,20 +340,43 @@ impl Render for TabStrip {
             })
             .collect();
 
-        TabBar::new("tab-strip")
+        let bar = TabBar::new("tab-strip")
             .small()
-            .menu(true)
             .max_width(px(TAB_MAX_WIDTH))
             .track_scroll(&self.scroll)
             .when_some(selected, |bar, ix| bar.selected_index(ix))
-            .children(tabs)
+            .suffix(overflow_menu(strip.clone(), entries))
+            .children(tabs);
+        // The bar takes only `Tab`s and a child of a tab covers only its title, so the right-click
+        // menu belongs to the whole strip and shows the tab the click named, if any: a menu
+        // without items (a click beside the tabs) is not shown.
+        div()
+            .id("tab-strip")
+            .context_menu(move |menu, _, cx| {
+                let Some(this) = strip.upgrade() else {
+                    return menu;
+                };
+                let target = this.update(cx, |this, _| {
+                    let id = this.menu_target.take()?;
+                    this.tabs
+                        .iter()
+                        .find(|tab| tab.id == id)
+                        .map(|tab| tab.pinned)
+                        .map(|pinned| (id, pinned))
+                });
+                match target {
+                    Some((id, pinned)) => tab_menu(menu, &strip, &id, pinned),
+                    None => menu,
+                }
+            })
+            .child(bar)
     }
 }
 
 #[cfg(test)]
 mod tests {
     // Not `super::*`: the glob would bring in GPUI's `test` attribute in place of the built-in one.
-    use super::{TabItem, display_order, shows_detail};
+    use super::{TabItem, display_order, neighbour, shows_detail};
 
     fn tab(title: &'static str, detail: Option<&'static str>, pinned: bool) -> TabItem {
         TabItem {
@@ -303,6 +398,22 @@ mod tests {
             tab("d", None, true),
         ];
         assert_eq!(display_order(&tabs), [1, 3, 0, 2]);
+    }
+
+    #[test]
+    fn closing_a_tab_hands_over_to_the_one_drawn_after_it_else_before_it() {
+        // Drawn as p, a, b: the pinned tab leads.
+        let tabs = [
+            tab("a", None, false),
+            tab("p", None, true),
+            tab("b", None, false),
+        ];
+        let next = |id: &str| neighbour(&tabs, &id.to_owned().into()).map(|id| id.to_string());
+        assert_eq!(next("/a").as_deref(), Some("/b"));
+        assert_eq!(next("/p").as_deref(), Some("/a"));
+        assert_eq!(next("/b").as_deref(), Some("/a"));
+        assert_eq!(next("/missing"), None);
+        assert_eq!(neighbour(&tabs[..1], &"/a".into()), None);
     }
 
     #[test]

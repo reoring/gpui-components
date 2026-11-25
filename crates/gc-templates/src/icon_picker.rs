@@ -4,7 +4,10 @@
 //! A block, not an overlay: how a picker opens differs by application (a dialog, a popover under
 //! an icon button, a settings row), so the picker is a view to place in any of them. The icons are
 //! plain data — a name, a Lucide `IconName` and search keywords — and searching is the free
-//! function [`search_icons`]. The grid is virtualised, so the whole Lucide set stays smooth.
+//! function [`search_icons`]. The grid is virtualised, so the whole Lucide set stays smooth. It is
+//! as tall as its rows up to `MAX_GRID_HEIGHT`, then scrolls: the search field stays where it is
+//! and only the bottom edge moves as the query narrows, so a popover or a settings row holding
+//! the picker never shows a mostly empty card for a narrow query.
 //!
 //! # Use
 //!
@@ -29,7 +32,7 @@
 //! # Adapt
 //!
 //! - [`IconChoice`]: one per icon offered; build them from `IconName::ALL` for the whole set.
-//! - `COLUMNS`, `CELL`, `GRID_HEIGHT`: the grid geometry; `RECENT_LIMIT`: how many recent icons
+//! - `COLUMNS`, `CELL`, `MAX_GRID_HEIGHT`: the grid geometry; `RECENT_LIMIT`: how many recent icons
 //!   are kept (one row).
 //! - `PLACEHOLDER`, `RECENT`, `ALL_ICONS`, `MATCHES`, the empty text: the wording.
 //! - To close a dialog or popover on a choice, close it in the `Chosen` handler; to clear the
@@ -59,8 +62,8 @@ use gpui_kit::{
 const COLUMNS: usize = 10;
 /// Side of a cell, and height of a section header.
 const CELL: f32 = 34.;
-/// Height of the scrolling grid, fixed so the block does not jump as the query changes.
-const GRID_HEIGHT: f32 = 238.;
+/// Tallest the grid grows before it scrolls: seven rows, the default sections of a short list.
+const MAX_GRID_HEIGHT: f32 = 7. * CELL;
 /// Recent icons kept: one grid row.
 const RECENT_LIMIT: usize = COLUMNS;
 const PLACEHOLDER: &str = "Search icons";
@@ -251,6 +254,16 @@ fn remember(recent: &mut Vec<SharedString>, name: &SharedString, limit: usize) {
     }
 }
 
+/// Height of a grid of `rows` rows: as tall as they are up to [`MAX_GRID_HEIGHT`], beyond which the
+/// grid scrolls; two rows' worth for the line saying that nothing matches.
+fn grid_height(rows: usize) -> f32 {
+    if rows == 0 {
+        2. * CELL
+    } else {
+        (rows as f32 * CELL).min(MAX_GRID_HEIGHT)
+    }
+}
+
 impl IconPicker {
     fn render_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let muted = cx.theme().muted_foreground;
@@ -298,7 +311,7 @@ impl IconPicker {
         if self.rows.is_empty() {
             let query = self.query.read(cx).value();
             return h_flex()
-                .h(px(GRID_HEIGHT))
+                .h(px(grid_height(0)))
                 .justify_center()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
@@ -307,7 +320,7 @@ impl IconPicker {
         }
         div()
             .relative()
-            .h(px(GRID_HEIGHT))
+            .h(px(grid_height(self.rows.len())))
             .w_full()
             .child(
                 uniform_list(
@@ -341,7 +354,9 @@ impl Render for IconPicker {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: the glob would bring in GPUI's `test` attribute in place of the built-in one.
-    use super::{GridRow, IconChoice, grid_rows, remember, search_icons};
+    use super::{
+        CELL, GridRow, IconChoice, MAX_GRID_HEIGHT, grid_height, grid_rows, remember, search_icons,
+    };
     use gpui_kit::SharedString;
     use gpui_kit::assets::IconName;
 
@@ -351,6 +366,16 @@ mod tests {
             icon: IconName::Star,
             keywords: keywords.iter().map(|&k| k.into()).collect(),
         }
+    }
+
+    #[test]
+    fn the_grid_is_as_tall_as_its_rows_until_it_scrolls() {
+        // A match: its header and one row of cells.
+        assert_eq!(grid_height(2), 2. * CELL);
+        assert_eq!(grid_height(7), MAX_GRID_HEIGHT);
+        assert_eq!(grid_height(40), MAX_GRID_HEIGHT);
+        // Nothing matches: room for the line that says so.
+        assert_eq!(grid_height(0), 2. * CELL);
     }
 
     fn icons() -> Vec<IconChoice> {

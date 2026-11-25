@@ -3,12 +3,13 @@
 //! is in flight.
 //!
 //! The transcript is the Kit's `MessageScroller` (virtualised, follows the latest row) of Kit
-//! `Message` rows: your messages in a muted `Bubble` on the trailing edge, the assistant's as
-//! Markdown (`TextView`) in a ghost bubble on the leading edge, each under a "You" / "Assistant"
-//! header so the speaker never depends on colour. While a request is in flight the reply row ends
-//! in a "Thinking…" / "Writing…" status (Kit `ShimmerText`, static under reduced motion). The
-//! prompt is a Kit `Textarea`; the chips are Kit `Tag`s. The panel never talks to a model: it
-//! emits what the user asked for and the application feeds the conversation back in.
+//! `Message` rows: your messages as typed in a muted `Bubble` on the trailing edge, the
+//! assistant's as Markdown (`TextView`) in a ghost bubble on the leading edge, each under a
+//! "You" / "Assistant" header so the speaker never depends on colour. While a request is in
+//! flight the reply row ends in a "Thinking…" / "Writing…" status (Kit `ShimmerText`, static
+//! under reduced motion). The prompt is a Kit `Textarea`; the chips are Kit `Tag`s. The panel
+//! never talks to a model: it emits what the user asked for and the application feeds the
+//! conversation back in.
 //!
 //! # Use
 //!
@@ -90,7 +91,7 @@ pub enum Role {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatMessage {
     pub role: Role,
-    /// Markdown.
+    /// Markdown for the assistant; for the user, the prompt as typed, shown with its line breaks.
     pub text: SharedString,
     /// The user stopped the request that produced this reply, so it may be cut short.
     pub stopped: bool,
@@ -294,21 +295,30 @@ fn speaker(role: Role) -> MessageHeader {
     }
 }
 
-/// A message: yours in a muted bubble on the trailing edge, the assistant's as plain Markdown on
-/// the leading edge, with "Stopped" under a reply the user cut short.
+/// A message: yours as typed (line breaks kept) in a muted bubble on the trailing edge, the
+/// assistant's as plain Markdown on the leading edge, with "Stopped" under a reply the user cut
+/// short.
 fn message_row(ix: usize, message: &ChatMessage, cx: &App) -> AnyElement {
-    let (alignment, variant) = match message.role {
-        Role::User => (MessageAlignment::End, BubbleVariant::Muted),
-        Role::Assistant => (MessageAlignment::Start, BubbleVariant::Ghost),
+    let (alignment, bubble) = match message.role {
+        Role::User => (
+            MessageAlignment::End,
+            Bubble::new()
+                .with_variant(BubbleVariant::Muted)
+                .child(div().text_sm().child(message.text.clone())),
+        ),
+        Role::Assistant => (
+            MessageAlignment::Start,
+            Bubble::new().with_variant(BubbleVariant::Ghost).child(
+                TextView::markdown(("chat-message", ix), message.text.clone())
+                    .selectable(true)
+                    .text_sm(),
+            ),
+        ),
     };
-    let text = TextView::markdown(("chat-message", ix), message.text.clone()).selectable(true);
     Message::new()
         .alignment(alignment)
         .header(speaker(message.role))
-        .content(
-            MessageContent::new()
-                .bubble(Bubble::new().with_variant(variant).child(text.text_sm())),
-        )
+        .content(MessageContent::new().bubble(bubble))
         .when(message.stopped, |row| {
             row.footer(
                 MessageFooter::new()
@@ -321,11 +331,12 @@ fn message_row(ix: usize, message: &ChatMessage, cx: &App) -> AnyElement {
 }
 
 /// The reply in progress: its text so far, then a shimmering status that says the assistant is
-/// still thinking (no text yet) or writing.
+/// still thinking (no text yet) or writing. The header and the status keep the reply's edge
+/// while there is no text yet: a message without a ghost bubble would inset them.
 fn reply_row(reply: SharedString) -> AnyElement {
     let started = !reply.trim().is_empty();
     Message::new()
-        .header(speaker(Role::Assistant))
+        .header(speaker(Role::Assistant).content_inset(false))
         .when(started, |row| {
             row.content(
                 MessageContent::new().bubble(
@@ -338,9 +349,11 @@ fn reply_row(reply: SharedString) -> AnyElement {
                 ),
             )
         })
-        .footer(MessageFooter::new().child(
-            ShimmerText::new(if started { "Writing…" } else { "Thinking…" }).text_sm(),
-        ))
+        .footer(
+            MessageFooter::new()
+                .content_inset(false)
+                .child(ShimmerText::new(if started { "Writing…" } else { "Thinking…" }).text_sm()),
+        )
         .into_any_element()
 }
 
@@ -451,28 +464,25 @@ impl Render for ChatPanel {
                     .icon(IconName::Plus)
                     .tooltip("New conversation")
                     .disabled(empty)
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.emit(ChatPanelEvent::NewConversation)
-                    })),
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ChatPanelEvent::NewConversation))),
             );
 
         let transcript = if empty {
             Empty::new()
                 .header(
                     EmptyHeader::new()
-                        .media(
-                            EmptyMedia::new()
-                                .child(Icon::new(IconName::Bot).large()),
-                        )
+                        .media(EmptyMedia::new().child(Icon::new(IconName::Bot).large()))
                         .title(EmptyTitle::new().child(EMPTY_TITLE))
                         .description(EmptyDescription::new().child(EMPTY_DESCRIPTION)),
                 )
                 .into_any_element()
         } else {
             let panel = cx.entity().downgrade();
-            MessageScroller::new("chat-transcript", self.scroller.clone(), move |ix, _, cx| {
-                transcript_row(&panel, ix, cx)
-            })
+            MessageScroller::new(
+                "chat-transcript",
+                self.scroller.clone(),
+                move |ix, _, cx| transcript_row(&panel, ix, cx),
+            )
             .with_row_style(StyleRefinement::default().pb_5())
             .with_bottom_fade(background)
             .into_any_element()
@@ -505,6 +515,9 @@ mod tests {
     fn blank_prompts_are_not_submitted_and_text_is_trimmed() {
         assert_eq!(submission(""), None);
         assert_eq!(submission("  \n\t "), None);
-        assert_eq!(submission("\n  hello\nworld  \n").as_deref(), Some("hello\nworld"));
+        assert_eq!(
+            submission("\n  hello\nworld  \n").as_deref(),
+            Some("hello\nworld")
+        );
     }
 }
