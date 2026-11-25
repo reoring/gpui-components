@@ -2076,6 +2076,7 @@ dependencies = [
  "clap",
  "gc-contract",
  "gc-showcase",
+ "gc-templates",
  "serde_json",
  "strsim",
 ]
@@ -2102,6 +2103,14 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "libc",
+]
+
+[[package]]
+name = "gc-templates"
+version = "0.1.0"
+dependencies = [
+ "gc-contract",
+ "gpui-kit",
 ]
 
 [[package]]

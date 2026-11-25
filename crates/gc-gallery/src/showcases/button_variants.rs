@@ -2,7 +2,6 @@
 //! disabled and loading states, and buttons carrying an icon. Each row is labelled with what it
 //! shows, so the first frame is a complete reference sheet.
 
-use gc_contract::ShowcaseKind;
 use gc_showcase::gpui_kit::component::button::{Button, ButtonVariants as _};
 use gc_showcase::gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, h_flex, v_flex,
@@ -11,7 +10,7 @@ use gc_showcase::gpui_kit::{
     AnyView, App, AppContext as _, Context, Div, IntoElement, ParentElement as _, Render,
     Styled as _, Window, div,
 };
-use gc_showcase::{Showcase, stage};
+use gc_showcase::{Showcase, Subject, stage};
 
 struct ButtonVariants;
 
@@ -122,8 +121,7 @@ pub fn showcase() -> Showcase {
     Showcase {
         id: "button-variants",
         title: "Button variants",
-        kind: ShowcaseKind::Component,
-        component: Some("Button"),
+        subject: Subject::Component("Button"),
         size: (740, 272),
         source: include_str!("button_variants.rs"),
         build,

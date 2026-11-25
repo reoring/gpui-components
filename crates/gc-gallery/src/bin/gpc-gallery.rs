@@ -11,14 +11,14 @@ use std::rc::Rc;
 use clap::{Parser, Subcommand, ValueEnum};
 use gc_contract::{
     ArgumentManifest, CommandManifest, ErrorCode, ExitCodeDoc, GpcError, OptionManifest,
-    OptionType, ShowcaseKind, Suggestion, exit,
+    OptionType, Suggestion, exit,
 };
-use gc_showcase::Showcase;
 use gc_showcase::gpui_kit::base::Root;
 use gc_showcase::gpui_kit::component::{Theme, ThemeMode};
 use gc_showcase::gpui_kit::{
     self, AppContext as _, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
+use gc_showcase::{Showcase, Subject};
 
 /// How many ids an unknown-id error suggests.
 const SUGGESTIONS: usize = 3;
@@ -83,7 +83,7 @@ fn run(cli: Cli) -> Result<(), GpcError> {
             println!(
                 "{}\t{}\t{}",
                 showcase.id,
-                kind_name(showcase.kind),
+                subject_name(showcase.subject),
                 showcase.title
             );
         }
@@ -99,10 +99,10 @@ fn run(cli: Cli) -> Result<(), GpcError> {
     open(showcase, cli.theme)
 }
 
-fn kind_name(kind: ShowcaseKind) -> &'static str {
-    match kind {
-        ShowcaseKind::Component => "component",
-        ShowcaseKind::Template => "template",
+fn subject_name(subject: Subject) -> &'static str {
+    match subject {
+        Subject::Component(_) => "component",
+        Subject::Template(_) => "template",
     }
 }
 

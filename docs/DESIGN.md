@@ -25,13 +25,16 @@ an MCP server, template scaffolding into a user's project, accessibility-tree du
 |---|---|---|---|
 | **Catalog** | `gc-catalog` | The components of one Kit release, derived from its rustdoc JSON. | Generated, never hand-edited. `kitVersion` equals `gc_contract::KIT_VERSION`. Components sorted by name; names unique. |
 | **Component** (`ComponentDoc`) | `gc-catalog` | A public element type of `gpui-component` plus the ways to configure it: constructors, builders ("props"), Kit trait impls, related enums. | Every field comes from rustdoc JSON. `examples` is empty in the file and filled only at answer time. |
-| **Showcase** | `gc-gallery` (authors), `gc-showcase` (type) | One mountable, copyable example: a component's variants, or a page **template**. | Id unique and kebab-case. Root element is `gc_showcase::stage`. Colours only from `cx.theme()`. Deterministic: no file, network, clock or random input. `source` is the showcase's own file. |
+| **Showcase** | `gc-gallery` (authors), `gc-showcase` (type) | One mountable example with exactly one subject: a Component (its variants and states) or a Template (the template mounted with fixture data: its usage example). | Id unique and kebab-case. Root element is `gc_showcase::stage`. Colours only from `cx.theme()`. Deterministic: no file, network, clock or random input. `source` is the showcase's own file. |
+| **Template** | `gc-templates` | One Rust module an application copies and then owns: a page, an overlay or a block. See §9. | One file that imports `std` and `gpui_kit` only. Plain data in, events out. No fixture data. Registered once in `gc_templates::TEMPLATES`. |
 | **Host** | `gc-render`, `gpc-gallery` | Something that mounts a showcase in a window. | Receives a `gc_showcase::Registry`; never names a showcase. Performs the four host duties documented in `gc-showcase`. |
 | **Command** | `gc-cli` (built in) or a `gpc-<name>` executable (external) | One thing an agent can run. | Answers `--json` only in `gc-contract` shapes. Described by a `CommandManifest`. |
 
-Relations: a Showcase names at most one Component (`component`); a Component lists the Showcases
-that name it (`examples`). The link is the component's type name and is resolved at answer time,
-so the catalog and the gallery do not depend on each other.
+Relations: a Showcase has one `subject`, a Component or a Template; a Component lists the
+Showcases about it (`examples`) and the Templates that import it (`templates`); a Template lists
+the Components its `use` declarations import (`uses`) and the Showcases about it (`examples`).
+Every link is a name resolved at answer time, so the catalog, the templates and the gallery do
+not depend on each other.
 
 ## 3. Contracts
 
@@ -49,7 +52,7 @@ so the catalog and the gallery do not depend on each other.
 
 ### 3.2 Showcase contract — `crates/gc-showcase/src/lib.rs` (authoritative)
 
-`Showcase { id, title, kind, component, size, source, build }`, `Showcase::meta()`,
+`Showcase { id, title, subject, size, source, build }`, `Subject`, `Showcase::meta()`,
 `type Registry = fn() -> Vec<Showcase>`, `stage(cx) -> Div`, and the re-export
 `gc_showcase::gpui_kit`. Every crate that needs GPUI imports it through that re-export; only
 `gc-showcase` names the `gpui-kit` dependency (and carries the `libc` pin it needs).
@@ -103,8 +106,10 @@ Dependency direction (downward only):
 
 ```
 gpc (gc-cli) ──> gc-catalog ──> gc-contract
+             └─> gc-templates (registry only, no GPUI) ──> gc-contract
 gpc-render ──> gc-render ──> gc-showcase ──> gc-contract, gpui-kit
            └─> gc-gallery ─> gc-showcase
+                          └─> gc-templates [views] ──> gpui-kit
 gpc-gallery (bin of gc-gallery)
 ```
 
@@ -192,7 +197,7 @@ gpui_platform::current_headless_renderer)`, `open_window`, draw a frame, `captur
 | `input-basic` | component | `Input` | Empty with placeholder, filled, disabled, with prefix/suffix |
 | `form-controls` | component | `Checkbox` | Checkbox, Switch, Radio: on, off, disabled |
 | `tag-variants` | component | `Tag` | Tag variants and sizes |
-| `settings-page` | template | — | Sidebar navigation plus a content column of titled sections with form rows |
+| `settings-page` | template (`settings-page`, §9) | — | Sidebar navigation plus a content column of titled sections with form rows |
 
 `gpc-gallery` (binary of `gc-gallery`): the windowed host, for people. `gpc-gallery describe`,
 `gpc-gallery --list`, `gpc-gallery <id> [--theme light|dark]` opens one window of the showcase's
@@ -264,3 +269,82 @@ Open points found on the way, none hidden by the implementation:
   text contrast, and disabled "off" controls nearly vanish. Visible in `tag-variants` and
   `form-controls`; theme files are out of scope here.
 - **Size.** Debug executables that link GPUI are about 780 MB each.
+
+## 9. Templates (phase 2, 2026-11-25)
+
+Goal: extract the UI patterns `/workspace/amethyst/crates/amethyst-gpui` already proved into
+templates an agent can find (`gpc search`), read (`gpc template <id>`), see (`gpc render <id>`)
+and copy into an application (`gpc template <id> --out <dir>`).
+
+### 9.1 Model
+
+A **template** is a single Rust module that depends on `gpui_kit` alone. It is copied, not linked:
+after the copy the application owns it. The eight rules a template file obeys are the module
+documentation of `crates/gc-templates/src/lib.rs` (authoritative); the reference is
+`crates/gc-templates/src/settings_page.rs` with its showcase
+`crates/gc-gallery/src/showcases/settings_page.rs`.
+
+- `gc-templates` holds the files and the registry `TEMPLATES` (one line per template in the
+  `templates!` list). Feature `views` compiles the modules; without it the crate is source text
+  and ids only, which is what `gpc` links.
+- A template's fixture data and its mounting code live in a showcase of `gc-gallery` whose
+  `subject` is `Subject::Template("<id>")`. That showcase is the compile-checked usage example.
+  One file per showcase; a second state of the same template (a typed query, an empty list) is a
+  second showcase file named `<module>_<state>.rs` with id `<id>-<state>`.
+- `TemplateDoc` (`gc-contract`) is derived, never written: `summary` and `docs` from the module's
+  `//!` lines, `uses` from its `use` declarations resolved against the catalog, `examples` from
+  `gpc-render --list`.
+- `kind` says how a template is mounted: `page` fills a window or a main region, `overlay` is
+  opened above the content and dismissed, `block` is placed inside a page.
+
+Deviation from phase 1, made in the prerequisite commit: `ShowcaseKind` and
+`ShowcaseMeta.component` are replaced by `ShowcaseMeta.subject`, so a template showcase names its
+template and a showcase cannot claim both.
+
+### 9.2 Templates and where they come from
+
+| id | kind | Extracted from (amethyst-gpui `src/`) | What generalises |
+|---|---|---|---|
+| `settings-page` | page | — (written against the Kit in phase 1) | Reference template |
+| `command-palette` | overlay | `command_palette.rs`; ranking in `amethyst-app/src/commands.rs` (`fuzzy_score`, `rank`) | Kit `Command` overlay, fuzzy-ranked rows with icon, group and key hint, its own entity emitting events |
+| `confirm-dialog` | overlay | `dialogs.rs`, `about.rs` | Unsaved-changes guard (Save / Don't Save / Cancel) and destructive confirmation; focus returns to where it was |
+| `form-dialog` | overlay | `forms.rs`, `comment_compose.rs`, `collab.rs` | Labelled rows, inputs, dropdown, text area; Enter confirms unless a button has focus |
+| `app-shell` | page | `workspace_view.rs`, `panels/mod.rs`, `title_bar.rs` | Resizable columns of panels with headers, a main region, the Kit status bar |
+| `tab-strip` | block | `tabs.rs` | Kit `TabBar` with pinned group, close buttons and a context menu |
+| `find-bar` | block | `find_bar.rs`; matching in `amethyst-editor/src/editor.rs` (`find_matches`) | Input docked above content, smart-case matching, match counter, next / previous, Escape closes |
+| `chat-panel` | page | `panels/assistant.rs`, `ai.rs` | Transcript, streaming reply, context chips, prompt with Send / Stop |
+| `welcome-page` | page | `onboarding.rs` | First-run page: choice cards, setting rows, a finish action with its key hint |
+
+Left for later: the file tree (`panels/navigation.rs`), the icon picker (`icon_picker.rs`) and
+the settings bindings with reset-to-default (`settings/fields.rs`).
+
+### 9.3 Commands (slice T, deep-worker; owns `crates/gc-cli/**`, `crates/gc-catalog/**`, `scripts/check-templates.sh`)
+
+- `gpc template [id] [--json]`: no id → `template.list`; id → `template.detail` (`TemplateDoc`).
+  Unknown id → `ERR_UNKNOWN_TEMPLATE` with suggestions.
+- `gpc template <id> --out <dir> [--force] [--json]`: writes `<dir>/<module>.rs`, the source
+  byte for byte, creating `<dir>`; → `template.write`. An existing file → `ERR_FILE_EXISTS`
+  unless `--force`; any other failure → `ERR_WRITE_FAILED`.
+- `gpc component <Name>` fills `templates`; `gpc search` answers templates with domain
+  `template` and follow-up `gpc template <id>`; `gpc manifest` lists `template`.
+- `uses`: an imported item under `gpui_kit::component::` whose last segment is the type name of
+  exactly one catalog component is that component; when several components share the type name,
+  the one whose catalog path equals the import path; anything else is not a component.
+- `scripts/check-templates.sh` proves rule 1 end to end: it writes every template with `gpc`
+  into a scratch crate whose only dependencies are `gpui-kit` and the `libc` pin, and builds it.
+
+### 9.4 Authoring slices (designers)
+
+Three designers, each in its own git worktree under `/workspace/wip/gpui-components-wt/` with its
+own `target/` (hard-link seeded from the main one), so an unfinished file of one never breaks
+another's build. Each owns its template files, their showcase files and, in its worktree only,
+its registration lines; the primary merges the files and writes the registration lines in `main`.
+
+| Slice | Templates |
+|---|---|
+| Overlays | `command-palette`, `confirm-dialog`, `form-dialog` |
+| Shell | `app-shell`, `tab-strip`, `find-bar` |
+| Pages | `chat-panel`, `welcome-page` |
+
+What is not proved by a render: a PNG is the first settled frame. Behaviour behind input (a
+click, Enter, typing) is covered only where it is a pure function with a unit test.

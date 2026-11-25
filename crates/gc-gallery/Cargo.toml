@@ -13,6 +13,7 @@ path = "src/bin/gpc-gallery.rs"
 [dependencies]
 gc-contract.workspace = true
 gc-showcase.workspace = true
+gc-templates = { workspace = true, features = ["views"] }
 clap.workspace = true
 serde_json.workspace = true
 # Nearest showcase ids for an unknown id; the version clap already brings into Cargo.lock.

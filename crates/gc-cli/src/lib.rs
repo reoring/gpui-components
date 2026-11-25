@@ -6,7 +6,7 @@ mod text;
 use clap::error::ErrorKind;
 use gc_contract::{
     ComponentListData, ComponentSummary, Envelope, ErrorCode, GpcError, KIT_VERSION, Manifest,
-    ResponseType, SearchDomain, SearchHit,
+    ResponseType, SearchDomain, SearchHit, Subject,
 };
 use serde::Serialize;
 use std::{
@@ -83,7 +83,7 @@ pub fn run(args: Vec<OsString>) -> Result<i32, GpcError> {
                 component.examples = external::showcases(&directory)?
                     .into_iter()
                     .filter(|showcase| {
-                        showcase.component.as_deref() == Some(component.name.as_str())
+                        showcase.subject == Subject::Component(component.name.clone())
                     })
                     .collect();
                 answer(ResponseType::ComponentDetail, &component, json, || {
@@ -121,7 +121,11 @@ pub fn run(args: Vec<OsString>) -> Result<i32, GpcError> {
                 if let Some(score) = gc_catalog::match_score(
                     &normalized,
                     &showcase.id,
-                    std::iter::once(showcase.title.as_str()).chain(showcase.component.as_deref()),
+                    std::iter::once(showcase.title.as_str()).chain(std::iter::once(
+                        match &showcase.subject {
+                            Subject::Component(name) | Subject::Template(name) => name.as_str(),
+                        },
+                    )),
                 ) {
                     results.push(SearchHit {
                         domain: SearchDomain::Showcase,

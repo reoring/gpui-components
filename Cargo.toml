@@ -13,6 +13,7 @@ publish = false
 gc-contract = { path = "crates/gc-contract" }
 gc-showcase = { path = "crates/gc-showcase" }
 gc-gallery = { path = "crates/gc-gallery" }
+gc-templates = { path = "crates/gc-templates" }
 
 # third party
 serde = { version = "1", features = ["derive"] }

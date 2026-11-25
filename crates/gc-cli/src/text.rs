@@ -126,6 +126,7 @@ pub(crate) fn search(data: &SearchData) -> String {
         let domain = match result.domain {
             SearchDomain::Component => "component",
             SearchDomain::Showcase => "showcase",
+            SearchDomain::Template => "template",
         };
         writeln!(
             out,

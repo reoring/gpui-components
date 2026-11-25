@@ -2,9 +2,8 @@
 
 use std::process::ExitCode;
 
-use gc_contract::ShowcaseKind;
 use gc_showcase::{
-    Showcase,
+    Showcase, Subject,
     gpui_kit::{self as kit, *},
     stage,
 };
@@ -58,8 +57,7 @@ fn registry() -> Vec<Showcase> {
         Showcase {
             id: "label-button",
             title: "Label and primary button",
-            kind: ShowcaseKind::Component,
-            component: Some("Button"),
+            subject: Subject::Component("Button"),
             size: (420, 200),
             source: include_str!("render_smoke.rs"),
             build: |_, cx| cx.new(|_| LabelButton).into(),
@@ -67,8 +65,7 @@ fn registry() -> Vec<Showcase> {
         Showcase {
             id: "kit-icon",
             title: "Bundled Kit icon",
-            kind: ShowcaseKind::Component,
-            component: Some("Icon"),
+            subject: Subject::Component("Icon"),
             size: (420, 200),
             source: include_str!("render_smoke.rs"),
             build: |_, cx| cx.new(|_| IconButton).into(),

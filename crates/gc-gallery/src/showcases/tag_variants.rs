@@ -1,14 +1,13 @@
 //! The Kit's `Tag`, a small status label: the semantic variants filled and outlined, the two
 //! supported sizes, and pill corners. Every variant takes its colours from the theme's tokens.
 
-use gc_contract::ShowcaseKind;
 use gc_showcase::gpui_kit::component::tag::Tag;
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gc_showcase::gpui_kit::{
     AnyView, App, AppContext as _, Context, Div, IntoElement, ParentElement as _, Render,
     Styled as _, Window, div,
 };
-use gc_showcase::{Showcase, stage};
+use gc_showcase::{Showcase, Subject, stage};
 
 struct TagVariants;
 
@@ -83,8 +82,7 @@ pub fn showcase() -> Showcase {
     Showcase {
         id: "tag-variants",
         title: "Tag variants",
-        kind: ShowcaseKind::Component,
-        component: Some("Tag"),
+        subject: Subject::Component("Tag"),
         size: (596, 196),
         source: include_str!("tag_variants.rs"),
         build,

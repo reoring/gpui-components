@@ -441,6 +441,7 @@ impl Document {
             traits,
             related,
             examples: Vec::new(),
+            templates: Vec::new(),
         })
     }
 }

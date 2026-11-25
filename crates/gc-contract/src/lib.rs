@@ -45,6 +45,12 @@ pub enum ResponseType {
     Render,
     #[serde(rename = "render.list")]
     RenderList,
+    #[serde(rename = "template.list")]
+    TemplateList,
+    #[serde(rename = "template.detail")]
+    TemplateDetail,
+    #[serde(rename = "template.write")]
+    TemplateWrite,
 }
 
 /// Successful response: `{ apiVersion, type, data, meta }`.
@@ -148,11 +154,17 @@ pub enum ErrorCode {
     /// A windowed command was run without a display server.
     #[serde(rename = "ERR_DISPLAY_UNAVAILABLE")]
     DisplayUnavailable,
+    /// No template matched the requested id.
+    #[serde(rename = "ERR_UNKNOWN_TEMPLATE")]
+    UnknownTemplate,
+    /// Refused to overwrite an existing file.
+    #[serde(rename = "ERR_FILE_EXISTS")]
+    FileExists,
 }
 
 impl ErrorCode {
     /// Every code, in declaration order.
-    pub const ALL: [ErrorCode; 12] = [
+    pub const ALL: [ErrorCode; 14] = [
         Self::Unknown,
         Self::UnknownCommand,
         Self::InvalidArgument,
@@ -165,6 +177,8 @@ impl ErrorCode {
         Self::WriteFailed,
         Self::ExternalCommand,
         Self::DisplayUnavailable,
+        Self::UnknownTemplate,
+        Self::FileExists,
     ];
 
     /// The wire string, e.g. `ERR_UNKNOWN_COMPONENT`.
@@ -182,6 +196,8 @@ impl ErrorCode {
             Self::WriteFailed => "ERR_WRITE_FAILED",
             Self::ExternalCommand => "ERR_EXTERNAL_COMMAND",
             Self::DisplayUnavailable => "ERR_DISPLAY_UNAVAILABLE",
+            Self::UnknownTemplate => "ERR_UNKNOWN_TEMPLATE",
+            Self::FileExists => "ERR_FILE_EXISTS",
         }
     }
 
@@ -285,10 +301,14 @@ pub struct ComponentDoc {
     pub traits: Vec<TraitDoc>,
     /// Public enums and structs of the component's own module that its signatures mention.
     pub related: Vec<RelatedDoc>,
-    /// Showcases whose `component` is this name. Filled at answer time from `gpc-render --list`
+    /// Showcases whose subject is this component. Filled at answer time from `gpc-render --list`
     /// when that executable is installed; empty in the catalog file.
     #[serde(default)]
     pub examples: Vec<ShowcaseMeta>,
+    /// Ids of the templates whose `uses` name this component: where to see it composed with
+    /// others. Filled at answer time; empty in the catalog file.
+    #[serde(default)]
+    pub templates: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -354,6 +374,7 @@ pub struct ComponentSummary {
 pub enum SearchDomain {
     Component,
     Showcase,
+    Template,
 }
 
 /// `search` data.
@@ -382,13 +403,16 @@ pub struct SearchHit {
 // Showcases and rendering
 // ---------------------------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// What a showcase demonstrates. On the wire: `{"component": "Button"}` or
+/// `{"template": "settings-page"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ShowcaseKind {
-    /// Variants and states of one component.
-    Component,
-    /// A page or block composed of several components, meant to be copied.
-    Template,
+pub enum Subject {
+    /// Variants and states of one component, by [`ComponentDoc::name`].
+    Component(String),
+    /// One template mounted with fixture data, by [`TemplateDoc::id`]: the template's usage
+    /// example.
+    Template(String),
 }
 
 /// The serializable part of a showcase (`gc_showcase::Showcase`).
@@ -398,14 +422,80 @@ pub struct ShowcaseMeta {
     /// Kebab-case, unique, e.g. `button-variants`.
     pub id: String,
     pub title: String,
-    pub kind: ShowcaseKind,
-    /// [`ComponentDoc::name`] this showcase demonstrates; `None` for a template.
-    pub component: Option<String>,
+    pub subject: Subject,
     /// Logical size of the window the showcase is designed for.
     pub width: u32,
     pub height: u32,
     /// The Rust source of the showcase, complete and compilable as a module.
     pub source: String,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Templates
+// ---------------------------------------------------------------------------------------------
+
+/// How a template is mounted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TemplateKind {
+    /// Fills a window or a main region: an application shell, a settings page.
+    Page,
+    /// Opened above the window's content and dismissed: a dialog, a command palette.
+    Overlay,
+    /// A part placed inside a page, with a size of its own along one axis: a find bar, a tab strip.
+    Block,
+}
+
+/// `template.list` data.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateListData {
+    pub templates: Vec<TemplateSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateSummary {
+    pub id: String,
+    pub title: String,
+    pub kind: TemplateKind,
+    pub summary: String,
+}
+
+/// `template.detail` data: one template, a single Rust module that depends on `gpui_kit` alone and
+/// is copied into an application to be adapted there.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateDoc {
+    /// Kebab-case, unique, e.g. `command-palette`.
+    pub id: String,
+    pub title: String,
+    pub kind: TemplateKind,
+    /// Module name and file stem the template is written as, e.g. `command_palette`.
+    pub module: String,
+    /// First paragraph of the module documentation.
+    pub summary: String,
+    /// The whole module documentation as Markdown: how to mount the template and what to adapt.
+    pub docs: String,
+    /// [`ComponentDoc::name`] of every catalog component the module's `use` declarations import,
+    /// sorted.
+    pub uses: Vec<String>,
+    /// The module's source, exactly as `template.write` writes it.
+    pub source: String,
+    /// Showcases whose subject is this template: its usage examples, with fixture data. Filled
+    /// from `gpc-render --list` when that executable is installed.
+    pub examples: Vec<ShowcaseMeta>,
+}
+
+/// `template.write` data: the template's module written into a project.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateWriteData {
+    pub id: String,
+    /// Module name to declare in the parent module: `mod <module>;`.
+    pub module: String,
+    /// Absolute path of the file that was written.
+    pub path: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

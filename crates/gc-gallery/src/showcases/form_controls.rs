@@ -3,7 +3,6 @@
 //! how radios form one choice. The controls are drawn from fixed values; wire `on_click` to your
 //! own state to make them interactive.
 
-use gc_contract::ShowcaseKind;
 use gc_showcase::gpui_kit::component::checkbox::Checkbox;
 use gc_showcase::gpui_kit::component::radio::{Radio, RadioGroup};
 use gc_showcase::gpui_kit::component::switch::Switch;
@@ -12,7 +11,7 @@ use gc_showcase::gpui_kit::{
     AnyView, App, AppContext as _, Context, Div, IntoElement, ParentElement as _, Render,
     Styled as _, Window, div,
 };
-use gc_showcase::{Showcase, stage};
+use gc_showcase::{Showcase, Subject, stage};
 
 /// The four states every row shows, as (index, label, checked, disabled).
 fn states() -> impl Iterator<Item = (usize, &'static str, bool, bool)> {
@@ -107,8 +106,7 @@ pub fn showcase() -> Showcase {
     Showcase {
         id: "form-controls",
         title: "Form controls",
-        kind: ShowcaseKind::Component,
-        component: Some("Checkbox"),
+        subject: Subject::Component("Checkbox"),
         size: (720, 200),
         source: include_str!("form_controls.rs"),
         build,

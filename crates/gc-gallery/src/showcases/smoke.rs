@@ -1,7 +1,6 @@
 //! The smallest showcase: one label and one button. It is the reference for the showcase
 //! conventions and the first thing a host is tried against.
 
-use gc_contract::ShowcaseKind;
 use gc_showcase::gpui_kit::component::button::{Button, ButtonVariants as _};
 use gc_showcase::gpui_kit::component::label::Label;
 use gc_showcase::gpui_kit::component::v_flex;
@@ -9,7 +8,7 @@ use gc_showcase::gpui_kit::{
     AnyView, App, AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _,
     Window,
 };
-use gc_showcase::{Showcase, stage};
+use gc_showcase::{Showcase, Subject, stage};
 
 struct Smoke;
 
@@ -33,8 +32,7 @@ pub fn showcase() -> Showcase {
     Showcase {
         id: "smoke",
         title: "Smoke",
-        kind: ShowcaseKind::Component,
-        component: Some("Button"),
+        subject: Subject::Component("Button"),
         size: (360, 160),
         source: include_str!("smoke.rs"),
         build,

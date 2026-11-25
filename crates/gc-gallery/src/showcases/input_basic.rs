@@ -2,14 +2,13 @@
 //! clear button), disabled, and with a prefix icon or a suffix unit. Each input owns an
 //! `InputState` entity, created once in the view's constructor and kept across renders.
 
-use gc_contract::ShowcaseKind;
 use gc_showcase::gpui_kit::component::input::{Input, InputState};
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gc_showcase::gpui_kit::{
     AnyView, App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render,
     Styled as _, Window, div,
 };
-use gc_showcase::{Showcase, stage};
+use gc_showcase::{Showcase, Subject, stage};
 
 struct InputBasic {
     empty: Entity<InputState>,
@@ -88,8 +87,7 @@ pub fn showcase() -> Showcase {
     Showcase {
         id: "input-basic",
         title: "Input",
-        kind: ShowcaseKind::Component,
-        component: Some("Input"),
+        subject: Subject::Component("Input"),
         size: (448, 272),
         source: include_str!("input_basic.rs"),
         build,

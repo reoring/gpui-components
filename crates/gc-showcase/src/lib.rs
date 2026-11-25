@@ -11,24 +11,36 @@
 //! 3. open a window of [`Showcase::size`] logical pixels;
 //! 4. wrap the built view in `gpui_kit::base::Root::new(view, window, cx)`.
 //!
+//! `build` therefore runs before the window has its `Root`. A showcase that shows an overlay
+//! (`window.open_dialog`, a popup) opens it from a deferred callback (`window.defer`), never from
+//! `build` itself; hosts draw frames until the showcase settles.
+//!
 //! Author duties: the view's root element is [`stage`], every colour comes from `cx.theme()`, and
 //! the showcase reads no file, network, clock or random source, so two renders are identical.
 
-use gc_contract::{ShowcaseKind, ShowcaseMeta};
+use gc_contract::ShowcaseMeta;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{AnyView, App, Div, Styled as _, Window, div};
 
 /// The dependency every showcase and host builds against, re-exported so they name one crate.
 pub use gpui_kit;
 
+/// What a showcase demonstrates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Subject {
+    /// Variants and states of one component, by its catalog name (`gc_contract::ComponentDoc::name`).
+    Component(&'static str),
+    /// One template mounted with fixture data, by its id (`gc_templates::Template::id`): the
+    /// template's usage example.
+    Template(&'static str),
+}
+
 /// One mountable example.
 pub struct Showcase {
     /// Kebab-case, unique in a registry, e.g. `button-variants`.
     pub id: &'static str,
     pub title: &'static str,
-    pub kind: ShowcaseKind,
-    /// `gc_contract::ComponentDoc::name` this showcase demonstrates; `None` for a template.
-    pub component: Option<&'static str>,
+    pub subject: Subject,
     /// Logical `(width, height)` of the window the showcase is designed for.
     pub size: (u32, u32),
     /// The showcase module's source: `include_str!` of its own file.
@@ -43,8 +55,10 @@ impl Showcase {
         ShowcaseMeta {
             id: self.id.to_owned(),
             title: self.title.to_owned(),
-            kind: self.kind,
-            component: self.component.map(str::to_owned),
+            subject: match self.subject {
+                Subject::Component(name) => gc_contract::Subject::Component(name.to_owned()),
+                Subject::Template(id) => gc_contract::Subject::Template(id.to_owned()),
+            },
             width: self.size.0,
             height: self.size.1,
             source: self.source.to_owned(),
