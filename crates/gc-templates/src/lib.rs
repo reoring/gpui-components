@@ -77,4 +77,17 @@ templates! {
     form_dialog: "form-dialog", "Form dialog", Overlay;
     chat_panel: "chat-panel", "Chat panel", Page;
     welcome_page: "welcome-page", "Welcome page", Page;
+    data_table_page: "data-table-page", "Data table page", Page;
+    file_tree: "file-tree", "File tree", Block;
+    kanban_board: "kanban-board", "Kanban board", Page;
+    notification_center: "notification-center", "Notification center", Page;
+    sign_in_page: "sign-in-page", "Sign-in page", Page;
+    dashboard_page: "dashboard-page", "Dashboard page", Page;
+    master_detail: "master-detail", "Master-detail page", Page;
+    empty_and_error_states: "empty-and-error-states", "Empty and error states", Block;
+    profile_page: "profile-page", "Profile page", Page;
+    shortcuts_page: "shortcuts-page", "Shortcuts page", Page;
+    icon_picker: "icon-picker", "Icon picker", Block;
+    about_dialog: "about-dialog", "About dialog", Overlay;
+    settings_form: "settings-form", "Settings form", Page;
 }
