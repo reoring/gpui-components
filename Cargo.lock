@@ -2105,6 +2105,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "libc",
+ "serde_json",
 ]
 
 [[package]]
@@ -2113,6 +2114,14 @@ version = "0.1.0"
 dependencies = [
  "gc-contract",
  "gpui-kit",
+]
+
+[[package]]
+name = "gc-themes"
+version = "0.1.0"
+dependencies = [
+ "gc-contract",
+ "serde_json",
 ]
 
 [[package]]

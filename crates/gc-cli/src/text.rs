@@ -137,6 +137,7 @@ pub(crate) fn search(data: &SearchData) -> String {
             SearchDomain::Component => "component",
             SearchDomain::Showcase => "showcase",
             SearchDomain::Template => "template",
+            SearchDomain::Theme => "theme",
         };
         writeln!(
             out,

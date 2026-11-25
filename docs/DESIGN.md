@@ -348,3 +348,66 @@ its registration lines; the primary merges the files and writes the registration
 
 What is not proved by a render: a PNG is the first settled frame. Behaviour behind input (a
 click, Enter, typing) is covered only where it is a pure function with a unit test.
+
+## 10. Themes (phase 3, 2026-11-25)
+
+Goal: the third thing an application copies, after templates and component usage: a look.
+Modelled on https://astryx.atmeta.com/themes: pick a theme, see every template restyle, copy the
+theme file.
+
+### 10.1 Model
+
+| Entity | Owner | Meaning | Invariants |
+|---|---|---|---|
+| **Theme** | `gc-themes` | One GPUI Kit theme file (`ThemeSet` JSON) with a light and a dark variant. Copied, then owned by the application, which loads it with the Kit's `ThemeRegistry`. | The six rules in the module documentation of `crates/gc-themes/src/lib.rs` (authoritative): a plain Kit file plus `description`; exactly one light and one dark variant; complete (fonts, sizes, radii, shadow set in both); bundled fonts only; AA contrast; literal or palette colours. |
+| **Font bundle** | `gc-themes` (`fonts/`, feature `fonts`) | The font files themes may name (`FONT_FAMILIES`). | Every host that draws registers all of them, so a theme looks the same off screen, in a native window and in the browser. |
+
+- Registration is the directory: `themes/<id>.json` and `fonts/*.ttf` are registered by the build
+  script. Adding a theme changes no other file.
+- `gc_themes::Theme::doc()` derives the `ThemeDoc` (`gc-contract`) and enforces rules 1 to 4;
+  `gc_themes::docs()` is the display order (default first, then by title).
+- Hosts apply a theme with `gc_showcase::apply_theme(source, mode, window, cx)`; it installs both
+  variants, so the light/dark switch stays within the theme. Templates and showcases need no
+  change: they already take every colour from `cx.theme()`.
+- A theme is app-wide (the Kit's `Theme` is a global). A page cannot show two themes at once; the
+  viewer switches the whole window.
+- Reference theme: `themes/neutral.json`, the Kit's default theme (Apache-2.0, after shadcn/ui)
+  with rule 3's keys made explicit. It is the default.
+
+### 10.2 Themes of this phase
+
+| id | Character | Type | Radius |
+|---|---|---|---|
+| `neutral` | Kit default: neutral greys | IBM Plex Sans | 6 |
+| `slate` | Cool blue-grey, a restrained blue primary: tools and dashboards | Inter | 8 |
+| `paper` | Warm off-white and ink, serif UI: reading and writing | IBM Plex Serif | 4 |
+| `terminal` | Monospace everywhere, square corners, no shadow, one green accent | IBM Plex Mono | 0 |
+| `sorbet` | Soft pastels, large radii, friendly | Geist | 14 |
+| `amethyst` | Purple, from `/workspace/amethyst/crates/amethyst-gpui/themes/amethyst.json` | IBM Plex Sans | 6 |
+
+### 10.3 Slices
+
+One worktree (`main`), one owner per path; theme files and the build-script registry make the
+slices independent.
+
+| Slice | Owner | Paths |
+|---|---|---|
+| Commands and hosts | deep-worker | `crates/gc-cli/**`, `crates/gc-render/**`, `crates/gpc-render/**`, `scripts/check-themes.sh` |
+| Viewer | designer | `crates/gc-viewer/**`, `crates/gc-viewer-web/**`, `scripts/build-web.sh` |
+| Themes A | designer | `crates/gc-themes/themes/{slate,paper,terminal}.json` |
+| Themes B | designer | `crates/gc-themes/themes/{sorbet,amethyst}.json` |
+
+- `gpc theme [id] [--json]` → `theme.list` / `theme.detail`; `gpc theme <id> --out <dir>
+  [--force]` writes `<dir>/<id>.json` → `theme.write`. Unknown id → `ERR_UNKNOWN_THEME`; a
+  registered file that breaks a rule → `ERR_THEME_INVALID`. `gpc search` answers themes;
+  `gpc manifest` lists the command.
+- `gpc render <showcase> [--theme light|dark] [--pack <id> | --pack-file <path>]`: draws with a
+  registered theme or with any theme file (an application's own); `RenderData.pack` reports it.
+  Without either, the Kit's built-in theme, as before. The renderer registers the font bundle.
+- Conformance, as tests of the off-screen host (they need the Kit to resolve colours): every
+  registered theme loads with the Kit; rule 5's contrast pairs hold in both variants; every
+  family of `FONT_FAMILIES` resolves after the bundle is registered; applying theme A then B
+  equals applying B alone.
+- Viewer: a `Themes` page (theme cards, the selected theme applied to the whole site, a board of
+  live templates, the copy command) and a theme menu in the top bar on every page. Card
+  thumbnails stay in the default theme.

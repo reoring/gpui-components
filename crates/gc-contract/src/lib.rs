@@ -51,6 +51,12 @@ pub enum ResponseType {
     TemplateDetail,
     #[serde(rename = "template.write")]
     TemplateWrite,
+    #[serde(rename = "theme.list")]
+    ThemeList,
+    #[serde(rename = "theme.detail")]
+    ThemeDetail,
+    #[serde(rename = "theme.write")]
+    ThemeWrite,
 }
 
 /// Successful response: `{ apiVersion, type, data, meta }`.
@@ -160,11 +166,17 @@ pub enum ErrorCode {
     /// Refused to overwrite an existing file.
     #[serde(rename = "ERR_FILE_EXISTS")]
     FileExists,
+    /// No theme matched the requested id.
+    #[serde(rename = "ERR_UNKNOWN_THEME")]
+    UnknownTheme,
+    /// A theme file is not valid JSON, or breaks a rule every theme obeys.
+    #[serde(rename = "ERR_THEME_INVALID")]
+    ThemeInvalid,
 }
 
 impl ErrorCode {
     /// Every code, in declaration order.
-    pub const ALL: [ErrorCode; 14] = [
+    pub const ALL: [ErrorCode; 16] = [
         Self::Unknown,
         Self::UnknownCommand,
         Self::InvalidArgument,
@@ -179,6 +191,8 @@ impl ErrorCode {
         Self::DisplayUnavailable,
         Self::UnknownTemplate,
         Self::FileExists,
+        Self::UnknownTheme,
+        Self::ThemeInvalid,
     ];
 
     /// The wire string, e.g. `ERR_UNKNOWN_COMPONENT`.
@@ -198,6 +212,8 @@ impl ErrorCode {
             Self::DisplayUnavailable => "ERR_DISPLAY_UNAVAILABLE",
             Self::UnknownTemplate => "ERR_UNKNOWN_TEMPLATE",
             Self::FileExists => "ERR_FILE_EXISTS",
+            Self::UnknownTheme => "ERR_UNKNOWN_THEME",
+            Self::ThemeInvalid => "ERR_THEME_INVALID",
         }
     }
 
@@ -375,6 +391,7 @@ pub enum SearchDomain {
     Component,
     Showcase,
     Template,
+    Theme,
 }
 
 /// `search` data.
@@ -525,6 +542,63 @@ pub struct RenderData {
     pub height: u32,
     pub scale: f32,
     pub theme: ThemeChoice,
+    /// Id of the registered theme, or path of the theme file, the showcase was drawn with;
+    /// absent for the Kit's built-in theme.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack: Option<String>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Themes
+// ---------------------------------------------------------------------------------------------
+
+/// `theme.list` data.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemeListData {
+    pub themes: Vec<ThemeSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemeSummary {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub default: bool,
+}
+
+/// `theme.detail` data: one theme, a GPUI Kit theme file (`ThemeSet` JSON) with a light and a dark
+/// variant, copied into an application and loaded with the Kit's `ThemeRegistry`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemeDoc {
+    /// Kebab-case, unique; the file stem, e.g. `neutral`.
+    pub id: String,
+    /// The file's `name`.
+    pub title: String,
+    /// The file's `description`.
+    pub summary: String,
+    pub author: Option<String>,
+    /// Whether this is the theme hosts start with.
+    pub default: bool,
+    /// UI font family of the light variant.
+    pub font_family: String,
+    /// Monospace font family of the light variant.
+    pub mono_font_family: String,
+    /// Corner radius of the light variant, in pixels.
+    pub radius: u32,
+    /// The file, exactly as `theme.write` writes it.
+    pub source: String,
+}
+
+/// `theme.write` data: the theme file written into a project.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemeWriteData {
+    pub id: String,
+    /// Absolute path of the file that was written.
+    pub path: String,
 }
 
 // ---------------------------------------------------------------------------------------------

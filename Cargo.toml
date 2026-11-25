@@ -14,6 +14,7 @@ gc-contract = { path = "crates/gc-contract" }
 gc-showcase = { path = "crates/gc-showcase" }
 gc-gallery = { path = "crates/gc-gallery" }
 gc-templates = { path = "crates/gc-templates" }
+gc-themes = { path = "crates/gc-themes" }
 gc-viewer = { path = "crates/gc-viewer" }
 
 # third party

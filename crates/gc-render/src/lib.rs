@@ -148,6 +148,7 @@ pub fn render(showcase: &Showcase, options: &RenderOptions) -> Result<RenderData
         height: image.height(),
         scale,
         theme: options.theme,
+        pack: None,
     })
 }
 
