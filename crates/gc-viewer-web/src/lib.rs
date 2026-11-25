@@ -13,9 +13,36 @@ mod icons;
 
 use gc_showcase::gpui_kit::base::Root;
 use gc_showcase::gpui_kit::component::{Theme, ThemeMode};
-use gc_showcase::gpui_kit::{self, AppContext as _, TitlebarOptions, WindowOptions};
+use gc_showcase::gpui_kit::{
+    self, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, TitlebarOptions, Window, WindowOptions, div,
+};
 use gc_viewer::{Thumbnails, Viewer};
 use wasm_bindgen::prelude::*;
+
+/// Finishes keyboard dispatch after the viewer's actions and bubbling key handlers.
+struct WebRoot {
+    viewer: Entity<Viewer>,
+}
+
+impl Render for WebRoot {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .on_key_down(|event, _, cx| {
+                // Kit single-line inputs emit PressEnter and propagate the action. In GPUI web
+                // 0.3.9, an unhandled keydown then causes beforeinput to synthesize another,
+                // unmodified Enter. Finish only an Enter that already passed through the app:
+                // bindings run first, then key handlers bubble here. This lets the platform
+                // cancel the DOM default without intercepting IME-deferred input or multiline
+                // actions that already consumed the key. See ../UPSTREAM-enter-twice.md.
+                if event.keystroke.key == "enter" {
+                    cx.stop_propagation();
+                }
+            })
+            .child(self.viewer.clone())
+    }
+}
 
 /// Opens the viewer in the page. Host duties as `gc-showcase` documents them: register the font
 /// bundle, init the Kit, select the theme mode (the viewer applies the default theme in it), open
@@ -62,7 +89,8 @@ pub fn start() -> Result<(), JsValue> {
                         cx,
                     )
                 });
-                cx.new(|cx| Root::new(viewer, window, cx))
+                let web_root = cx.new(|_| WebRoot { viewer });
+                cx.new(|cx| Root::new(web_root, window, cx))
             });
             match opened {
                 Ok(_) => cx.activate(true),
