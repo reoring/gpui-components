@@ -30,10 +30,22 @@
 //! theme in the mode the host selected, then mounts showcases inside itself: in an example panel
 //! or on the board at the showcase's size instead of a window.
 //!
-//! An overlay showcase keeps its own behaviour: the command palette covers its example panel,
-//! and a dialog opened through the Kit's `Root` covers the whole window until it is answered. A
-//! dialog still open when the page changes is closed with the showcase that opened it. The board
-//! mounts no overlay template.
+//! An overlay showcase keeps its own behaviour: the command palette covers its example panel. A
+//! dialog or sheet opened through the Kit's `Root` is drawn by the Kit over the whole window, not
+//! inside the example panel (the Kit anchors both to the window), so the site keeps its own
+//! controls usable over it: the top bar and a detail page's back link are drawn above the Kit's
+//! dialogs (below its popups), and a sheet opens under the top bar, which the viewer declares as
+//! the window's title bar (`Theme::sheet`). A dialog or sheet still open when the page changes is
+//! closed with the showcase that opened it. The board mounts no overlay template.
+//!
+//! # Keyboard
+//!
+//! Tab moves through the top bar, then the sidebar, then the page: its links, pills, cards and
+//! the controls of the showcases on it. Enter or Space activates the focused site control, the
+//! theme's focus ring marks it while focus comes from the keyboard, and a control that gets focus
+//! from the keyboard outside the visible part of its scrolled column is scrolled into view. Up and
+//! Down move between the rows of a sidebar. The site holds focus itself when nothing else does, so
+//! keys always reach the window: a page change moves focus that was on the old page to the site.
 
 mod detail;
 mod docs;
@@ -42,13 +54,14 @@ mod pages;
 mod themes;
 mod thumbnail;
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gc_showcase::Registry;
 use gc_showcase::gpui_kit::component::input::{InputEvent, InputState};
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gc_showcase::gpui_kit::{
-    AppContext as _, Context, Entity, IntoElement, Render, ScrollHandle, Subscription,
+    AppContext as _, Context, Entity, FocusHandle, IntoElement, Render, ScrollHandle, Subscription,
     Window, point, px,
 };
 
@@ -101,6 +114,15 @@ pub struct Viewer {
     themes_scroll: ScrollHandle,
     detail_scroll: ScrollHandle,
     sidebar_scroll: ScrollHandle,
+    /// Held by the whole site when no control is focused: GPUI sends keys to the focused element
+    /// and its ancestors, and the Kit's `Root` moves focus on Tab only from inside its view.
+    focus: FocusHandle,
+    /// Contains the focus while it is in the top bar.
+    chrome_focus: FocusHandle,
+    /// Contains the focus while it is in the sidebar (of the Components or the Docs page).
+    sidebar_focus: FocusHandle,
+    /// The control last scrolled into view for getting focus from the keyboard.
+    revealed: Rc<RefCell<Option<FocusHandle>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -121,6 +143,11 @@ impl Viewer {
         let looks = Rc::new(themes::looks(gc_themes::docs()));
         let detail = cx.new(|_| Detail::new(library.clone()));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search components"));
+        // The top bar is the window's title bar: a sheet a showcase opens starts under it.
+        Theme::global_mut(cx).sheet.margin_top = px(pages::TOP_BAR_HEIGHT);
+        // First in the tab order, so Tab from it reaches the top bar.
+        let focus = cx.focus_handle().tab_index(pages::SITE_TAB_INDEX);
+        window.focus(&focus, cx);
         let subscriptions = vec![
             cx.subscribe_in(
                 &detail,
@@ -164,6 +191,10 @@ impl Viewer {
             themes_scroll: ScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
             sidebar_scroll: ScrollHandle::new(),
+            focus,
+            chrome_focus: cx.focus_handle(),
+            sidebar_focus: cx.focus_handle(),
+            revealed: Rc::default(),
             _subscriptions: subscriptions,
         };
         if !viewer.looks.is_empty() {
@@ -188,11 +219,16 @@ impl Viewer {
         self.theme.map(|ix| self.looks[ix].doc.id.as_str())
     }
 
-    /// Opens `entry`'s detail page with its first showcase mounted.
+    /// Opens `entry`'s detail page with its first showcase mounted, its sidebar row scrolled into
+    /// view.
     fn open(&mut self, entry: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.leave(window, cx);
         self.page = Page::Detail(entry);
         self.detail_scroll.set_offset(point(px(0.), px(0.)));
+        if let Some(row) = self.matching_components().iter().position(|&e| e == entry) {
+            // Row 0 is Overview.
+            self.sidebar_scroll.scroll_to_item(row + 1);
+        }
         self.detail
             .update(cx, |detail, cx| detail.show(entry, window, cx));
         cx.notify();
@@ -210,7 +246,8 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Unmounts what the shown page mounted: a detail page's showcase, the Themes page's board.
+    /// Unmounts what the shown page mounted (a detail page's showcase, the Themes page's board)
+    /// and moves focus that was on it to the site.
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.page {
             Page::Detail(_) => self
@@ -218,6 +255,19 @@ impl Viewer {
                 .update(cx, |detail, cx| detail.clear(window, cx)),
             Page::Themes => self.board.clear(),
             Page::Docs | Page::Components | Page::Templates => {}
+        }
+        self.settle_focus(window, cx);
+    }
+
+    /// Before the page's content changes: focus anywhere but the top bar and the sidebar, which
+    /// stay, moves to the site. An element that is no longer drawn keeps the focus otherwise, and
+    /// GPUI then sends keys to the window alone, where Tab does nothing and the browser takes the
+    /// keyboard away from the page.
+    fn settle_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !(self.chrome_focus.contains_focused(window, cx)
+            || self.sidebar_focus.contains_focused(window, cx))
+        {
+            window.focus(&self.focus, cx);
         }
     }
 

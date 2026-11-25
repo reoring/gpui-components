@@ -7,22 +7,23 @@ use std::rc::Rc;
 
 use gc_contract::ThemeDoc;
 use gc_showcase::gpui_kit::assets::IconName;
+use gc_showcase::gpui_kit::component::button::{Button, ButtonVariants as _};
 use gc_showcase::gpui_kit::component::clipboard::Clipboard;
+use gc_showcase::gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gc_showcase::gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Theme, ThemeConfig, ThemeMode, ThemeSet, h_flex, v_flex,
 };
-use gc_showcase::gpui_kit::component::button::{Button, ButtonVariants as _};
-use gc_showcase::gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gc_showcase::gpui_kit::prelude::FluentBuilder as _;
 use gc_showcase::gpui_kit::{
-    Anchor, AnyElement, AnyView, App, Bounds, ClickEvent, Context, Div, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px, relative,
+    Anchor, AnyElement, AnyView, App, Bounds, Context, Div, FocusHandle, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _,
+    Window, canvas, div, px, relative,
 };
 
 use crate::Viewer;
 use crate::pages::{
-    Grid, PAGE_PADDING, content_column, hero_frame, live_frame, live_frame_inset, surface,
+    Grid, PAGE_PADDING, content_column, control_focus, hero_frame, live_frame, live_frame_inset,
+    surface,
 };
 
 /// Height of a theme card's preview tile.
@@ -106,7 +107,11 @@ impl Look {
     }
 
     fn preview(&self, mode: ThemeMode) -> &Preview {
-        if mode.is_dark() { &self.dark } else { &self.light }
+        if mode.is_dark() {
+            &self.dark
+        } else {
+            &self.light
+        }
     }
 
     /// The command that copies the theme file into an application.
@@ -161,7 +166,9 @@ pub(crate) fn pack(sizes: &[(f32, f32)], width: f32, gap: f32) -> Vec<Vec<Vec<us
                 height = height.max(last.height);
                 continue;
             }
-            let beside = left.iter().position(|&ix| used + gap + sizes[ix].0 <= width);
+            let beside = left
+                .iter()
+                .position(|&ix| used + gap + sizes[ix].0 <= width);
             let Some(pos) = beside else { break };
             let ix = left.remove(pos);
             let (w, h) = sizes[ix];
@@ -209,7 +216,12 @@ impl Viewer {
     }
 
     /// The Themes page `main` wide: hero, theme cards, and the board below them.
-    pub(crate) fn themes_page(&self, main: Pixels, window: &Window, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn themes_page(
+        &self,
+        main: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let looks = self.looks.clone();
         let grid = Grid::new(main);
         let current = self.theme.map(|ix| &looks[ix]);
@@ -225,7 +237,7 @@ impl Viewer {
             ),
         };
         let cards = (0..looks.len())
-            .map(|ix| self.theme_card(ix, cx))
+            .map(|ix| self.theme_card(ix, window, cx))
             .collect();
 
         v_flex()
@@ -268,7 +280,7 @@ impl Viewer {
 
     /// The card of theme `ix`: a tile in the theme's own colours, type and radius (resolved from
     /// its file for the current mode), its name and description.
-    fn theme_card(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn theme_card(&self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let look = &self.looks[ix];
         let preview = look.preview(theme.mode);
@@ -332,7 +344,11 @@ impl Viewer {
                         v_flex()
                             .items_end()
                             .gap_2()
-                            .child(chip("Continue", preview.primary, preview.primary_foreground))
+                            .child(chip(
+                                "Continue",
+                                preview.primary,
+                                preview.primary_foreground,
+                            ))
                             .child(chip(
                                 "Cancel",
                                 preview.secondary,
@@ -351,15 +367,13 @@ impl Viewer {
                     .children(preview.swatches.map(swatch)),
             );
 
-        v_flex()
+        let card = v_flex()
             .id(("theme-card", ix))
             .group("theme-card")
             .w_full()
             .gap_3()
+            .rounded(theme.radius_lg * 2.)
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.select_theme(ix, window, cx)
-            }))
             .child(tile)
             .child(
                 v_flex()
@@ -375,9 +389,7 @@ impl Viewer {
                             )
                             .when(selected, |name| {
                                 name.child(
-                                    Icon::new(IconName::Check)
-                                        .small()
-                                        .text_color(theme.primary),
+                                    Icon::new(IconName::Check).small().text_color(theme.primary),
                                 )
                             }),
                     )
@@ -388,13 +400,18 @@ impl Viewer {
                             .text_color(theme.muted_foreground)
                             .child(look.doc.summary.clone()),
                     ),
-            )
-            .into_any_element()
+            );
+        let focus = control_focus(("theme-card-focus", ix), window, cx);
+        let scroll = Some(&self.themes_scroll);
+        self.control(card, focus, scroll, window, cx, move |this, window, cx| {
+            this.select_theme(ix, window, cx)
+        })
+        .into_any_element()
     }
 
     /// The band below the cards: the board's live showcases at their own sizes, packed into
     /// rows across the main column `main` wide.
-    fn board_band(&self, main: Pixels, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn board_band(&self, main: Pixels, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         let library = self.library.clone();
         let width = f32::from(main) - 2. * PAGE_PADDING;
@@ -407,9 +424,13 @@ impl Viewer {
                 (w as f32 + inset, h as f32 + inset + CAPTION_HEIGHT)
             })
             .collect();
-        let title = self
-            .theme
-            .map_or("the Kit's theme".to_owned(), |ix| self.looks[ix].doc.title.clone());
+        let title = self.theme.map_or("the Kit's theme".to_owned(), |ix| {
+            self.looks[ix].doc.title.clone()
+        });
+        let caption_focus: Vec<FocusHandle> = (0..library.board.len())
+            .map(|slot| control_focus(("board-caption-focus", slot), window, cx))
+            .collect();
+        let window = &*window;
 
         let item = |slot: usize, cx: &mut Context<Self>| {
             let ix = library.board[slot];
@@ -419,25 +440,27 @@ impl Viewer {
                 .id(("board-caption", slot))
                 .h(px(CAPTION_HEIGHT - 8.))
                 .gap_2()
+                .rounded(theme.radius)
                 .text_sm()
-                .child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(showcase.title),
-                )
+                .child(div().font_weight(FontWeight::MEDIUM).child(showcase.title))
                 .children(entry.map(|entry| {
                     div()
                         .text_color(theme.muted_foreground)
                         .child(library.entries[entry].kind_line())
-                }))
-                .when_some(entry, |caption, entry| {
+                }));
+            let caption = match entry {
+                Some(entry) => self.control(
                     caption
                         .cursor_pointer()
-                        .hover(|caption| caption.text_color(theme.primary))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.open(entry, window, cx)
-                        }))
-                });
+                        .hover(|caption| caption.text_color(theme.primary)),
+                    caption_focus[slot].clone(),
+                    Some(&self.themes_scroll),
+                    window,
+                    cx,
+                    move |this, window, cx| this.open(entry, window, cx),
+                ),
+                None => caption,
+            };
             let BoardItem { view, bounds } = &self.board[slot];
             let live = bounds.get().is_some_and(|bounds| near_view(bounds, window));
             let place = bounds.clone();
@@ -455,17 +478,13 @@ impl Viewer {
             .absolute()
             .size_full();
             // At most the board's width when the window is narrower than the showcase.
-            v_flex()
-                .flex_none()
-                .gap_2()
-                .child(caption)
-                .child(
-                    live_frame(showcase.size, cx)
-                        .max_w(px(width))
-                        .when(theme.shadow, |frame| frame.shadow_md())
-                        .child(tracker)
-                        .when(live, |frame| frame.child(view.clone())),
-                )
+            v_flex().flex_none().gap_2().child(caption).child(
+                live_frame(showcase.size, cx)
+                    .max_w(px(width))
+                    .when(theme.shadow, |frame| frame.shadow_md())
+                    .child(tracker)
+                    .when(live, |frame| frame.child(view.clone())),
+            )
         };
 
         let rows: Vec<Div> = pack(&sizes, width, BOARD_GAP)
@@ -524,30 +543,29 @@ impl Viewer {
     pub(crate) fn theme_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let current = self.theme?;
         let view = cx.entity();
-        let titles: Vec<String> = self.looks.iter().map(|look| look.doc.title.clone()).collect();
+        let titles: Vec<String> = self
+            .looks
+            .iter()
+            .map(|look| look.doc.title.clone())
+            .collect();
         Some(
             Button::new("theme-menu")
                 .ghost()
                 .icon(IconName::Palette)
                 .label(self.looks[current].doc.title.clone())
                 .dropdown_caret(true)
-                .dropdown_menu_with_anchor(
-                    Anchor::TopRight,
-                    move |menu, _, _| {
-                        titles.iter().enumerate().fold(menu, |menu, (ix, title)| {
-                            let view = view.clone();
-                            menu.item(
-                                PopupMenuItem::new(title.clone())
-                                    .checked(ix == current)
-                                    .on_click(move |_, window, cx| {
-                                        view.update(cx, |this, cx| {
-                                            this.select_theme(ix, window, cx)
-                                        })
-                                    }),
-                            )
-                        })
-                    },
-                )
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    titles.iter().enumerate().fold(menu, |menu, (ix, title)| {
+                        let view = view.clone();
+                        menu.item(
+                            PopupMenuItem::new(title.clone())
+                                .checked(ix == current)
+                                .on_click(move |_, window, cx| {
+                                    view.update(cx, |this, cx| this.select_theme(ix, window, cx))
+                                }),
+                        )
+                    })
+                })
                 .into_any_element(),
         )
     }

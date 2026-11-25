@@ -13,12 +13,12 @@ use gc_showcase::gpui_kit::component::{
     ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gc_showcase::gpui_kit::{
-    AnyView, ClickEvent, Context, EventEmitter, FontWeight, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Window, div, px, rems,
+    AnyView, ClickEvent, Context, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Window, deferred, div, px, rems,
 };
 
 use crate::library::{Library, variant_label};
-use crate::pages::{live_frame, surface};
+use crate::pages::{BACK_LINK_PRIORITY, SIDEBAR_TAB_INDEX, live_frame, surface};
 
 /// Widest the summary runs before it wraps.
 const SUMMARY_MAX_WIDTH: f32 = 44.;
@@ -61,17 +61,20 @@ impl Detail {
         self.mount(first, window, cx);
     }
 
-    /// Unmounts the showcase, with any dialog it opened: the page is no longer shown.
+    /// Unmounts the showcase, with any dialog or sheet it opened: the page is no longer shown.
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mount(None, window, cx);
     }
 
     /// Builds showcase `ix` into the window in place of the mounted one.
     fn mount(&mut self, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        // A dialog the previous showcase opened on the window is part of it. Before the first
-        // mount there is none, and the window's Kit `Root` may not exist yet.
+        // A dialog or sheet the previous showcase opened on the window is part of it. Before the
+        // first mount there is none, and the window's Kit `Root` may not exist yet.
         if self.view.take().is_some() {
             window.close_all_dialogs(cx);
+            if window.has_active_sheet(cx) {
+                window.close_sheet(cx);
+            }
         }
         self.active = ix;
         if let Some(ix) = ix {
@@ -205,7 +208,21 @@ impl Render for Detail {
         v_flex()
             .w_full()
             .gap_6()
-            .child(h_flex().child(back))
+            // Over a dialog or sheet the showcase opens on the window, like the top bar, and
+            // after the sidebar in the tab order.
+            .child(
+                h_flex().child(
+                    deferred(
+                        div()
+                            .tab_group()
+                            .tab_index(SIDEBAR_TAB_INDEX)
+                            .tab_stop(false)
+                            .occlude()
+                            .child(back),
+                    )
+                    .with_priority(BACK_LINK_PRIORITY),
+                ),
+            )
             .child(header)
             .children((entry.showcases.len() > 1).then(|| self.variants(entry_ix, cx)))
             .child(

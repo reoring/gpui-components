@@ -23,13 +23,15 @@ use gc_showcase::gpui_kit::component::text::{TextView, TextViewState, TextViewSt
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gc_showcase::gpui_kit::prelude::FluentBuilder as _;
 use gc_showcase::gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FontWeight,
+    AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, Overflow, ParentElement as _, Pixels, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Window, canvas,
-    div, point, px, relative, rems,
+    SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Window,
+    canvas, div, point, px, relative, rems,
 };
 
-use crate::pages::{PAGE_PADDING, sidebar_row};
+use crate::pages::{
+    PAGE_PADDING, RING_ROOM, SIDEBAR_TAB_INDEX, arrow_keys, control_focus, sidebar_row,
+};
 use crate::{Page, Viewer};
 
 /// The article column's width at most: about 75 characters of body text a line.
@@ -174,6 +176,9 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         self.go(Page::Docs, window, cx);
+        if page != self.guide.page {
+            self.settle_focus(window, cx);
+        }
         if section.is_none() || page != self.guide.page {
             self.guide.scroll.set_offset(point(px(0.), px(0.)));
         }
@@ -208,20 +213,32 @@ impl Viewer {
     }
 
     /// The sidebar of the Docs page: every guide page by title, the shown one marked.
-    pub(crate) fn docs_sidebar(&self, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
+    pub(crate) fn docs_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let focus: Rc<[FocusHandle]> = (0..DOCS.len())
+            .map(|ix| control_focus(("doc-focus", ix), window, cx))
+            .collect();
         let rows: Vec<AnyElement> = DOCS
             .iter()
             .enumerate()
             .map(|(ix, doc)| {
-                sidebar_row(("doc", ix), doc.title().into(), ix == self.guide.page, cx)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.show_doc(ix, None, window, cx)
-                    }))
-                    .into_any_element()
+                let row = sidebar_row(("doc", ix), doc.title().into(), ix == self.guide.page, cx);
+                self.control(
+                    row,
+                    focus[ix].clone(),
+                    None,
+                    window,
+                    cx,
+                    move |this, window, cx| this.show_doc(ix, None, window, cx),
+                )
+                .on_key_down(arrow_keys(focus.clone(), ix))
+                .into_any_element()
             })
             .collect();
         v_flex()
+            .track_focus(&self.sidebar_focus)
+            .tab_group()
+            .tab_index(SIDEBAR_TAB_INDEX)
             .flex_none()
             .w(px(crate::pages::SIDEBAR_WIDTH))
             .h_full()
@@ -233,7 +250,7 @@ impl Viewer {
                     .pb_2()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted_foreground)
+                    .text_color(muted)
                     .child("Guide"),
             )
             .child(
@@ -241,6 +258,10 @@ impl Viewer {
                     .id("doc-list")
                     .flex_1()
                     .min_h_0()
+                    .mx(px(-RING_ROOM))
+                    .mt(px(-RING_ROOM))
+                    .px(px(RING_ROOM))
+                    .pt(px(RING_ROOM))
                     .overflow_y_scroll()
                     .pb_6()
                     .children(rows),
@@ -254,6 +275,7 @@ impl Viewer {
         &mut self,
         main: Pixels,
         compact: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<AnyElement>) {
         let page = self.guide.page;
@@ -302,24 +324,27 @@ impl Viewer {
         let measured = |part: &Part, gap: bool| {
             let top = part.top.clone();
             let column_top = column_top.clone();
-            div().w_full().when(gap, |part| part.pt(px(SECTION_GAP))).child(
-                div()
-                    .relative()
-                    .w_full()
-                    .child(
-                        canvas(
-                            move |bounds, _, _| {
-                                if let Some(column) = column_top.get() {
-                                    top.set(Some(bounds.top() - column));
-                                }
-                            },
-                            |_, _, _, _| {},
+            div()
+                .w_full()
+                .when(gap, |part| part.pt(px(SECTION_GAP)))
+                .child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    if let Some(column) = column_top.get() {
+                                        top.set(Some(bounds.top() - column));
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
                         )
-                        .absolute()
-                        .size_full(),
-                    )
-                    .child(part_view(part)),
-            )
+                        .child(part_view(part)),
+                )
         };
         let intro = article.intro.as_ref().map(|part| measured(part, false));
         let parts: Vec<Div> = article
@@ -328,8 +353,11 @@ impl Viewer {
             .enumerate()
             .map(|(ix, part)| measured(part, ix > 0 || intro.is_some()))
             .collect();
-        let tops: Vec<Rc<Cell<Option<Pixels>>>> =
-            article.sections.iter().map(|part| part.top.clone()).collect();
+        let tops: Vec<Rc<Cell<Option<Pixels>>>> = article
+            .sections
+            .iter()
+            .map(|part| part.top.clone())
+            .collect();
         let states: Vec<(Entity<TextViewState>, &'static str)> = article
             .intro
             .iter()
@@ -360,24 +388,34 @@ impl Viewer {
             |_, _, _, _| {},
         );
 
-        let theme = cx.theme().clone();
-        let neighbour = |ix: Option<usize>, next: bool, cx: &mut Context<Self>| match ix {
-            Some(ix) => page_link(ix, next, cx).into_any_element(),
-            None => div().flex_1().into_any_element(),
-        };
+        let border = cx.theme().border;
+        let neighbours = [
+            (page.checked_sub(1), false),
+            ((page + 1 < DOCS.len()).then_some(page + 1), true),
+        ];
+        let links: Vec<AnyElement> = neighbours
+            .into_iter()
+            .map(|(target, next)| match target {
+                Some(ix) => {
+                    let focus = control_focus(("doc-link-focus", usize::from(next)), window, cx);
+                    let link = page_link(ix, next, cx);
+                    let scroll = Some(&self.guide.scroll);
+                    self.control(link, focus, scroll, window, cx, move |this, window, cx| {
+                        this.show_doc(ix, None, window, cx)
+                    })
+                    .into_any_element()
+                }
+                None => div().flex_1().into_any_element(),
+            })
+            .collect();
         let foot = h_flex()
             .w_full()
             .gap_4()
             .mt(px(SECTION_GAP + 16.))
             .pt_8()
             .border_t_1()
-            .border_color(theme.border)
-            .child(neighbour(page.checked_sub(1), false, cx))
-            .child(neighbour(
-                (page + 1 < DOCS.len()).then_some(page + 1),
-                true,
-                cx,
-            ));
+            .border_color(border)
+            .children(links);
 
         let column = v_flex()
             .w_full()
@@ -424,7 +462,7 @@ impl Viewer {
 
         let outline = with_outline.then(|| {
             let current = self.reading(&tops);
-            self.outline(doc, current, cx).into_any_element()
+            self.outline(doc, current, window, cx).into_any_element()
         });
         (content, outline)
     }
@@ -449,7 +487,13 @@ impl Viewer {
 
     /// "On this page": the page's sections, the one being read marked; a click scrolls the
     /// article to the section's heading.
-    fn outline(&self, doc: &'static Doc, current: usize, cx: &mut Context<Self>) -> Div {
+    fn outline(
+        &self,
+        doc: &'static Doc,
+        current: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let theme = cx.theme().clone();
         let entries: Vec<AnyElement> = doc
             .sections()
@@ -457,7 +501,7 @@ impl Viewer {
             .enumerate()
             .map(|(ix, section)| {
                 let active = ix == current;
-                div()
+                let entry = div()
                     .id(("outline", ix))
                     .relative()
                     .pl_4()
@@ -482,12 +526,13 @@ impl Viewer {
                     .when(!active, |entry| {
                         entry.hover(|entry| entry.text_color(theme.foreground))
                     })
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.guide.jump.set(Some(ix));
-                        cx.notify();
-                    }))
-                    .child(section.title)
-                    .into_any_element()
+                    .child(section.title);
+                let focus = control_focus(("outline-focus", ix), window, cx);
+                self.control(entry, focus, None, window, cx, move |this, _, cx| {
+                    this.guide.jump.set(Some(ix));
+                    cx.notify();
+                })
+                .into_any_element()
             })
             .collect();
         // As tall as the main column, so a long outline scrolls instead of running off it.
@@ -509,12 +554,19 @@ impl Viewer {
                     .child("On this page"),
             )
             .child(
-                div().id("outline").flex_1().min_h_0().overflow_y_scroll().child(
-                    v_flex()
-                        .border_l_1()
-                        .border_color(theme.border)
-                        .children(entries),
-                ),
+                div()
+                    .id("outline")
+                    .flex_1()
+                    .min_h_0()
+                    .m(px(-RING_ROOM))
+                    .p(px(RING_ROOM))
+                    .overflow_y_scroll()
+                    .child(
+                        v_flex()
+                            .border_l_1()
+                            .border_color(theme.border)
+                            .children(entries),
+                    ),
             )
     }
 
@@ -548,13 +600,14 @@ impl Viewer {
 
 /// The link to guide page `ix` at the foot of a page: the previous page on the left, the next
 /// on the right.
-fn page_link(ix: usize, next: bool, cx: &mut Context<Viewer>) -> impl IntoElement {
-    let theme = cx.theme().clone();
+fn page_link(ix: usize, next: bool, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
     let (label, icon): (SharedString, _) = if next {
         ("Next".into(), IconName::ChevronRight)
     } else {
         ("Previous".into(), IconName::ChevronLeft)
     };
+    let border = theme.muted_foreground;
     v_flex()
         .id(("doc-link", ix))
         .flex_1()
@@ -566,11 +619,8 @@ fn page_link(ix: usize, next: bool, cx: &mut Context<Viewer>) -> impl IntoElemen
         .border_1()
         .border_color(theme.border)
         .cursor_pointer()
-        .hover(|link| link.border_color(theme.muted_foreground))
+        .hover(|link| link.border_color(border))
         .when(next, |link| link.items_end())
-        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.show_doc(ix, None, window, cx)
-        }))
         .child(
             div()
                 .text_sm()

@@ -2,22 +2,47 @@
 //! and cards, and the frame of the detail page. The Themes page is in `themes`, the Docs page in
 //! `docs`.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use gc_showcase::gpui_kit::assets::IconName;
+use gc_showcase::gpui_kit::base::POPUP_PRIORITY;
 use gc_showcase::gpui_kit::component::button::{Button, ButtonVariants as _};
 use gc_showcase::gpui_kit::component::input::Input;
 use gc_showcase::gpui_kit::component::scroll::ScrollableElement as _;
-use gc_showcase::gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gc_showcase::gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, ThemeStyled as _, h_flex, v_flex,
+};
 use gc_showcase::gpui_kit::prelude::FluentBuilder as _;
 use gc_showcase::gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, img, point, px, relative, size,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, FocusHandle, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, ParentElement as _, Pixels,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
+    canvas, deferred, div, img, point, px, relative, size,
 };
 
 use crate::thumbnail::{Thumbnail, Thumbnails, fit, is_opaque, natural_size};
 use crate::{Page, Viewer};
 
-const TOP_BAR_HEIGHT: f32 = 60.;
+pub(crate) const TOP_BAR_HEIGHT: f32 = 60.;
+/// Paint order of the top bar: after the Kit's dialogs, which a showcase opens over the whole
+/// window (deferred at 10 plus their layer), so the site stays usable under one; before popups,
+/// so the theme menu and a showcase's menus open over it.
+const TOP_BAR_PRIORITY: usize = POPUP_PRIORITY / 2;
+/// Paint order of a detail page's back link: over the Kit's dialogs like the top bar, under the
+/// top bar, which covers it when the page scrolls it away.
+pub(crate) const BACK_LINK_PRIORITY: usize = TOP_BAR_PRIORITY - 1;
+/// Place in the tab order of the top bar, the sidebar and a detail page's back link: before the
+/// page (0), whatever order they are drawn in. The site itself, which holds focus when nothing
+/// else does, comes before all of them.
+pub(crate) const SITE_TAB_INDEX: isize = -3;
+const TOP_BAR_TAB_INDEX: isize = -2;
+pub(crate) const SIDEBAR_TAB_INDEX: isize = -1;
+/// Room kept between a control scrolled into view and the edge of its column.
+const REVEAL_MARGIN: f32 = 24.;
+/// Room a scrolled list leaves around its rows for their focus ring (the Kit's is 3 px wide),
+/// which the list would otherwise clip.
+pub(crate) const RING_ROOM: f32 = 4.;
 pub(crate) const SIDEBAR_WIDTH: f32 = 272.;
 /// Narrower windows hide the sidebar; the grid keeps every component.
 const SIDEBAR_MIN_WINDOW: f32 = 960.;
@@ -122,7 +147,7 @@ impl Viewer {
         let mut aside = None;
         let (scroll, content): (ScrollHandle, AnyElement) = match self.page {
             Page::Docs => {
-                let (article, outline) = self.docs_page(main_width, !with_sidebar, cx);
+                let (article, outline) = self.docs_page(main_width, !with_sidebar, window, cx);
                 aside = outline;
                 (self.guide.scroll.clone(), article)
             }
@@ -156,24 +181,25 @@ impl Viewer {
                 _ => main.child(content_column().pb_24().child(content)),
             });
 
+        let top_bar = self.top_bar(viewport >= px(VERSION_MIN_WINDOW), window, cx);
+        let sidebar = with_sidebar.then(|| match self.page {
+            Page::Docs => self.docs_sidebar(window, cx),
+            _ => self.sidebar(window, cx),
+        });
         v_flex()
+            .track_focus(&self.focus)
             .size_full()
             .bg(background)
             .text_color(foreground)
             .font_family(font)
-            .child(self.top_bar(viewport >= px(VERSION_MIN_WINDOW), cx))
+            .child(deferred(top_bar).with_priority(TOP_BAR_PRIORITY))
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .items_start()
-                    .when(with_sidebar, |row| {
-                        row.child(match self.page {
-                            Page::Docs => self.docs_sidebar(cx),
-                            _ => self.sidebar(cx),
-                        })
-                    })
+                    .children(sidebar)
                     .child(
                         div()
                             .relative()
@@ -187,43 +213,65 @@ impl Viewer {
             )
     }
 
-    fn top_bar(&self, with_version: bool, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
+    /// The top bar: product, navigation, Kit version, theme menu and mode switch. Drawn over
+    /// what showcases open on the window (see [`TOP_BAR_PRIORITY`]), so it takes the pointer
+    /// from them and paints its own background.
+    fn top_bar(&self, with_version: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let current = match self.page {
             Page::Detail(entry) if self.library.entries[entry].is_template() => Page::Templates,
             Page::Detail(_) => Page::Components,
             page => page,
         };
-        let link = |id: &'static str, label: &'static str, page: Page, cx: &mut Context<Self>| {
+        let (background, foreground, muted, border, radius, dark) = {
             let theme = cx.theme();
-            let active = current == page;
-            div()
-                .id(id)
-                .px_3()
-                .py_1p5()
-                .rounded(theme.radius)
-                .cursor_pointer()
-                .text_color(if active {
-                    theme.foreground
-                } else {
-                    theme.muted_foreground
-                })
-                .when(active, |link| link.font_weight(FontWeight::SEMIBOLD))
-                .hover(|link| link.text_color(theme.foreground))
-                .on_click(
-                    cx.listener(move |this, _: &ClickEvent, window, cx| this.go(page, window, cx)),
-                )
-                .child(label)
+            (
+                theme.background,
+                theme.foreground,
+                theme.muted_foreground,
+                theme.border,
+                theme.radius,
+                theme.is_dark(),
+            )
         };
-        let dark = theme.is_dark();
-        let (muted, border) = (theme.muted_foreground, theme.border);
+        let pages = [
+            ("Docs", Page::Docs),
+            ("Components", Page::Components),
+            ("Templates", Page::Templates),
+            ("Themes", Page::Themes),
+        ];
+        let links: Vec<Stateful<Div>> = pages
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (label, page))| {
+                let active = current == page;
+                let link = div()
+                    .id(("nav", ix))
+                    .px_3()
+                    .py_1p5()
+                    .rounded(radius)
+                    .cursor_pointer()
+                    .text_color(if active { foreground } else { muted })
+                    .when(active, |link| link.font_weight(FontWeight::SEMIBOLD))
+                    .hover(|link| link.text_color(foreground))
+                    .child(label);
+                let focus = control_focus(("nav-focus", ix), window, cx);
+                self.control(link, focus, None, window, cx, move |this, window, cx| {
+                    this.go(page, window, cx)
+                })
+            })
+            .collect();
         let theme_menu = self.theme_menu(cx);
 
         h_flex()
+            .track_focus(&self.chrome_focus)
+            .tab_group()
+            .tab_index(TOP_BAR_TAB_INDEX)
+            .occlude()
             .flex_none()
             .h(px(TOP_BAR_HEIGHT))
             .w_full()
             .px_5()
+            .bg(background)
             .border_b_1()
             .border_color(border)
             .child(
@@ -233,15 +281,7 @@ impl Viewer {
                     .child(mark(cx))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(crate::TITLE)),
             )
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap_2()
-                    .child(link("nav-docs", "Docs", Page::Docs, cx))
-                    .child(link("nav-components", "Components", Page::Components, cx))
-                    .child(link("nav-templates", "Templates", Page::Templates, cx))
-                    .child(link("nav-themes", "Themes", Page::Themes, cx)),
-            )
+            .child(h_flex().flex_none().gap_2().children(links))
             .child(
                 h_flex()
                     .flex_1()
@@ -269,58 +309,84 @@ impl Viewer {
             )
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
+    fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
         let selected = match self.page {
             Page::Detail(entry) => Some(entry),
             Page::Docs | Page::Components | Page::Templates | Page::Themes => None,
         };
-        let row = sidebar_row;
 
+        // Overview (`None`), then the components the search matches.
         let matches = self.matching_components();
-        let mut rows: Vec<AnyElement> = vec![
-            row(("overview", 0), "Overview".into(), selected.is_none(), cx)
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.components_scroll.set_offset(point(px(0.), px(0.)));
-                    this.go(Page::Components, window, cx);
-                }))
-                .into_any_element(),
-        ];
-        rows.extend(matches.iter().map(|&entry| {
-            row(
-                ("component", entry),
-                self.library.entries[entry].title().into(),
-                selected == Some(entry),
-                cx,
-            )
-            .on_click(
-                cx.listener(move |this, _: &ClickEvent, window, cx| this.open(entry, window, cx)),
-            )
-            .into_any_element()
-        }));
+        let targets: Vec<Option<usize>> = std::iter::once(None)
+            .chain(matches.iter().copied().map(Some))
+            .collect();
+        let focus: Rc<[FocusHandle]> = targets
+            .iter()
+            .map(|&target| {
+                let key = match target {
+                    None => ElementId::from("overview-focus"),
+                    Some(entry) => ("component-focus", entry).into(),
+                };
+                control_focus(key, window, cx)
+            })
+            .collect();
+        let mut rows: Vec<AnyElement> = targets
+            .iter()
+            .enumerate()
+            .map(|(ix, &target)| {
+                let row = match target {
+                    None => sidebar_row(("overview", 0), "Overview".into(), selected.is_none(), cx),
+                    Some(entry) => sidebar_row(
+                        ("component", entry),
+                        self.library.entries[entry].title().into(),
+                        selected == Some(entry),
+                        cx,
+                    ),
+                };
+                self.control(
+                    row,
+                    focus[ix].clone(),
+                    Some(&self.sidebar_scroll),
+                    window,
+                    cx,
+                    move |this, window, cx| match target {
+                        None => {
+                            this.components_scroll.set_offset(point(px(0.), px(0.)));
+                            this.go(Page::Components, window, cx);
+                        }
+                        Some(entry) => this.open(entry, window, cx),
+                    },
+                )
+                .on_key_down(arrow_keys(focus.clone(), ix))
+                .into_any_element()
+            })
+            .collect();
         if matches.is_empty() {
             rows.push(
                 div()
                     .px_3()
                     .py_2()
                     .text_sm()
-                    .text_color(theme.muted_foreground)
+                    .text_color(muted)
                     .child(format!("No component matches “{}”.", self.query))
                     .into_any_element(),
             );
         }
 
         v_flex()
+            .track_focus(&self.sidebar_focus)
+            .tab_group()
+            .tab_index(SIDEBAR_TAB_INDEX)
             .flex_none()
             .w(px(SIDEBAR_WIDTH))
             .h_full()
             .child(
-                div().p_3().child(
-                    Input::new(&self.search).cleanable(true).prefix(
-                        Icon::new(IconName::Search)
-                            .small()
-                            .text_color(theme.muted_foreground),
-                    ),
+                // The list's top padding makes up the search's bottom padding.
+                div().px_3().pt_3().pb(px(12. - RING_ROOM)).child(
+                    Input::new(&self.search)
+                        .cleanable(true)
+                        .prefix(Icon::new(IconName::Search).small().text_color(muted)),
                 ),
             )
             .child(
@@ -335,6 +401,7 @@ impl Viewer {
                             .overflow_y_scroll()
                             .track_scroll(&self.sidebar_scroll)
                             .px_3()
+                            .pt(px(RING_ROOM))
                             .pb_6()
                             .children(rows),
                     )
@@ -375,39 +442,42 @@ impl Viewer {
 
     fn templates_page(&self, grid: Grid, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let library = self.library.clone();
-        let pill = |id: (&'static str, usize),
-                    label: &'static str,
-                    filter: Option<&'static str>,
-                    cx: &mut Context<Self>| {
+        let (secondary, foreground, muted) = {
             let theme = cx.theme();
-            let active = self.template_filter == filter;
-            div()
-                .id(id)
-                .px_4()
-                .py_1p5()
-                .rounded_full()
-                .cursor_pointer()
-                .when(active, |pill| {
-                    pill.bg(theme.secondary).font_weight(FontWeight::MEDIUM)
-                })
-                .when(!active, |pill| {
-                    pill.text_color(theme.muted_foreground)
-                        .hover(|pill| pill.text_color(theme.foreground))
-                })
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.template_filter = filter;
-                    cx.notify();
-                }))
-                .child(label)
+            (theme.secondary, theme.foreground, theme.muted_foreground)
         };
-        let mut pills = vec![pill(("category", 0), "All", None, cx)];
-        pills.extend(
+        let filters = std::iter::once(("All", None)).chain(
             library
                 .template_categories
                 .iter()
-                .enumerate()
-                .map(|(ix, &category)| pill(("category", ix + 1), category, Some(category), cx)),
+                .map(|&category| (category, Some(category))),
         );
+        let pills: Vec<Stateful<Div>> = filters
+            .enumerate()
+            .map(|(ix, (label, filter))| {
+                let active = self.template_filter == filter;
+                let pill = div()
+                    .id(("category", ix))
+                    .px_4()
+                    .py_1p5()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .when(active, |pill| {
+                        pill.bg(secondary).font_weight(FontWeight::MEDIUM)
+                    })
+                    .when(!active, |pill| {
+                        pill.text_color(muted)
+                            .hover(|pill| pill.text_color(foreground))
+                    })
+                    .child(label);
+                let focus = control_focus(("category-focus", ix), window, cx);
+                let scroll = Some(&self.templates_scroll);
+                self.control(pill, focus, scroll, window, cx, move |this, _, cx| {
+                    this.template_filter = filter;
+                    cx.notify();
+                })
+            })
+            .collect();
         let cards = library
             .template_entries()
             .filter(|&entry| {
@@ -450,14 +520,12 @@ impl Viewer {
             grid.preview_height() - px(2. * TILE_PADDING),
         );
         let preview = self.preview(entry, bounds, window, cx);
-        v_flex()
+        let card = v_flex()
             .id(("component-card", entry))
             .group("card")
             .gap_2p5()
+            .rounded(theme.radius_lg * 2.)
             .cursor_pointer()
-            .on_click(
-                cx.listener(move |this, _: &ClickEvent, window, cx| this.open(entry, window, cx)),
-            )
             .child(
                 div()
                     .w_full()
@@ -478,8 +546,13 @@ impl Viewer {
                     .text_sm()
                     .truncate()
                     .child(self.library.entries[entry].title()),
-            )
-            .into_any_element()
+            );
+        let focus = control_focus(("component-card-focus", entry), window, cx);
+        let scroll = Some(&self.components_scroll);
+        self.control(card, focus, scroll, window, cx, move |this, window, cx| {
+            this.open(entry, window, cx)
+        })
+        .into_any_element()
     }
 
     fn template_card(
@@ -496,14 +569,12 @@ impl Viewer {
         );
         let preview = self.preview(entry, bounds, window, cx);
         let item = &self.library.entries[entry];
-        v_flex()
+        let card = v_flex()
             .id(("template-card", entry))
             .group("card")
             .gap_3()
+            .rounded(theme.radius_lg * 2.)
             .cursor_pointer()
-            .on_click(
-                cx.listener(move |this, _: &ClickEvent, window, cx| this.open(entry, window, cx)),
-            )
             .child(
                 div()
                     .w_full()
@@ -534,8 +605,13 @@ impl Viewer {
                             .text_color(theme.muted_foreground)
                             .child(item.kind_line()),
                     ),
-            )
-            .into_any_element()
+            );
+        let focus = control_focus(("template-card-focus", entry), window, cx);
+        let scroll = Some(&self.templates_scroll);
+        self.control(card, focus, scroll, window, cx, move |this, window, cx| {
+            this.open(entry, window, cx)
+        })
+        .into_any_element()
     }
 
     /// The card preview of `entry` fitted into `bounds`: its first showcase's image, a note when
@@ -580,6 +656,126 @@ impl Viewer {
             }
         }
     }
+
+    /// `element` as a site control: Tab stops at it (it takes `focus`), the theme's focus ring
+    /// marks it while it holds focus that came from the keyboard, and a click, Enter or Space
+    /// runs `activate`. With `scroll`, the column that handle scrolls brings the control into
+    /// view when it gets focus from the keyboard.
+    pub(crate) fn control(
+        &self,
+        element: Stateful<Div>,
+        focus: FocusHandle,
+        scroll: Option<&ScrollHandle>,
+        window: &Window,
+        cx: &mut Context<Self>,
+        activate: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let ring = focus.is_focused(window) && window.last_input_was_keyboard();
+        let activate = Rc::new(activate);
+        let on_key = activate.clone();
+        element
+            .track_focus(&focus)
+            .when(ring, |control| control.focus_ring_style(window, cx))
+            .children(scroll.map(|scroll| reveal(focus, scroll.clone(), self.revealed.clone())))
+            .on_click(
+                cx.listener(move |this, _: &ClickEvent, window, cx| activate(this, window, cx)),
+            )
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if is_activation(&event.keystroke) {
+                    cx.stop_propagation();
+                    on_key(this, window, cx);
+                }
+            }))
+    }
+}
+
+/// The focus handle of a site control, kept as element state under `key` while the control is
+/// drawn; Tab stops at it.
+pub(crate) fn control_focus(
+    key: impl Into<ElementId>,
+    window: &mut Window,
+    cx: &mut App,
+) -> FocusHandle {
+    window
+        .use_keyed_state(key, cx, |_, cx| cx.focus_handle().tab_stop(true))
+        .read(cx)
+        .clone()
+}
+
+/// Whether `keystroke` activates the focused control, as a click does: Enter or Space alone.
+fn is_activation(keystroke: &Keystroke) -> bool {
+    !keystroke.modifiers.modified() && matches!(keystroke.key.as_str(), "enter" | "space")
+}
+
+/// The row Up or Down moves to from row `ix` of `len`; `None` for any other key and at either
+/// end.
+fn step(ix: usize, len: usize, keystroke: &Keystroke) -> Option<usize> {
+    if keystroke.modifiers.modified() {
+        return None;
+    }
+    match keystroke.key.as_str() {
+        "down" => (ix + 1 < len).then_some(ix + 1),
+        "up" => ix.checked_sub(1),
+        _ => None,
+    }
+}
+
+/// The key listener of row `ix` of a sidebar whose rows take `rows`: Up and Down focus the row
+/// above and below.
+pub(crate) fn arrow_keys(
+    rows: Rc<[FocusHandle]>,
+    ix: usize,
+) -> impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static {
+    move |event, window, cx| {
+        if let Some(next) = step(ix, rows.len(), &event.keystroke) {
+            cx.stop_propagation();
+            window.focus(&rows[next], cx);
+        }
+    }
+}
+
+/// Placed in a control (absolutely, filling it): when the control gets focus from the keyboard
+/// outside the visible part of the column `scroll` scrolls, scrolls the column so the control
+/// is in view, `REVEAL_MARGIN` from its edge. Once per time the control gets focus, so the
+/// column still scrolls freely while it keeps it. `revealed` is the control last brought into
+/// view.
+fn reveal(
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    revealed: Rc<RefCell<Option<FocusHandle>>>,
+) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            let mut last = revealed.borrow_mut();
+            let is_last = last.as_ref() == Some(&focus);
+            if !focus.is_focused(window) {
+                if is_last {
+                    *last = None;
+                }
+                return;
+            }
+            if is_last || !window.last_input_was_keyboard() {
+                return;
+            }
+            *last = Some(focus.clone());
+            let view = scroll.bounds();
+            let margin = px(REVEAL_MARGIN);
+            let shift = if bounds.top() < view.top() {
+                view.top() + margin - bounds.top()
+            } else if bounds.bottom() > view.bottom() {
+                view.bottom() - margin - bounds.bottom()
+            } else {
+                return;
+            };
+            let mut offset = scroll.offset();
+            offset.y = (offset.y + shift).min(px(0.)).max(-scroll.max_offset().y);
+            scroll.set_offset(offset);
+            window.on_next_frame(|window, _| window.refresh());
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
 }
 
 /// A row of a page's sidebar: `label` on one line, marked when `active`.
@@ -743,4 +939,35 @@ fn note(text: SharedString, detail: Option<String>, cx: &App) -> Div {
         .text_color(theme.muted_foreground)
         .child(text)
         .children(detail.map(|detail| div().text_xs().text_center().child(detail)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_activation, step};
+    use gc_showcase::gpui_kit::Keystroke;
+
+    fn key(source: &str) -> Keystroke {
+        Keystroke::parse(source).expect("a keystroke")
+    }
+
+    #[test]
+    fn enter_and_space_alone_activate_a_control() {
+        assert!(is_activation(&key("enter")));
+        assert!(is_activation(&key("space")));
+        assert!(!is_activation(&key("ctrl-enter")));
+        assert!(!is_activation(&key("shift-space")));
+        assert!(!is_activation(&key("tab")));
+        assert!(!is_activation(&key("a")));
+    }
+
+    #[test]
+    fn up_and_down_move_between_rows_and_stop_at_the_ends() {
+        assert_eq!(step(0, 3, &key("down")), Some(1));
+        assert_eq!(step(1, 3, &key("down")), Some(2));
+        assert_eq!(step(2, 3, &key("down")), None);
+        assert_eq!(step(2, 3, &key("up")), Some(1));
+        assert_eq!(step(0, 3, &key("up")), None);
+        assert_eq!(step(1, 3, &key("shift-down")), None);
+        assert_eq!(step(1, 3, &key("left")), None);
+    }
 }
