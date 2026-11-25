@@ -1,6 +1,7 @@
-//! Usage example of the `find-bar` template in its empty state: the query matches nothing in the
-//! document, so the counter reads "No results" and the previous / next buttons are disabled. The
-//! document view is the application; with no match it highlights nothing.
+//! Usage example of the `find-bar` template in its empty state, framed like a window region: the
+//! query matches nothing in the document, so the counter reads "No results" and the previous /
+//! next buttons are disabled. The document view is the application; with no match it highlights
+//! nothing.
 
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, v_flex};
 use gc_showcase::gpui_kit::{
@@ -52,7 +53,6 @@ impl Render for FindBarEmptyDemo {
                 .size_full()
                 .border_1()
                 .border_color(theme.border)
-                .rounded(theme.radius_lg)
                 .overflow_hidden()
                 .children(self.open.then(|| self.bar.clone()))
                 .child(

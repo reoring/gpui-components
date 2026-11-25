@@ -1,6 +1,6 @@
-//! Usage example of the `master-detail` template: a mail inbox with one message open. The
-//! application answers `Selected` with a body view for the message and marks it read; the
-//! header's actions are reported in the corner.
+//! Usage example of the `master-detail` template, framed like a window region: a mail inbox with
+//! one message open. The application answers `Selected` with a body view for the message and marks
+//! it read; the header's actions are reported in the corner.
 
 use gc_showcase::gpui_kit::assets::IconName;
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, v_flex};
@@ -173,7 +173,6 @@ impl Render for MasterDetailDemo {
                     .size_full()
                     .border_1()
                     .border_color(theme.border)
-                    .rounded(theme.radius_lg)
                     .overflow_hidden()
                     .child(self.page.clone()),
             )

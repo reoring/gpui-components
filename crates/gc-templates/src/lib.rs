@@ -126,7 +126,9 @@ mod tests {
         }
         for category in CATEGORIES {
             assert!(
-                TEMPLATES.iter().any(|template| template.category == *category),
+                TEMPLATES
+                    .iter()
+                    .any(|template| template.category == *category),
                 "no template in {category:?}"
             );
         }

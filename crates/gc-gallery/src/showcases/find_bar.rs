@@ -1,7 +1,7 @@
-//! Usage example of the `find-bar` template: the bar docked above a document, searching it for a
-//! query typed in lowercase (so case is ignored). The document view is the application: it hands
-//! the bar its text and the cursor, and highlights the matches the bar reports, the current one
-//! more strongly.
+//! Usage example of the `find-bar` template: the bar docked above a document, framed like a window
+//! region, searching it for a query typed in lowercase (so case is ignored). The document view is
+//! the application: it hands the bar its text and the cursor, and highlights the matches the bar
+//! reports, the current one more strongly.
 
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, v_flex};
 use gc_showcase::gpui_kit::{
@@ -83,7 +83,6 @@ impl Render for FindBarDemo {
                 .size_full()
                 .border_1()
                 .border_color(theme.border)
-                .rounded(theme.radius_lg)
                 .overflow_hidden()
                 .children(bar)
                 .child(

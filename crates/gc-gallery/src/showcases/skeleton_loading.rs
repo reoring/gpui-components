@@ -38,8 +38,10 @@ fn card(caption: &'static str, body: impl IntoElement, cx: &App) -> Div {
         )
 }
 
-/// The placeholder of a profile row: a round avatar and two lines of text.
-fn profile_skeleton(secondary: bool) -> AnyElement {
+/// The placeholder of a profile row: an avatar (round unless the theme is square) and two lines
+/// of text.
+fn profile_skeleton(secondary: bool, cx: &App) -> AnyElement {
+    let theme = cx.theme();
     let shape = |skeleton: Skeleton| {
         if secondary {
             skeleton.secondary()
@@ -49,13 +51,17 @@ fn profile_skeleton(secondary: bool) -> AnyElement {
     };
     h_flex()
         .gap_3()
-        .child(shape(Skeleton::new()).size_12().rounded_full())
+        .child(
+            shape(Skeleton::new())
+                .size_12()
+                .rounded(theme.radius_full()),
+        )
         .child(
             v_flex()
                 .flex_1()
                 .gap_2()
-                .child(shape(Skeleton::new()).w_32().rounded_md())
-                .child(shape(Skeleton::new()).w_24().h_3().rounded_md()),
+                .child(shape(Skeleton::new()).w_32().rounded(theme.radius))
+                .child(shape(Skeleton::new()).w_24().h_3().rounded(theme.radius)),
         )
         .into_any_element()
 }
@@ -86,7 +92,7 @@ impl Render for SkeletonLoading {
         let first = if self.loaded {
             profile(cx)
         } else {
-            profile_skeleton(false)
+            profile_skeleton(false, cx)
         };
         stage(cx).child(
             v_flex()
@@ -108,7 +114,7 @@ impl Render for SkeletonLoading {
                             first,
                             cx,
                         ))
-                        .child(card("Secondary", profile_skeleton(true), cx)),
+                        .child(card("Secondary", profile_skeleton(true, cx), cx)),
                 )
                 .child(
                     v_flex()
@@ -122,14 +128,16 @@ impl Render for SkeletonLoading {
                         .child(
                             h_flex()
                                 .gap_3()
-                                .child(Skeleton::new().w_40().h_24().rounded_lg())
+                                .child(Skeleton::new().w_40().h_24().rounded(cx.theme().radius_lg))
                                 .child(
                                     v_flex()
                                         .gap_2()
-                                        .child(Skeleton::new().w_72().rounded_md())
-                                        .child(Skeleton::new().w_64().rounded_md())
-                                        .child(Skeleton::new().w_56().rounded_md())
-                                        .child(Skeleton::new().w_20().h_8().rounded_md()),
+                                        .child(Skeleton::new().w_72().rounded(cx.theme().radius))
+                                        .child(Skeleton::new().w_64().rounded(cx.theme().radius))
+                                        .child(Skeleton::new().w_56().rounded(cx.theme().radius))
+                                        .child(
+                                            Skeleton::new().w_20().h_8().rounded(cx.theme().radius),
+                                        ),
                                 ),
                         ),
                 ),

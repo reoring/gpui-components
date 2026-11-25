@@ -182,7 +182,7 @@ impl KanbanBoard {
             .flex_shrink_0()
             .gap_3()
             .p_3()
-            .rounded_lg()
+            .rounded(cx.theme().radius_lg)
             .border_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().background)

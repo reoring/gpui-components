@@ -1,6 +1,5 @@
 //! Usage example of the `settings-page` template: the page mounted with one user's preferences,
-//! framed the way a dialog body or a window region frames it. The application stores what
-//! `SettingsPageEvent::Saved` carries.
+//! framed like a window region. The application stores what `SettingsPageEvent::Saved` carries.
 
 use gc_showcase::gpui_kit::component::ActiveTheme as _;
 use gc_showcase::gpui_kit::{
@@ -57,7 +56,6 @@ impl Render for SettingsPageDemo {
                     .size_full()
                     .border_1()
                     .border_color(theme.border)
-                    .rounded(theme.radius_lg)
                     .overflow_hidden()
                     .child(self.page.clone()),
             )

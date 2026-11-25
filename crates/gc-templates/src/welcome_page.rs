@@ -351,7 +351,7 @@ impl WelcomePage {
             .h_8()
             .justify_center()
             .gap_1()
-            .rounded_b(radius - px(1.))
+            .rounded_b((radius - px(1.)).max(px(0.)))
             .border_t_1()
             .text_sm()
             .map(|strip| {

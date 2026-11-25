@@ -60,7 +60,7 @@ impl Render for AvatarInitials {
                 div()
                     .id(("person", ix))
                     .p_0p5()
-                    .rounded_full()
+                    .rounded(theme.radius_full())
                     .border_2()
                     .border_color(if selected {
                         theme.ring

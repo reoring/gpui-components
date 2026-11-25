@@ -1,7 +1,7 @@
 //! Usage example of the `tab-strip` template: an editor's open files above the active file's
-//! text. The application owns the tab list: it answers every strip event by changing the list and
-//! handing it back with `set_tabs`. More tabs than fit: the strip scrolls and its overflow menu
-//! lists them all.
+//! text, framed like a window region. The application owns the tab list: it answers every strip
+//! event by changing the list and handing it back with `set_tabs`. More tabs than fit: the strip
+//! scrolls and its overflow menu lists them all.
 
 use gc_showcase::gpui_kit::assets::IconName;
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, v_flex};
@@ -134,7 +134,6 @@ impl Render for TabStripDemo {
                 .size_full()
                 .border_1()
                 .border_color(theme.border)
-                .rounded(theme.radius_lg)
                 .overflow_hidden()
                 .child(self.strip.clone())
                 .child(content),

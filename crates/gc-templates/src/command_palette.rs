@@ -282,8 +282,13 @@ impl Render for CommandPalette {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let on_query = cx.entity().downgrade();
         let on_confirm = on_query.clone();
+        let theme = cx.theme();
+        // The frame below paints the rounded popover fill. A borderless `Command` would paint its
+        // own square one, and `overflow_hidden` clips to a rectangle, so that fill would show past
+        // the frame's corners.
         let mut command = Command::new(&self.state)
             .bordered(false)
+            .bg(theme.transparent)
             .filterable(false)
             .placeholder(PLACEHOLDER)
             .max_h(px(MAX_HEIGHT))
@@ -311,7 +316,6 @@ impl Render for CommandPalette {
             };
         }
 
-        let theme = cx.theme();
         div()
             .id("command-palette-backdrop")
             .absolute()
@@ -338,7 +342,7 @@ impl Render for CommandPalette {
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.popover)
-                    .shadow_lg()
+                    .when(theme.shadow, |frame| frame.shadow_lg())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .capture_action(cx.listener(|this, _: &Cancel, window, cx| {
                         cx.stop_propagation();

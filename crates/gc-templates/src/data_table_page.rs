@@ -272,7 +272,11 @@ impl Render for DataTablePage {
                 cx.emit(DataTableEvent::StatusChanged(this.options.status));
                 cx.notify();
             }));
+        // The frame clips to a rectangle, not to its rounded corners, so the rows that paint a
+        // fill there round their own corners to fit inside its border.
+        let inner_radius = (theme.radius_lg - px(1.)).max(px(0.));
         let header = TableRow::new()
+            .rounded_t(inner_radius)
             .bg(theme.muted)
             .child(TableHead::new().min_w_0().w(px(SELECT_WIDTH)))
             .child(self.header(Column::Name, "Name", None, cx))
@@ -281,7 +285,8 @@ impl Render for DataTablePage {
             .child(self.header(Column::Status, "Status", Some(STATUS_WIDTH), cx))
             .child(self.header(Column::Date, "Updated", Some(DATE_WIDTH), cx));
         let page = page_slice(&self.indices, self.page, self.options.page_size);
-        let body = TableBody::new().children(page.iter().map(|&ix| {
+        let last = page.len().saturating_sub(1);
+        let body = TableBody::new().children(page.iter().enumerate().map(|(n, &ix)| {
             let row = &self.rows[ix];
             let id = row.id;
             let selected = self.options.selected.contains(&id);
@@ -302,6 +307,7 @@ impl Render for DataTablePage {
                     cx.notify();
                 }));
             TableRow::new()
+                .when(n == last, |row| row.rounded_b(inner_radius))
                 .when(selected, |row| row.bg(theme.accent))
                 .child(cell(SELECT_WIDTH, checkbox))
                 .child(TableCell::new().min_w_0().flex_1().child(row.name.clone()))
@@ -368,9 +374,9 @@ impl Render for DataTablePage {
             .small()
             .border_1()
             .border_color(theme.border)
-            .rounded_lg()
+            .rounded(theme.radius_lg)
             .accessibility_label("Records")
-            .child(TableHeader::new().child(header))
+            .child(TableHeader::new().rounded_t(inner_radius).child(header))
             .child(body);
         v_flex()
             .size_full()

@@ -41,10 +41,12 @@ use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::chart::{AreaChart, BarChart};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Selectable as _, Sizable as _, Theme, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, Div, ElementId, EventEmitter, FontWeight, Hsla, InteractiveElement as _,
+    AnyElement, Context, Div, ElementId, EventEmitter, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div, px,
 };
 
@@ -167,19 +169,24 @@ impl DashboardPage {
 }
 
 /// A bordered panel: a title with a muted summary above `body`.
-fn panel(title: SharedString, summary: SharedString, border: Hsla, muted: Hsla) -> Div {
+fn panel(title: SharedString, summary: SharedString, theme: &Theme) -> Div {
     v_flex()
         .gap_3()
         .p_4()
-        .rounded_lg()
+        .rounded(theme.radius_lg)
         .border_1()
-        .border_color(border)
+        .border_color(theme.border)
         .child(
             h_flex()
                 .justify_between()
                 .gap_2()
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
-                .child(div().text_xs().text_color(muted).child(summary)),
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(summary),
+                ),
         )
 }
 
@@ -201,7 +208,7 @@ fn stat_card(stat: &Stat, cx: &Context<DashboardPage>) -> Div {
         .min_w_0()
         .gap_1()
         .p_4()
-        .rounded_lg()
+        .rounded(theme.radius_lg)
         .border_1()
         .border_color(theme.border)
         .child(
@@ -284,7 +291,6 @@ impl Render for DashboardPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dashboard = &self.dashboard;
         let theme = cx.theme();
-        let (border, muted) = (theme.border, theme.muted_foreground);
         let (trend_color, bar_color) = (theme.chart_1, theme.chart_2);
         let period = dashboard.period;
 
@@ -360,7 +366,7 @@ impl Render for DashboardPage {
             .value_axis(true)
             .value_tick_format(compact);
         let chart_panel = |series: &Series, chart: AnyElement| {
-            panel(series.title.clone(), series.summary.clone(), border, muted)
+            panel(series.title.clone(), series.summary.clone(), theme)
                 .flex_1()
                 .min_h(px(CHART_MIN_HEIGHT))
                 .child(div().flex_1().min_h_0().child(chart))
@@ -375,8 +381,7 @@ impl Render for DashboardPage {
         let activity = panel(
             ACTIVITY_TITLE.into(),
             format!("{} events", dashboard.activity.len()).into(),
-            border,
-            muted,
+            theme,
         )
         .w(px(ACTIVITY_WIDTH))
         .flex_shrink_0()

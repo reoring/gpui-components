@@ -1,6 +1,6 @@
-//! The `master-detail` template before anything is selected: the list with its unread rows and
-//! the detail pane's "Nothing selected" state. Clicking a row opens it; this example's body
-//! view shows the row's subject.
+//! The `master-detail` template before anything is selected, framed like a window region: the
+//! list with its unread rows and the detail pane's "Nothing selected" state. Clicking a row opens
+//! it; this example's body view shows the row's subject.
 
 use gc_showcase::gpui_kit::assets::IconName;
 use gc_showcase::gpui_kit::component::ActiveTheme as _;
@@ -117,7 +117,6 @@ impl Render for MasterDetailEmptyDemo {
                 .size_full()
                 .border_1()
                 .border_color(theme.border)
-                .rounded(theme.radius_lg)
                 .overflow_hidden()
                 .child(self.page.clone()),
         )

@@ -1,6 +1,7 @@
-//! Usage example of the `app-shell` template: a document application's frame with a navigation
-//! list, a collapsed outline, the open document, a details column and a status bar. Every region
-//! is a small view of this file; the application answers the shell's events.
+//! Usage example of the `app-shell` template, framed like a window region: a document
+//! application's frame with a navigation list, a collapsed outline, the open document, a details
+//! column and a status bar. Every region is a small view of this file; the application answers
+//! the shell's events.
 
 use gc_showcase::gpui_kit::assets::IconName;
 use gc_showcase::gpui_kit::component::list::ListItem;
@@ -208,7 +209,6 @@ impl Render for AppShellDemo {
                     .size_full()
                     .border_1()
                     .border_color(theme.border)
-                    .rounded(theme.radius_lg)
                     .overflow_hidden()
                     .child(self.shell.clone()),
             )
