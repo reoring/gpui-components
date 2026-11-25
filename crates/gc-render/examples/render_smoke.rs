@@ -74,5 +74,5 @@ fn registry() -> Vec<Showcase> {
 }
 
 fn main() -> ExitCode {
-    gc_render::main_with(registry)
+    gc_render::main_with(registry, &[])
 }

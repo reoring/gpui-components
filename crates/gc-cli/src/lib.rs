@@ -3,6 +3,7 @@ mod commands;
 mod external;
 mod templates;
 mod text;
+mod themes;
 
 use clap::error::ErrorKind;
 use gc_contract::{
@@ -140,6 +141,27 @@ pub fn run(args: Vec<OsString>) -> Result<i32, GpcError> {
                 })?;
             }
         }
+        "theme" => {
+            if let Some(id) = args.get_one::<String>("id") {
+                let theme = themes::lookup(id)?;
+                if let Some(directory) = args.get_one::<PathBuf>("out") {
+                    let data = themes::write(theme, directory, args.get_flag("force"))?;
+                    answer(ResponseType::ThemeWrite, &data, json, || {
+                        format!("{}\n", data.path)
+                    })?;
+                } else {
+                    let data = theme.doc()?;
+                    answer(ResponseType::ThemeDetail, &data, json, || {
+                        text::theme(&data)
+                    })?;
+                }
+            } else {
+                let data = themes::list()?;
+                answer(ResponseType::ThemeList, &data, json, || {
+                    text::theme_list(&data)
+                })?;
+            }
+        }
         "search" => {
             let query = args
                 .get_one::<String>("query")
@@ -166,6 +188,28 @@ pub fn run(args: Vec<OsString>) -> Result<i32, GpcError> {
                         summary,
                         score,
                         follow_up: format!("gpc template {}", template.id),
+                    });
+                }
+            }
+            for theme in themes::docs()? {
+                if let Some(score) = gc_catalog::match_score(
+                    &normalized,
+                    &theme.id,
+                    [
+                        &theme.title,
+                        &theme.summary,
+                        &theme.font_family,
+                        &theme.mono_font_family,
+                    ]
+                    .into_iter()
+                    .map(String::as_str),
+                ) {
+                    results.push(SearchHit {
+                        domain: SearchDomain::Theme,
+                        follow_up: format!("gpc theme {}", theme.id),
+                        name: theme.id,
+                        summary: theme.summary,
+                        score,
                     });
                 }
             }

@@ -9,3 +9,4 @@ publish.workspace = true
 [dependencies]
 gc-gallery.workspace = true
 gc-render = { path = "../gc-render" }
+gc-themes = { workspace = true, features = ["fonts"] }

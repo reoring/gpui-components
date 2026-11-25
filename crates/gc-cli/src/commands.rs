@@ -73,8 +73,40 @@ pub(crate) fn builtins() -> Vec<Builtin> {
             failure: "Unknown template, existing file, write failure, invalid catalog, or external command failure",
         },
         Builtin {
+            command: Command::new("theme")
+                .about("List, inspect, or copy a GPUI Kit theme file")
+                .arg(Arg::new("id").help("Theme id"))
+                .arg(
+                    Arg::new("out")
+                        .long("out")
+                        .value_name("dir")
+                        .value_parser(clap::value_parser!(std::path::PathBuf))
+                        .requires("id")
+                        .help("Copy the theme into this directory (created if needed)"),
+                )
+                .arg(
+                    Arg::new("force")
+                        .long("force")
+                        .action(ArgAction::SetTrue)
+                        .requires("out")
+                        .help("Overwrite an existing theme file; requires --out"),
+                )
+                .arg(json_arg()),
+            responses: vec![
+                ResponseType::ThemeList,
+                ResponseType::ThemeDetail,
+                ResponseType::ThemeWrite,
+            ],
+            examples: vec![
+                "gpc theme --json".into(),
+                "gpc theme <id> --json".into(),
+                "gpc theme <id> --out themes --json".into(),
+            ],
+            failure: "Unknown or invalid theme, existing file, or write failure",
+        },
+        Builtin {
             command: Command::new("search")
-                .about("Search components, showcases, and templates")
+                .about("Search components, showcases, templates, and themes")
                 .arg(
                     Arg::new("query")
                         .required(true)
@@ -219,6 +251,9 @@ mod tests {
             vec!["gpc", "template", "--out", "src"],
             vec!["gpc", "template", "example", "--force"],
             vec!["gpc", "template", "--force", "--out", "src"],
+            vec!["gpc", "theme", "--out", "themes"],
+            vec!["gpc", "theme", "example", "--force"],
+            vec!["gpc", "theme", "--force", "--out", "themes"],
         ] {
             assert_eq!(
                 parser(&builtins)
@@ -233,5 +268,23 @@ mod tests {
                 .try_get_matches_from(["gpc", "template", "example", "--out", "src", "--force"])
                 .is_ok()
         );
+        assert!(
+            parser(&builtins)
+                .try_get_matches_from(["gpc", "theme", "example", "--out", "themes", "--force"])
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn theme_manifest_is_derived_from_its_parser() {
+        let builtins = builtins();
+        let theme = builtins.iter().find(|item| item.command.get_name() == "theme").unwrap();
+        let manifest = theme.manifest();
+        assert_eq!(manifest.response_types, [
+            ResponseType::ThemeList, ResponseType::ThemeDetail, ResponseType::ThemeWrite,
+        ]);
+        for flag in ["--out <dir>", "--force", "--json"] {
+            assert!(manifest.options.iter().any(|option| option.flag == flag));
+        }
     }
 }

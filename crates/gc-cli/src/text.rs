@@ -274,6 +274,43 @@ pub(crate) fn template_write(data: &TemplateWriteData) -> String {
     format!("{}\nmod {};\n", data.path, data.module)
 }
 
+pub(crate) fn theme_list(data: &gc_contract::ThemeListData) -> String {
+    let mut out = String::new();
+    for theme in &data.themes {
+        writeln!(
+            out,
+            "{}\t{}\t{}",
+            theme.id,
+            theme.title,
+            line(&theme.summary)
+        )
+        .unwrap();
+    }
+    out
+}
+
+pub(crate) fn theme(theme: &gc_contract::ThemeDoc) -> String {
+    format!(
+        "{title}\n{summary}\nAuthor: {author}\nFonts: {font} (UI), {mono} (monospace)\nRadius: {radius} px\nVariants: {title} Light, {title} Dark\nCopy with `gpc theme {id} --out <dir>`.\n\
+         Load after gpui_kit::init(cx), with the fonts registered:\n\
+         use std::rc::Rc;\n\
+         use gpui_kit::component::{{Theme, ThemeMode, ThemeSet}};\n\
+         let set: ThemeSet = serde_json::from_str(include_str!(\"{id}.json\"))?;\n\
+         let light = set.themes.iter().find(|v| !v.mode.is_dark()).cloned().ok_or(\"missing light variant\")?;\n\
+         let dark = set.themes.iter().find(|v| v.mode.is_dark()).cloned().ok_or(\"missing dark variant\")?;\n\
+         Theme::global_mut(cx).light_theme = Rc::new(light);\n\
+         Theme::global_mut(cx).dark_theme = Rc::new(dark);\n\
+         Theme::change(ThemeMode::Light, None, cx);\n",
+        title = theme.title,
+        summary = theme.summary,
+        author = theme.author.as_deref().unwrap_or("(unspecified)"),
+        font = theme.font_family,
+        mono = theme.mono_font_family,
+        radius = theme.radius,
+        id = theme.id,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

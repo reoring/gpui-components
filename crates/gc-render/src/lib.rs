@@ -11,6 +11,7 @@
 //! host. If adapter creation fails, the error includes explicit software-driver setup advice.
 
 mod cli;
+pub mod conformance;
 
 pub use cli::{describe, main_with};
 
@@ -25,9 +26,20 @@ use kit::{
     px, size,
 };
 
-/// The theme to draw and destination PNG (relative paths use the current directory).
-pub struct RenderOptions {
+/// The Kit's built-in theme, or a theme file with its reported label.
+#[derive(Default)]
+pub enum RenderPack<'a> {
+    /// The Kit's built-in light and dark variants.
+    #[default]
+    BuiltIn,
+    /// A complete theme file and the registered id or caller-supplied path.
+    Source { source: &'a str, label: &'a str },
+}
+
+/// Rendering mode, theme source, and destination.
+pub struct RenderOptions<'a> {
     pub theme: ThemeChoice,
+    pub pack: RenderPack<'a>,
     pub out: PathBuf,
 }
 
@@ -42,7 +54,7 @@ thread_local! {
 /// Adapter creation fails with `ERR_RENDER_UNAVAILABLE`; drawing, missing fonts/glyphs,
 /// or readback fails with `ERR_RENDER_FAILED`; filesystem/PNG output fails with
 /// `ERR_WRITE_FAILED`. Call this on the platform's UI thread (the main thread on macOS).
-pub fn render(showcase: &Showcase, options: &RenderOptions) -> Result<RenderData, GpcError> {
+pub fn render(showcase: &Showcase, options: &RenderOptions<'_>) -> Result<RenderData, GpcError> {
     let renderer = kit::platform::current_headless_renderer()
         .map_err(|error| unavailable(format!("{error:#}")))?
         .ok_or_else(|| unavailable("This platform provides no headless renderer"))?;
@@ -55,23 +67,30 @@ pub fn render(showcase: &Showcase, options: &RenderOptions) -> Result<RenderData
         );
         let missing = Rc::new(RefCell::new(Vec::new()));
         let missing_for_callback = missing.clone();
-        let _glyph_subscription = app.update(|cx| {
+        let _glyph_subscription = app.update(|cx| -> Result<_, GpcError> {
             kit::init(cx);
-            Theme::change(
-                match options.theme {
-                    ThemeChoice::Light => ThemeMode::Light,
-                    ThemeChoice::Dark => ThemeMode::Dark,
-                },
-                None,
-                cx,
-            );
+            cx.text_system()
+                .add_fonts(gc_themes::fonts())
+                .map_err(|error| failed(format!("Registering bundled fonts: {error:#}")))?;
+            let mode = match options.theme {
+                ThemeChoice::Light => ThemeMode::Light,
+                ThemeChoice::Dark => ThemeMode::Dark,
+            };
+            match &options.pack {
+                RenderPack::BuiltIn => Theme::change(mode, None, cx),
+                RenderPack::Source { source, label } => {
+                    gc_showcase::apply_theme(source, mode, None, cx).map_err(|error| {
+                        GpcError::new(error.code, format!("theme `{label}`: {error}"))
+                    })?;
+                }
+            }
             cx.set_reduce_motion(true);
-            cx.on_missing_glyphs(move |glyphs, _| {
+            Ok(cx.on_missing_glyphs(move |glyphs, _| {
                 missing_for_callback
                     .borrow_mut()
                     .extend(glyphs.iter().cloned());
-            })
-        });
+            }))
+        })?;
         let handle = app
             .open_window(
                 size(px(showcase.size.0 as f32), px(showcase.size.1 as f32)),
@@ -148,7 +167,10 @@ pub fn render(showcase: &Showcase, options: &RenderOptions) -> Result<RenderData
         height: image.height(),
         scale,
         theme: options.theme,
-        pack: None,
+        pack: match &options.pack {
+            RenderPack::BuiltIn => None,
+            RenderPack::Source { label, .. } => Some((*label).to_owned()),
+        },
     })
 }
 

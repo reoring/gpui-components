@@ -10,7 +10,7 @@ use gc_contract::{
 };
 use gc_showcase::Registry;
 
-use crate::{RenderOptions, render};
+use crate::{RenderOptions, RenderPack, render};
 
 fn command() -> Command {
     Command::new("render")
@@ -20,10 +20,10 @@ fn command() -> Command {
         .subcommand_negates_reqs(true)
         .args_conflicts_with_subcommands(true)
         .subcommand(Command::new("describe").about("Print the command manifest as JSON"))
-        .arg(Arg::new("id").required_unless_present("list")
-            .help("Showcase id; omitted with --list or the describe subcommand"))
+        .arg(Arg::new("id").required_unless_present_any(["list", "check", "check-pack-file"])
+            .help("Showcase id; omitted when listing or checking a theme"))
         .arg(Arg::new("list").long("list").action(ArgAction::SetTrue)
-            .conflicts_with_all(["id", "out", "theme"])
+            .conflicts_with_all(["id", "out", "theme", "pack", "pack-file", "check", "check-pack-file"])
             .help("List showcase metadata instead of rendering"))
         .arg(Arg::new("out").long("out").value_name("path")
             .value_parser(clap::value_parser!(PathBuf))
@@ -31,6 +31,17 @@ fn command() -> Command {
         .arg(Arg::new("theme").long("theme").value_name("light|dark")
             .value_parser(["light", "dark"]).default_value("light")
             .help("Theme selected before building the showcase"))
+        .arg(Arg::new("pack").long("pack").value_name("id")
+            .conflicts_with("pack-file")
+            .help("Registered theme to apply instead of the Kit's built-in theme"))
+        .arg(Arg::new("pack-file").long("pack-file").value_name("path")
+            .help("GPUI Kit theme file to apply instead of a registered theme"))
+        .arg(Arg::new("check-pack-file").long("check-pack-file").value_name("path")
+            .conflicts_with_all(["id", "out", "theme", "pack", "pack-file", "check", "json"])
+            .help("Check a theme file's resolved contrast and fonts in both modes; text output"))
+        .arg(Arg::new("check").long("check").action(ArgAction::SetTrue).requires("pack")
+            .conflicts_with_all(["id", "out", "theme", "json"])
+            .help("Check --pack instead of rendering; text output"))
         .arg(Arg::new("json").long("json").action(ArgAction::SetTrue)
             .help("Print the typed JSON response, including errors"))
 }
@@ -102,24 +113,28 @@ pub fn describe() -> CommandManifest {
             "gpc-render --list --json".into(),
             "gpc-render <id> --json".into(),
             "gpc-render <id> --out preview.png --theme dark --json".into(),
+            "gpc-render <id> --pack <theme-id> --theme dark --json".into(),
+            "gpc-render <id> --pack-file themes/custom.json --json".into(),
+            "gpc-render --check-pack-file themes/custom.json".into(),
+            "gpc-render --check --pack <theme-id>".into(),
         ],
         exit_codes: vec![
             ExitCodeDoc { code: 0, when: "Command answered".into() },
-            ExitCodeDoc { code: 1, when: "Unknown showcase, unavailable renderer, failed drawing/readback, or failed output write".into() },
+            ExitCodeDoc { code: 1, when: "Unknown showcase or theme, invalid theme or failed conformance, unavailable renderer, failed drawing/readback, or failed output write".into() },
             ExitCodeDoc { code: 2, when: "Missing or invalid arguments".into() },
         ],
         external: true,
     }
 }
 
-/// Serve the external `gpc-render` CLI using the caller's showcase registry.
-pub fn main_with(registry: Registry) -> ExitCode {
+/// Serve the external `gpc-render` CLI using the caller's showcase and theme registries.
+pub fn main_with(registry: Registry, themes: &[gc_themes::Theme]) -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
     let json = args
         .iter()
         .take_while(|arg| *arg != "--")
         .any(|arg| arg == "--json");
-    let result = execute(args, registry);
+    let result = execute(args, registry, themes);
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -139,7 +154,11 @@ pub fn main_with(registry: Registry) -> ExitCode {
     }
 }
 
-fn execute(args: Vec<OsString>, registry: Registry) -> Result<(), GpcError> {
+fn execute(
+    args: Vec<OsString>,
+    registry: Registry,
+    themes: &[gc_themes::Theme],
+) -> Result<(), GpcError> {
     let matches = match command().try_get_matches_from(args) {
         Ok(matches) => matches,
         Err(error)
@@ -186,6 +205,52 @@ fn execute(args: Vec<OsString>, registry: Registry) -> Result<(), GpcError> {
             writeln!(stdout, "{}\t{}", showcase.id, showcase.title).map_err(output_error)?;
         }
         return Ok(());
+    }
+    let source;
+    let pack = if let Some(id) = matches.get_one::<String>("pack") {
+        let theme = themes.iter().find(|theme| theme.id == id).ok_or_else(|| {
+            let mut nearest: Vec<_> = themes
+                .iter()
+                .map(|theme| (strsim::levenshtein(id, theme.id), theme.id))
+                .collect();
+            nearest.sort_unstable();
+            GpcError::new(ErrorCode::UnknownTheme, format!("Unknown theme '{id}'"))
+                .with_suggestions(
+                    nearest
+                        .into_iter()
+                        .take(3)
+                        .map(|(_, name)| Suggestion {
+                            name: name.to_owned(),
+                            reason: "Nearest theme id".into(),
+                        })
+                        .collect(),
+                )
+        })?;
+        RenderPack::Source {
+            source: theme.source,
+            label: theme.id,
+        }
+    } else if let Some(path) = matches.get_one::<String>("pack-file")
+        .or_else(|| matches.get_one::<String>("check-pack-file")) {
+        source = std::fs::read_to_string(path).map_err(|error| {
+            GpcError::new(
+                ErrorCode::InvalidArgument,
+                format!("Reading theme file '{path}': {error}"),
+            )
+        })?;
+        RenderPack::Source {
+            source: &source,
+            label: path,
+        }
+    } else {
+        RenderPack::BuiltIn
+    };
+    if matches.get_flag("check") || matches.contains_id("check-pack-file") {
+        if let RenderPack::Source { source, label } = pack {
+            crate::conformance::check_pack(source, label)?;
+            return print_text(&format!("PASS {label}: light and dark contrast/fonts\n"));
+        }
+        return Err(GpcError::new(ErrorCode::MissingArgument, "Checking requires a theme"));
     }
     let id = matches.get_one::<String>("id").ok_or_else(|| {
         GpcError::new(
@@ -235,7 +300,7 @@ fn execute(args: Vec<OsString>, registry: Registry) -> Result<(), GpcError> {
         .get_one::<PathBuf>("out")
         .cloned()
         .unwrap_or_else(|| PathBuf::from("out").join(format!("{id}-{theme_name}.png")));
-    let data = render(showcase, &RenderOptions { theme, out })?;
+    let data = render(showcase, &RenderOptions { theme, pack, out })?;
     if json {
         print_json(&Envelope::new(
             ResponseType::Render,
@@ -265,4 +330,36 @@ fn print_text(text: &str) -> Result<(), GpcError> {
 
 fn output_error(error: impl std::fmt::Display) -> GpcError {
     GpcError::new(ErrorCode::WriteFailed, format!("Writing stdout: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_flags_are_exclusive_and_checks_do_not_require_showcases() {
+        for args in [
+            vec!["gpc-render", "sample", "--pack", "x", "--pack-file", "x.json"],
+            vec!["gpc-render", "--list", "--pack", "x"],
+            vec!["gpc-render", "sample", "--check-pack-file", "x.json"],
+            vec!["gpc-render", "--check", "--pack", "x", "--json"],
+        ] {
+            assert_eq!(command().try_get_matches_from(args).unwrap_err().kind(), ErrorKind::ArgumentConflict);
+        }
+        for args in [
+            vec!["gpc-render", "--check-pack-file", "x.json"],
+            vec!["gpc-render", "--check", "--pack", "x"],
+            vec!["gpc-render", "sample", "--pack-file", "x.json"],
+        ] {
+            assert!(command().try_get_matches_from(args).is_ok());
+        }
+    }
+
+    #[test]
+    fn manifest_includes_theme_options() {
+        let manifest = describe();
+        for flag in ["--pack <id>", "--pack-file <path>", "--check-pack-file <path>", "--check"] {
+            assert!(manifest.options.iter().any(|option| option.flag == flag));
+        }
+    }
 }

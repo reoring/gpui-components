@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 gc-contract.workspace = true
 gc-showcase = { path = "../gc-showcase", features = ["headless"] }
+gc-themes = { workspace = true, features = ["fonts"] }
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
