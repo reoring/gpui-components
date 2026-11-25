@@ -1,6 +1,6 @@
 use gc_contract::{
     ComponentDoc, ComponentKind, ComponentListData, Manifest, MethodDoc, RelatedKind, SearchData,
-    SearchDomain,
+    SearchDomain, TemplateDoc, TemplateKind, TemplateListData, TemplateWriteData,
 };
 use std::fmt::Write;
 
@@ -92,6 +92,16 @@ pub(crate) fn component(component: &ComponentDoc) -> String {
     .unwrap();
     writeln!(
         out,
+        "Templates: {}",
+        if component.templates.is_empty() {
+            "(none)".into()
+        } else {
+            component.templates.join(", ")
+        }
+    )
+    .unwrap();
+    writeln!(
+        out,
         "Use `gpc component {} --json` for complete structured documentation.",
         component.name
     )
@@ -170,4 +180,115 @@ pub(crate) fn manifest(data: &Manifest) -> String {
         "Use `gpc manifest --json` for arguments, options, response types, and error codes.\n",
     );
     out
+}
+
+fn template_kind(kind: TemplateKind) -> &'static str {
+    match kind {
+        TemplateKind::Page => "page",
+        TemplateKind::Overlay => "overlay",
+        TemplateKind::Block => "block",
+    }
+}
+
+pub(crate) fn template_list(data: &TemplateListData) -> String {
+    let mut out = String::new();
+    for template in &data.templates {
+        writeln!(
+            out,
+            "{}\t{}\t{}",
+            template.id,
+            template_kind(template.kind),
+            template.summary
+        )
+        .unwrap();
+    }
+    out
+}
+
+pub(crate) fn template(template: &TemplateDoc) -> String {
+    let mut out = format!(
+        "{}\n{} [{}]\n{}\nUses: {}\n",
+        template.id,
+        template.title,
+        template_kind(template.kind),
+        template.summary,
+        if template.uses.is_empty() {
+            "(none)".into()
+        } else {
+            template.uses.join(", ")
+        }
+    );
+    if template.examples.is_empty() {
+        out.push_str("Examples: (none installed)\n");
+    } else {
+        out.push_str("Examples:\n");
+        for example in &template.examples {
+            writeln!(out, "  {} — gpc render {}", example.id, example.id).unwrap();
+        }
+    }
+    if let Some(section) = use_section(&template.docs) {
+        writeln!(out, "\n{}\n", section.trim_end()).unwrap();
+    }
+    writeln!(
+        out,
+        "Copy with `gpc template {} --out <dir>`; add `mod {};` to the parent module.",
+        template.id, template.module
+    )
+    .unwrap();
+    out
+}
+
+/// Only top-level Markdown headings outside fences delimit the manual's Use section.
+fn use_section(docs: &str) -> Option<&str> {
+    let mut start = None;
+    let mut offset = 0;
+    let mut fence = None;
+    for line in docs.split_inclusive('\n') {
+        let trimmed = line.trim();
+        let marker = trimmed.as_bytes().first().copied();
+        let fence_length = trimmed
+            .bytes()
+            .take_while(|byte| Some(*byte) == marker)
+            .count();
+        if let Some((open_marker, open_length)) = fence {
+            if marker == Some(open_marker)
+                && fence_length >= open_length
+                && trimmed[fence_length..].is_empty()
+            {
+                fence = None;
+            }
+        } else if matches!(marker, Some(b'`' | b'~')) && fence_length >= 3 {
+            fence = Some((marker.unwrap(), fence_length));
+        } else if trimmed == "# Use" {
+            start.get_or_insert(offset);
+        } else if trimmed.starts_with("# ") && start.is_some() {
+            return start.map(|start| &docs[start..offset]);
+        }
+        offset += line.len();
+    }
+    start.map(|start| &docs[start..])
+}
+
+pub(crate) fn template_write(data: &TemplateWriteData) -> String {
+    format!("{}\nmod {};\n", data.path, data.module)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn use_section_keeps_subheadings_and_code_but_not_adaptation_notes() {
+        let docs = "Summary\n\n# Use\n\n```rust\n# Hidden code line\n```\n## Mount\nbody\n\n# Adapt\nchange this\n";
+        assert_eq!(
+            use_section(docs),
+            Some("# Use\n\n```rust\n# Hidden code line\n```\n## Mount\nbody\n\n")
+        );
+        assert_eq!(use_section("```\n# Use\n```\n"), None);
+        assert_eq!(
+            use_section("# Use\n~~~\n# Adapt\n~~~\n"),
+            Some("# Use\n~~~\n# Adapt\n~~~\n")
+        );
+        assert_eq!(use_section("Summary only"), None);
+    }
 }

@@ -22,7 +22,8 @@
 //! 3. **Plain data in, events out.** The public surface is a view type with a `new`, input types
 //!    defined in the file (`pub struct`s of `SharedString`, numbers, enums), and an event enum
 //!    emitted through `EventEmitter`. A template never performs the application's action itself
-//!    and never names an application type.
+//!    and never names an application type. An overlay opened by a function rather than held as a
+//!    view (a dialog) reports through a callback that receives a plain choice or value type.
 //! 4. **No fixture data.** Sample content lives in the template's showcase, not in the template.
 //! 5. **Theme tokens only.** Colours come from `cx.theme()`; sizes that are not Kit helpers are
 //!    named constants at the top of the file.

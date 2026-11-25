@@ -6,7 +6,7 @@ use gc_contract::{
 pub(crate) struct Builtin {
     pub command: Command,
     responses: Vec<ResponseType>,
-    examples: Vec<&'static str>,
+    examples: Vec<String>,
     failure: &'static str,
 }
 
@@ -26,12 +26,55 @@ pub(crate) fn builtins() -> Vec<Builtin> {
                 .arg(Arg::new("Name").help("Component type name (case-insensitive fallback)"))
                 .arg(json_arg()),
             responses: vec![ResponseType::ComponentList, ResponseType::ComponentDetail],
-            examples: vec!["gpc component --json", "gpc component Button --json"],
+            examples: vec![
+                "gpc component --json".into(),
+                "gpc component Button --json".into(),
+            ],
             failure: "Unknown component, invalid catalog, or external command failure",
         },
         Builtin {
+            command: Command::new("template")
+                .about("List, inspect, or copy a standalone GPUI Kit template")
+                .arg(Arg::new("id").help("Template id"))
+                .arg(
+                    Arg::new("out")
+                        .long("out")
+                        .value_name("dir")
+                        .value_parser(clap::value_parser!(std::path::PathBuf))
+                        .requires("id")
+                        .help("Copy the module into this directory (created if needed)"),
+                )
+                .arg(
+                    Arg::new("force")
+                        .long("force")
+                        .action(ArgAction::SetTrue)
+                        .requires("out")
+                        .help("Overwrite an existing module; requires --out"),
+                )
+                .arg(json_arg()),
+            responses: vec![
+                ResponseType::TemplateList,
+                ResponseType::TemplateDetail,
+                ResponseType::TemplateWrite,
+            ],
+            examples: std::iter::once("gpc template --json".into())
+                .chain(
+                    gc_templates::TEMPLATES
+                        .first()
+                        .into_iter()
+                        .flat_map(|template| {
+                            [
+                                format!("gpc template {} --json", template.id),
+                                format!("gpc template {} --out src --json", template.id),
+                            ]
+                        }),
+                )
+                .collect(),
+            failure: "Unknown template, existing file, write failure, invalid catalog, or external command failure",
+        },
+        Builtin {
             command: Command::new("search")
-                .about("Search component names, documentation, methods, and showcases")
+                .about("Search components, showcases, and templates")
                 .arg(
                     Arg::new("query")
                         .required(true)
@@ -47,7 +90,7 @@ pub(crate) fn builtins() -> Vec<Builtin> {
                 )
                 .arg(json_arg()),
             responses: vec![ResponseType::Search],
-            examples: vec!["gpc search buton --limit 5 --json"],
+            examples: vec!["gpc search buton --limit 5 --json".into()],
             failure: "Invalid catalog or external command failure",
         },
         Builtin {
@@ -55,7 +98,7 @@ pub(crate) fn builtins() -> Vec<Builtin> {
                 .about("Describe built-in and installed sibling commands")
                 .arg(json_arg()),
             responses: vec![ResponseType::Manifest],
-            examples: vec!["gpc manifest --json"],
+            examples: vec!["gpc manifest --json".into()],
             failure: "An external command could not describe itself",
         },
     ]
@@ -145,11 +188,7 @@ impl Builtin {
                 .get_arguments()
                 .any(|arg| arg.get_long() == Some("json")),
             response_types: self.responses.clone(),
-            examples: self
-                .examples
-                .iter()
-                .map(|example| (*example).to_owned())
-                .collect(),
+            examples: self.examples.clone(),
             exit_codes: vec![
                 ExitCodeDoc {
                     code: 0,
@@ -166,5 +205,33 @@ impl Builtin {
             ],
             external: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copying_requires_an_id_and_force_requires_an_output_directory() {
+        let builtins = builtins();
+        for args in [
+            vec!["gpc", "template", "--out", "src"],
+            vec!["gpc", "template", "example", "--force"],
+            vec!["gpc", "template", "--force", "--out", "src"],
+        ] {
+            assert_eq!(
+                parser(&builtins)
+                    .try_get_matches_from(args)
+                    .unwrap_err()
+                    .kind(),
+                clap::error::ErrorKind::MissingRequiredArgument
+            );
+        }
+        assert!(
+            parser(&builtins)
+                .try_get_matches_from(["gpc", "template", "example", "--out", "src", "--force"])
+                .is_ok()
+        );
     }
 }

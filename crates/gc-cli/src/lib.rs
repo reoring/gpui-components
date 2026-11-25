@@ -1,6 +1,7 @@
 //! Toolkit-free `gpc` commands and the sibling executable protocol.
 mod commands;
 mod external;
+mod templates;
 mod text;
 
 use clap::error::ErrorKind;
@@ -12,6 +13,7 @@ use serde::Serialize;
 use std::{
     ffi::OsString,
     io::{self, Write},
+    path::PathBuf,
 };
 
 const CATALOG: &str = include_str!("../../../catalog/gpui-component.json");
@@ -83,9 +85,17 @@ pub fn run(args: Vec<OsString>) -> Result<i32, GpcError> {
                 component.examples = external::showcases(&directory)?
                     .into_iter()
                     .filter(|showcase| {
-                        showcase.subject == Subject::Component(component.name.clone())
+                        matches!(&showcase.subject, Subject::Component(name) if name == &component.name)
                     })
                     .collect();
+                for template in gc_templates::TEMPLATES {
+                    if templates::uses(template.source, &catalog)?
+                        .iter()
+                        .any(|name| name == &component.name)
+                    {
+                        component.templates.push(template.id.into());
+                    }
+                }
                 answer(ResponseType::ComponentDetail, &component, json, || {
                     text::component(&component)
                 })?;
@@ -107,6 +117,29 @@ pub fn run(args: Vec<OsString>) -> Result<i32, GpcError> {
                 })?;
             }
         }
+        "template" => {
+            if let Some(id) = args.get_one::<String>("id") {
+                let template = templates::lookup(id)?;
+                if let Some(directory) = args.get_one::<PathBuf>("out") {
+                    let data = templates::write(template, directory, args.get_flag("force"))?;
+                    answer(ResponseType::TemplateWrite, &data, json, || {
+                        text::template_write(&data)
+                    })?;
+                } else {
+                    let catalog = gc_catalog::load(CATALOG)?;
+                    let data =
+                        templates::detail(template, &catalog, external::showcases(&directory)?)?;
+                    answer(ResponseType::TemplateDetail, &data, json, || {
+                        text::template(&data)
+                    })?;
+                }
+            } else {
+                let data = templates::list();
+                answer(ResponseType::TemplateList, &data, json, || {
+                    text::template_list(&data)
+                })?;
+            }
+        }
         "search" => {
             let query = args
                 .get_one::<String>("query")
@@ -117,6 +150,25 @@ pub fn run(args: Vec<OsString>) -> Result<i32, GpcError> {
             let catalog = gc_catalog::load(CATALOG)?;
             let mut results = gc_catalog::search(&catalog, query, usize::MAX)?.results;
             let normalized = query.trim().to_lowercase();
+            for template in gc_templates::TEMPLATES {
+                let summary = templates::summary(template.source);
+                let uses = templates::uses(template.source, &catalog)?;
+                if let Some(score) = gc_catalog::match_score(
+                    &normalized,
+                    template.id,
+                    [template.title, summary.as_str()]
+                        .into_iter()
+                        .chain(uses.iter().map(String::as_str)),
+                ) {
+                    results.push(SearchHit {
+                        domain: SearchDomain::Template,
+                        name: template.id.into(),
+                        summary,
+                        score,
+                        follow_up: format!("gpc template {}", template.id),
+                    });
+                }
+            }
             for showcase in external::showcases(&directory)? {
                 if let Some(score) = gc_catalog::match_score(
                     &normalized,

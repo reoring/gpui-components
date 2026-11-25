@@ -9,9 +9,11 @@ publish.workspace = true
 [dependencies]
 gc-catalog = { path = "../gc-catalog" }
 gc-contract.workspace = true
+gc-templates.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+syn = { version = "=2.0.119", default-features = false, features = ["full", "parsing", "visit"] }
 
 [[bin]]
 name = "gpc"
