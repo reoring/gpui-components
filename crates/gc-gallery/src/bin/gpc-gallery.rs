@@ -137,7 +137,7 @@ fn open(showcase: Showcase, theme: ThemeArg) -> Result<(), GpcError> {
     let failure: Rc<RefCell<Option<GpcError>>> = Rc::default();
     let failed = failure.clone();
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             let mode = match theme {

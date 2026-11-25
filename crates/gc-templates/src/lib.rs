@@ -69,4 +69,12 @@ macro_rules! templates {
 
 templates! {
     settings_page: "settings-page", "Settings page", Page;
+    app_shell: "app-shell", "Application shell", Page;
+    tab_strip: "tab-strip", "Tab strip", Block;
+    find_bar: "find-bar", "Find bar", Block;
+    command_palette: "command-palette", "Command palette", Overlay;
+    confirm_dialog: "confirm-dialog", "Confirm dialog", Overlay;
+    form_dialog: "form-dialog", "Form dialog", Overlay;
+    chat_panel: "chat-panel", "Chat panel", Page;
+    welcome_page: "welcome-page", "Welcome page", Page;
 }

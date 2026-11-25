@@ -1,0 +1,240 @@
+//! Usage example of the `app-shell` template: a document application's frame with a navigation
+//! list, a collapsed outline, the open document, a details column and a status bar. Every region
+//! is a small view of this file; the application answers the shell's events.
+
+use gc_showcase::gpui_kit::assets::IconName;
+use gc_showcase::gpui_kit::component::list::ListItem;
+use gc_showcase::gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex,
+};
+use gc_showcase::gpui_kit::{
+    AnyView, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, rems,
+};
+use gc_showcase::{Showcase, Subject, stage};
+use gc_templates::app_shell::{AppShell, AppShellEvent, Panel, PanelAction, StatusItem};
+
+const FOLDERS: [(IconName, &str); 6] = [
+    (IconName::Inbox, "Inbox"),
+    (IconName::FileText, "Drafts"),
+    (IconName::Star, "Starred"),
+    (IconName::FolderOpen, "Projects"),
+    (IconName::Globe, "Shared with me"),
+    (IconName::Delete, "Trash"),
+];
+
+const DETAILS: [(&str, &str); 5] = [
+    ("Owner", "Ada Lovelace"),
+    ("Created", "12 March"),
+    ("Modified", "Today, 09:41"),
+    ("Words", "1,284"),
+    ("Status", "In review"),
+];
+
+struct Navigation {
+    selected: usize,
+}
+
+/// A panel body at the shell's density: compact rows in a padded column.
+impl Render for Navigation {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let rows = FOLDERS.iter().enumerate().map(|(ix, (icon, name))| {
+            ListItem::new(ix)
+                .text_sm()
+                .selected(ix == self.selected)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(Icon::new(*icon).small().text_color(muted))
+                        .child(*name),
+                )
+        });
+        div().id("folders").size_full().px_1().py_1().children(rows)
+    }
+}
+
+/// The collapsed panel's body, an empty panel's hint; not rendered while the panel is collapsed.
+struct Outline;
+
+impl Render for Outline {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_3()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child("No headings in this document")
+    }
+}
+
+struct Document;
+
+impl Render for Document {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        v_flex()
+            .size_full()
+            .gap_3()
+            .px_10()
+            .py_8()
+            .bg(theme.background)
+            .child(div().text_2xl().font_semibold().child("Quarterly planning"))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("Edited today by Ada Lovelace and Grace Hopper"),
+            )
+            .child(div().line_height(rems(1.6)).child(
+                "This quarter we finish the migration to the new storage engine, ship offline \
+                 editing to every customer, and halve the time a new teammate needs before their \
+                 first change lands. Each goal below names its owner, the measure we will report \
+                 every two weeks, and what we will stop doing to make room for it.",
+            ))
+    }
+}
+
+struct Details;
+
+impl Render for Details {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .gap_2()
+            .p_3()
+            .text_sm()
+            .children(DETAILS.iter().map(|(label, value)| {
+                h_flex()
+                    .justify_between()
+                    .gap_2()
+                    .child(div().text_color(muted).child(*label))
+                    .child(*value)
+            }))
+    }
+}
+
+struct AppShellDemo {
+    shell: Entity<AppShell>,
+    /// The last thing the shell reported; a real application saves its layout or runs the action.
+    last_event: Option<SharedString>,
+    _events: Subscription,
+}
+
+fn panel(id: &'static str, title: &'static str, body: AnyView) -> Panel {
+    Panel {
+        id: id.into(),
+        title: title.into(),
+        actions: Vec::new(),
+        collapsed: false,
+        body,
+    }
+}
+
+fn status(
+    id: &'static str,
+    text: &'static str,
+    icon: Option<IconName>,
+    clickable: bool,
+) -> StatusItem {
+    StatusItem {
+        id: id.into(),
+        text: text.into(),
+        icon,
+        clickable,
+    }
+}
+
+impl AppShellDemo {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let navigation: AnyView = cx.new(|_| Navigation { selected: 3 }).into();
+        let outline: AnyView = cx.new(|_| Outline).into();
+        let document: AnyView = cx.new(|_| Document).into();
+        let details: AnyView = cx.new(|_| Details).into();
+        let shell = cx.new(|cx| {
+            let mut files = panel("files", "Files", navigation);
+            files.actions.push(PanelAction {
+                id: "new".into(),
+                icon: IconName::Plus,
+                tooltip: "New document".into(),
+            });
+            let mut outline = panel("outline", "Outline", outline);
+            outline.collapsed = true;
+            let mut shell = AppShell::new(
+                vec![files, outline],
+                document,
+                vec![panel("details", "Details", details)],
+                cx,
+            );
+            shell.set_status(
+                vec![
+                    status("sync", "Synced", Some(IconName::CircleCheck), false),
+                    status("words", "1,284 words", None, false),
+                ],
+                vec![
+                    status("cursor", "Ln 12, Col 4", None, false),
+                    status("encoding", "UTF-8", None, false),
+                    status("notifications", "", Some(IconName::Bell), true),
+                ],
+                cx,
+            );
+            shell
+        });
+        let _events = cx.subscribe(&shell, |this, _, event: &AppShellEvent, cx| {
+            this.last_event = Some(match event {
+                AppShellEvent::PanelAction { action, .. } => format!("Action {action}").into(),
+                AppShellEvent::StatusItemClicked(id) => format!("Clicked {id}").into(),
+                AppShellEvent::PanelToggled { panel, .. } => format!("Toggled {panel}").into(),
+            });
+            cx.notify();
+        });
+        Self {
+            shell,
+            last_event: None,
+            _events,
+        }
+    }
+}
+
+impl Render for AppShellDemo {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        stage(cx)
+            .child(
+                div()
+                    .size_full()
+                    .border_1()
+                    .border_color(theme.border)
+                    .rounded(theme.radius_lg)
+                    .overflow_hidden()
+                    .child(self.shell.clone()),
+            )
+            .children(self.last_event.clone().map(|event| {
+                div()
+                    .absolute()
+                    .top_1()
+                    .right_6()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(event)
+            }))
+    }
+}
+
+fn build(_: &mut Window, cx: &mut App) -> AnyView {
+    cx.new(AppShellDemo::new).into()
+}
+
+pub fn showcase() -> Showcase {
+    Showcase {
+        id: "app-shell",
+        title: "Application shell",
+        subject: Subject::Template("app-shell"),
+        size: (1100, 700),
+        source: include_str!("app_shell.rs"),
+        build,
+    }
+}
