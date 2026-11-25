@@ -13,17 +13,21 @@ name=${1:?usage: scripts/build-web-dev.sh <name>}
 site="$root/out/web-$name"
 full="$root/out/web"
 [[ -d "$full/assets/icons" ]] || { printf 'Build the full site first: scripts/build-web.sh\n' >&2; exit 1; }
-bindgen=$(command -v wasm-bindgen || echo "$HOME/.cargo/bin/wasm-bindgen")
-[[ -x "$bindgen" ]] || { printf 'Missing wasm-bindgen (cargo install wasm-bindgen-cli)\n' >&2; exit 1; }
-
-"$root/scripts/cargo.sh" build -p gc-viewer-web --target wasm32-unknown-unknown --release
-
 # Assemble beside the live directory, then swap, so a reload never sees half a module.
 staging="$site.staging.$$"
 rm -rf -- "$staging"
-mkdir -p "$staging"
-"$bindgen" --target web --no-typescript --out-dir "$staging/pkg" \
-    "$root/target/wasm32-unknown-unknown/release/gc_viewer_web.wasm"
+mkdir -p "$staging/pkg"
+trap 'rm -rf -- "$staging"' EXIT
+if [[ "${GPC_WEB_BUILD:-local}" == remote ]]; then
+    # Build and bind on the Mac build host (scripts/remote.sh): no VM lock, about 5 s warm.
+    "$root/scripts/remote.sh" web crates/gc-viewer-web/Cargo.toml gc_viewer_web "$staging/pkg"
+else
+    bindgen=$(command -v wasm-bindgen || echo "$HOME/.cargo/bin/wasm-bindgen")
+    [[ -x "$bindgen" ]] || { printf 'Missing wasm-bindgen (cargo install wasm-bindgen-cli)\n' >&2; exit 1; }
+    "$root/scripts/cargo.sh" build -p gc-viewer-web --target wasm32-unknown-unknown --release
+    "$bindgen" --target web --no-typescript --out-dir "$staging/pkg" \
+        "$root/target/wasm32-unknown-unknown/release/gc_viewer_web.wasm"
+fi
 cp crates/gc-viewer-web/www/index.html "$staging/index.html"
 ln -s "$full/assets" "$staging/assets"
 rm -rf -- "$site.old"

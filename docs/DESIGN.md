@@ -418,3 +418,47 @@ slices independent.
 - GPUI clips to rectangles, never to rounded corners (`ContentMask`). A rounded frame cannot hide
   a child's square fill: a surface rounds its own fills, and showcases of edge-docked templates
   (bars, shells, split views) are framed as rectangular window regions.
+
+## 11. Guide and site (2026-11-25)
+
+- The site (`gc-viewer`, web host `gc-viewer-web`) is the library as a GPUI application laid out
+  as a website: `Docs` · `Components` · `Templates` · `Themes`, card grids, detail pages with
+  the showcase mounted live. It reads the registries directly; categories are data
+  (`Template.category`, `gc_gallery::component_categories()`, `gc_gallery::theme_board()`).
+- The guide is `docs/guide/NN-<id>.md`, registered by directory in `gc-docs` and drawn by the
+  site's Docs page with the Kit's `TextView`. Links may target guide pages or `https://` only.
+
+## 12. Interaction pass (2026-11-25)
+
+Until this pass a showcase was verified by its first rendered frame. Every control of all 100
+showcases, and the site's own controls, were then exercised in headless WebKit by six agents,
+each on its own build of the site (`scripts/build-web-dev.sh <name>`); about seventy defects
+were fixed at their cause.
+
+What it established:
+
+- **A showcase must hold state.** The first showcases were static pictures: nothing responded.
+  The contract now says every control that is not a disabled example responds.
+- **Enter twice on the web** had one cause: a Kit single-line input emits `PressEnter` and
+  propagates; GPUI web cancels the DOM keydown only when the keystroke ends handled; the browser
+  then fires `beforeinput insertLineBreak`, which GPUI turns into a second Enter. The web host
+  ends a still-propagating Enter at its root (`WebRoot`), inside GPUI's dispatch, so the
+  IME-deferred path is untouched. Upstream report: `crates/gc-viewer-web/UPSTREAM-enter-twice.md`.
+- **Keyboard on the web needs a focus owner.** With nothing focused, Tab is unhandled, the
+  browser moves focus off GPUI's hidden textarea, and no key reaches the application again. The
+  site holds focus itself and defines a tab order.
+- **Kit dialogs and sheets belong to the window**, not to a region; the site draws its top bar
+  and back link above the Kit's dialog layer so a showcase's dialog cannot trap the visitor.
+- **GPUI API traps met:** `track_focus(&handle).tab_index(n)` ignores the index (make the handle
+  itself a tab stop); `actions!` expands to `gpui::…` paths (alias `gpui_kit as gpui`); scroll
+  containers created at one call site share an id unless each is given its own.
+- **Kit defects reported, not worked around:** disabled states drawn like enabled ones
+  (breadcrumb, stepper, accordion item, rating, number-input steppers, date and time fields
+  taking focus), `DataTable`'s sort icon also selecting the column, step curves dropping the last
+  value, uneven chart ticks, `Separator::label` not centred, `Button::loading` without an icon
+  showing nothing, `Link` not focusable, OTP input without paste, slider without keyboard, a
+  tooltip that survives its element scrolling away.
+
+Not covered: Chrome and Firefox (headless Chromium delivers no pointer input to the canvas on the
+build VM), a real input method, touch, the native window, and any replay of these checks: only
+the pure logic gained unit tests.

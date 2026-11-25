@@ -292,17 +292,28 @@ Templates by kind:
 
 ## Known limits
 
-- **Interaction is largely untested.** Showcases are verified by their first rendered frame and
-  by unit tests of their logic. Only a handful of controls have been clicked in the viewer.
+- **Interaction was verified by hand, once.** Every control of every showcase was exercised in a
+  headless WebKit browser, and the defects found were fixed. Nothing replays those checks: only
+  the pure logic has unit tests. Chrome, Firefox, a real input method and the native window were
+  not exercised.
 - **The catalog has holes.** State types such as `InputState`, builder parts such as
   `SettingItem`, trait implementations and enum variants are not all reachable through
   `gpc component`; for those, read the Kit source.
-- **Web:** Enter is delivered twice to single-line inputs (a GPUI web platform defect), and the
-  build needs an unstable compiler feature, which `scripts/cargo.sh` enables for you.
-- **Hover-only components** (Tooltip, HoverCard, ContextMenu) cannot be shown open in a render.
-- **GPUI Kit:** a dialog's shadow ignores the theme's `shadow` setting, and
-  `ThemeRegistry::load_themes_from_str` silently skips a file whose variant names are already
-  registered; the loading code above avoids the registry for that reason.
+- **Web:** the build needs an unstable compiler feature, which `scripts/cargo.sh` enables for
+  you. The bundled fonts have no Japanese, Chinese or Korean glyphs: such text is accepted and
+  kept, but drawn as boxes.
+- **Web, Enter:** GPUI's web platform delivers Enter twice to a single-line input unless the
+  keystroke ends handled. The site's web host finishes it at its root; an application of your
+  own needs the same few lines (`crates/gc-viewer-web/src/lib.rs`, `WebRoot`).
+- **Hover-only components** (Tooltip, HoverCard, ContextMenu) cannot be shown open in a render;
+  they do open in the viewer.
+- **Dialogs and sheets cover the whole window.** GPUI Kit anchors them to the window, so in the
+  site they overlay the page around the preview too.
+- **GPUI Kit:** a dialog's shadow ignores the theme's `shadow` setting; a tooltip can stay on
+  screen when its element scrolls away under the pointer; several components draw their
+  disabled state like the enabled one; and `ThemeRegistry::load_themes_from_str` silently skips
+  a file whose variant names are already registered, which is why the loading code above avoids
+  the registry.
 
 ## Read more
 
