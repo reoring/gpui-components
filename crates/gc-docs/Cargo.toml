@@ -1,0 +1,8 @@
+[package]
+name = "gc-docs"
+description = "The guide: the Markdown pages of docs/guide, registered in reading order for the viewer and the CLI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
