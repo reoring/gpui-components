@@ -119,7 +119,9 @@ The authoritative text is the module documentation of `crates/gc-templates/src/l
 
 ## Add a template to the library
 
-1. Write `crates/gc-templates/src/<module>.rs`, obeying the rules above.
+1. Write `crates/gc-templates/src/<module>.rs`, obeying the rules above, and format it with
+   `rustfmt --edition 2024 <file>`: `cargo fmt` does not reach the template files, and a copy
+   that the application formats should not differ from its template.
 2. Register it with one line of the `templates!` list in `crates/gc-templates/src/lib.rs`:
    `<module>: "<id>", "<Title>", <Page|Overlay|Block>, "<Category>";`
 3. Write its showcase, `crates/gc-gallery/src/showcases/<module>.rs`, with

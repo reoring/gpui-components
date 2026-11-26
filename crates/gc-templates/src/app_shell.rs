@@ -79,6 +79,18 @@
 //! - `LEFT_WIDTH`, `RIGHT_WIDTH`, `MIN_*`: the starting widths and the limits of a drag. The
 //!   shell keeps widths for as long as it lives; to restore them across runs, store the sizes
 //!   `on_resize` reads and [`AppShellEvent::LeftColumnToggled`], and start from them.
+//! - `STATUS_BAR_HEIGHT`: the status bar's fixed height (see `# Cost`); it fits a line of the
+//!   status bar's small text or an extra-small Kit button in the default theme.
+//!
+//! # Cost
+//!
+//! A frame in which only the main view changed (a list scrolled, new rows arrived) redraws the
+//! main view and the few elements that frame it, and reuses everything else as it was drawn: the
+//! title bar (with the actions view), the panel bodies, the rail and the status bar are cached
+//! views. A cached view is drawn again only when it, or a view inside it, called `cx.notify()`:
+//! the views the application passes must notify when what they draw changes (GPUI's rule for
+//! every view), and the shell's setters redraw the bar they change. The two bars therefore have
+//! fixed heights: the Kit's `TITLE_BAR_HEIGHT` and `STATUS_BAR_HEIGHT`.
 //!
 //! # Keys
 //!
@@ -96,14 +108,15 @@ use gpui_kit::component::sidebar::SidebarToggleButton;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, ResizablePanel, ResizableState, Sizable as _, TitleBar, h_flex,
-    h_resizable, resizable_panel, v_flex, v_resizable,
+    ActiveTheme as _, Icon, ResizablePanel, ResizableState, Sizable as _, TITLE_BAR_HEIGHT,
+    TitleBar, h_flex, h_resizable, resizable_panel, v_flex, v_resizable,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity,
     EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    Render, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _,
+    WeakEntity, Window, div, px,
 };
 
 const LEFT_WIDTH: f32 = 240.;
@@ -120,6 +133,9 @@ const TRAFFIC_LIGHT_INSET: f32 = 78.;
 /// The title bar's start padding when there is no such room.
 const TITLE_BAR_EDGE: f32 = 8.;
 const MARK_SIZE: f32 = 20.;
+/// The status bar's height: what the Kit's `StatusBar` takes for a line of its small text in the
+/// default theme, kept whatever it shows.
+const STATUS_BAR_HEIGHT: f32 = 28.5;
 const HIDE_SIDEBAR: &str = "Hide sidebar";
 const SHOW_SIDEBAR: &str = "Show sidebar";
 
@@ -157,7 +173,7 @@ pub struct PanelAction {
 /// One status bar item; `id` is unique among the items and the message. A clickable item is a
 /// button and emits [`AppShellEvent::StatusItemClicked`]; an empty `text` with an icon is an icon
 /// button, named by its `id` for assistive technologies.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StatusItem {
     pub id: SharedString,
     pub text: SharedString,
@@ -181,7 +197,7 @@ pub enum StatusTone {
 
 /// The product at the start of the title bar: its icon on the theme's primary fill, then its
 /// name. Pressing it emits [`AppShellEvent::ProductClicked`].
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProductMark {
     pub name: SharedString,
     pub icon: IconName,
@@ -189,7 +205,7 @@ pub struct ProductMark {
 
 /// One step of the breadcrumb, e.g. a folder, then a document. `id` is the application's and
 /// comes back in [`AppShellEvent::CrumbClicked`].
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Crumb {
     pub id: SharedString,
     pub text: SharedString,
@@ -255,6 +271,27 @@ pub struct AppShell {
     /// The Kit state of the columns; rebuilt when a side column appears or goes, so the columns
     /// start at the kept widths.
     columns: Entity<ResizableState>,
+    /// The title bar and the status bar as views of their own (see `# Cost`).
+    title_bar: Entity<Bar>,
+    status_bar: Entity<Bar>,
+}
+
+/// A bar of the frame drawn as a view of its own, from the shell's data, so that a frame which
+/// redraws only the views inside the shell reuses it as it was drawn. The shell redraws it when a
+/// setter changes what it shows.
+struct Bar {
+    shell: WeakEntity<AppShell>,
+    draw: fn(&AppShell, &mut Context<AppShell>) -> AnyElement,
+}
+
+impl Render for Bar {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let draw = self.draw;
+        // A column, so that the bar stretches across the width the shell laid out for it.
+        // Fails only while the window closes, and the bar with it.
+        let bar = self.shell.update(cx, |shell, cx| draw(shell, cx)).ok();
+        v_flex().size_full().children(bar)
+    }
 }
 
 impl EventEmitter<AppShellEvent> for AppShell {}
@@ -262,6 +299,15 @@ impl EventEmitter<AppShellEvent> for AppShell {}
 impl AppShell {
     /// An empty `left` or `right` leaves that column out.
     pub fn new(left: Vec<Panel>, main: AnyView, right: Vec<Panel>, cx: &mut Context<Self>) -> Self {
+        let shell = cx.weak_entity();
+        let title_bar = cx.new(|_| Bar {
+            shell: shell.clone(),
+            draw: |shell, cx| shell.render_title_bar(cx).into_any_element(),
+        });
+        let status_bar = cx.new(|_| Bar {
+            shell,
+            draw: |shell, cx| shell.render_status(cx).into_any_element(),
+        });
         let mut column = |panels, width| Column {
             panels,
             width: px(width),
@@ -281,13 +327,25 @@ impl AppShell {
             left_collapsed: false,
             traffic_light_inset: false,
             columns: cx.new(|_| ResizableState::default()),
+            title_bar,
+            status_bar,
         }
     }
 
+    /// Draws `bar` again at the next frame.
+    fn redraw(bar: &Entity<Bar>, cx: &mut Context<Self>) {
+        bar.update(cx, |_, cx| cx.notify());
+    }
+
+    /// Replaces the panels of a side column; an empty list hides the column, and it comes back
+    /// at the width it had.
     pub fn set_panels(&mut self, side: Side, panels: Vec<Panel>, cx: &mut Context<Self>) {
         let before = self.shown();
         self.column_mut(side).panels = panels;
         self.relayout(before, cx);
+        if side == Side::Left {
+            Self::redraw(&self.title_bar, cx);
+        }
         cx.notify();
     }
 
@@ -303,32 +361,32 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         self.status = (left, right);
-        cx.notify();
+        Self::redraw(&self.status_bar, cx);
     }
 
     /// Shows a transient message after the left status items, or clears it. The shell keeps it
     /// until the application replaces or clears it.
     pub fn set_message(&mut self, message: Option<StatusItem>, cx: &mut Context<Self>) {
         self.message = message;
-        cx.notify();
+        Self::redraw(&self.status_bar, cx);
     }
 
     /// The product mark at the start of the title bar; `None` draws none.
     pub fn set_product(&mut self, product: Option<ProductMark>, cx: &mut Context<Self>) {
         self.product = product;
-        cx.notify();
+        Self::redraw(&self.title_bar, cx);
     }
 
     /// The breadcrumb after the product mark, outermost first; empty draws none.
     pub fn set_breadcrumb(&mut self, crumbs: Vec<Crumb>, cx: &mut Context<Self>) {
         self.crumbs = crumbs;
-        cx.notify();
+        Self::redraw(&self.title_bar, cx);
     }
 
     /// The application's controls at the end of the title bar; `None` draws none.
     pub fn set_actions(&mut self, actions: Option<AnyView>, cx: &mut Context<Self>) {
         self.actions = actions;
-        cx.notify();
+        Self::redraw(&self.title_bar, cx);
     }
 
     /// Leaves `TRAFFIC_LIGHT_INSET` at the start of the title bar for window controls the system
@@ -336,7 +394,7 @@ impl AppShell {
     /// `TITLE_BAR_EDGE`, which is the default.
     pub fn set_traffic_light_inset(&mut self, inset: bool, cx: &mut Context<Self>) {
         self.traffic_light_inset = inset;
-        cx.notify();
+        Self::redraw(&self.title_bar, cx);
     }
 
     /// The view a collapsed left column leaves in a `RAIL_WIDTH` column; `None` hides the
@@ -355,6 +413,7 @@ impl AppShell {
         let before = self.shown();
         self.left_collapsed = collapsed;
         self.relayout(before, cx);
+        Self::redraw(&self.title_bar, cx);
         cx.notify();
     }
 
@@ -579,21 +638,18 @@ impl AppShell {
         if folded {
             element.flex_none()
         } else {
-            element
-                .flex_1()
-                .min_h_0()
-                .child(div().flex_1().min_h_0().child(panel.body.clone()))
+            element.flex_1().min_h_0().child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(panel.body.clone().cached(fill())),
+            )
         }
     }
 
     /// A side column: its panels, with a Kit divider between expanded ones.
     fn render_column(&mut self, side: Side, cx: &mut Context<Self>) -> AnyElement {
-        let folded: Vec<bool> = self
-            .column(side)
-            .panels
-            .iter()
-            .map(Panel::folded)
-            .collect();
+        let folded: Vec<bool> = self.column(side).panels.iter().map(Panel::folded).collect();
         if self.column(side).stack_for != folded {
             let column = self.column_mut(side);
             column.stack = cx.new(|_| ResizableState::default());
@@ -640,9 +696,10 @@ impl AppShell {
 
     /// The rail a collapsed left column leaves, when the application gave one.
     fn render_rail(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let rail = self.rail.clone().filter(|_| {
-            self.left_collapsed && !self.left.panels.is_empty()
-        })?;
+        let rail = self
+            .rail
+            .clone()
+            .filter(|_| self.left_collapsed && !self.left.panels.is_empty())?;
         let theme = cx.theme();
         Some(
             div()
@@ -652,7 +709,7 @@ impl AppShell {
                 .bg(theme.sidebar)
                 .border_r_1()
                 .border_color(theme.sidebar_border)
-                .child(rail),
+                .child(rail.cached(fill())),
         )
     }
 
@@ -701,13 +758,10 @@ impl AppShell {
 
     fn render_status(&self, cx: &mut Context<Self>) -> StatusBar {
         let (left, right) = &self.status;
-        let bar = left
-            .iter()
-            .chain(self.message.as_ref())
-            .enumerate()
-            .fold(StatusBar::new(), |bar, (ix, item)| {
-                bar.left(self.status_item(item, ix == left.len(), cx))
-            });
+        let bar = left.iter().chain(self.message.as_ref()).enumerate().fold(
+            StatusBar::new().h(px(STATUS_BAR_HEIGHT)),
+            |bar, (ix, item)| bar.left(self.status_item(item, ix == left.len(), cx)),
+        );
         right.iter().fold(bar, |bar, item| {
             bar.right(self.status_item(item, false, cx))
         })
@@ -795,6 +849,19 @@ fn stack_members(collapsed: &[bool]) -> Vec<Range<usize>> {
         .collect()
 }
 
+/// The layout of a cached view that fills its region.
+fn fill() -> StyleRefinement {
+    StyleRefinement::default().size_full()
+}
+
+/// The layout of a cached bar `height` tall across the window.
+fn bar_style(height: Pixels) -> StyleRefinement {
+    StyleRefinement::default()
+        .w_full()
+        .h(height)
+        .flex_shrink_0()
+}
+
 impl Render for AppShell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = cx.entity().downgrade();
@@ -804,6 +871,8 @@ impl Render for AppShell {
         let main = resizable_panel()
             .size(px(MIN_MAIN_WIDTH))
             .size_range(px(MIN_MAIN_WIDTH)..Pixels::MAX)
+            // The main view alone is drawn uncached: it is what changes, and a view inside a
+            // cached one is drawn again whenever that one is.
             .child(div().size_full().min_w_0().child(self.main.clone()));
         // One `children` call: the group's `children` replaces the panels it was given before.
         let columns = h_resizable("app-shell-columns")
@@ -815,16 +884,14 @@ impl Render for AppShell {
                     .update(cx, |this, _| this.remember_widths(shown, &sizes))
                     .ok();
             });
-        let title_bar = self.render_title_bar(cx);
         let rail = self.render_rail(cx);
-        let status = self.render_status(cx);
 
         let theme = cx.theme();
         v_flex()
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(title_bar)
+            .child(self.title_bar.clone().cached(bar_style(TITLE_BAR_HEIGHT)))
             .child(
                 h_flex()
                     .flex_1()
@@ -832,7 +899,11 @@ impl Render for AppShell {
                     .children(rail)
                     .child(div().flex_1().min_w_0().h_full().child(columns)),
             )
-            .child(status)
+            .child(
+                self.status_bar
+                    .clone()
+                    .cached(bar_style(px(STATUS_BAR_HEIGHT))),
+            )
     }
 }
 

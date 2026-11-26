@@ -40,6 +40,7 @@ pub mod dialog_parts;
 pub mod diff_modes;
 pub mod dropdown_button_variants;
 pub mod empty_and_error_states;
+pub mod empty_and_error_states_loading;
 pub mod empty_state;
 pub mod file_tree;
 pub mod file_tree_filtered;
