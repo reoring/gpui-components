@@ -115,6 +115,8 @@ templates! {
     list_toolbar: "list-toolbar", "List toolbar", Block, "Table";
     page_header: "page-header", "Page header", Block, "Content";
     theme_menu: "theme-menu", "Theme menu", Block, "Settings";
+    property_sheet: "property-sheet", "Property sheet", Block, "Content";
+    code_view: "code-view", "Code view", Block, "Tools";
 }
 
 #[cfg(test)]
