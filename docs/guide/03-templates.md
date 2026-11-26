@@ -27,7 +27,9 @@ shows. [Getting Started](getting-started#add-a-template) walks through a complet
 | `settings-form` | page | Form |
 | `form-dialog` | overlay | Form |
 | `data-table-page` | page | Table |
+| `live-table` | page | Table |
 | `master-detail` | page | Table |
+| `detail-panel` | block | Table |
 | `dashboard-page` | page | Dashboard |
 | `kanban-board` | page | Dashboard |
 | `sign-in-page` | page | Sign-in |
@@ -47,6 +49,11 @@ The kind says how a template is mounted:
 - A **page** fills a window or a main region.
 - An **overlay** is opened above the window's content and dismissed.
 - A **block** is placed inside a page and has its own size along one axis.
+
+Two tables: `data-table-page` holds a few hundred rows itself and searches, sorts, pages and
+multi-selects them. `live-table` reads rows the application owns and replaces, in place, draws
+only those in view (the same frame cost at a hundred thousand rows), and leaves sorting and
+filtering to the application.
 
 ## What a template gives you
 
@@ -117,6 +124,8 @@ The authoritative text is the module documentation of `crates/gc-templates/src/l
 Thirteen templates were extracted from a real GPUI Kit application, a note-taking editor: its
 window frame, tab strip, find bar, file tree, command palette, dialogs, forms, about box,
 assistant panel, onboarding, shortcuts, icon picker and settings bindings. Extraction kept the
-interface pattern and dropped the domain. The other nine were written against the Kit for needs
-every application has: settings, sign-in, dashboard, data table, master-detail, kanban,
-notifications, profile, and empty and error states.
+interface pattern and dropped the domain. Nine were written against the Kit for needs every
+application has: settings, sign-in, dashboard, data table, master-detail, kanban,
+notifications, profile, and empty and error states. Two came back from Taillamp, a native
+Kubernetes UI built on this library: its virtualized live table (`live-table`) and its detail
+panel (`detail-panel`), with the Kubernetes domain dropped.

@@ -8,6 +8,9 @@
 //! reports each row that changed with its own `SelectionChanged`.
 //! The stateless Kit `Table` parts leave filtering, sorting and paging here, without a second
 //! delegate/selection model. Only a page is rendered; this is not a virtualized remote table.
+//! Rows that are many (thousands and more), replaced while a person reads them, or sorted and
+//! filtered by the application belong in the `live-table` template, which reads them in place
+//! and draws only the rows in view.
 //!
 //! # Adapt
 //! Change `Row`, `Column` and the cells together. Search covers name and owner. Text sorting is

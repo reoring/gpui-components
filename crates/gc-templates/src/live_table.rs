@@ -1,0 +1,1930 @@
+//! Live table: a virtualized table over rows the application owns and replaces as its data
+//! changes, on the Kit's `DataTable`. It draws only the rows in view, so a frame costs the same
+//! at forty rows and at a hundred thousand.
+//!
+//! The table never holds rows. It reads them through a [`RowSource`] the application implements
+//! over its own immutable snapshot, and the application hands it a new source whenever new data
+//! arrives ([`LiveTable::set_rows`]): the scroll position stays, and the selection follows its
+//! row id to the row's new position. Sorting and filtering are the application's: a header click
+//! asks for a sort ([`LiveTableEvent::SortRequested`]) and the application sends rows already in
+//! that order.
+//!
+//! Pick this template or `data-table-page` by where the rows live. `data-table-page` holds a few
+//! hundred plain rows itself and searches, sorts, pages and multi-selects them; it renders one
+//! page. This one is for rows that are many (thousands to hundreds of thousands), live (replaced
+//! while a person reads them) or sorted and filtered by the application: it reads them in place,
+//! scrolls instead of paging, and selects one row.
+//!
+//! # Use
+//!
+//! ```ignore
+//! let table = cx.new(|cx| {
+//!     LiveTable::new("Jobs", columns, Rc::new(rows), EmptyState::Arriving, window, cx)
+//! });
+//! cx.subscribe(&table, |this, _, event: &LiveTableEvent, cx| match event {
+//!     LiveTableEvent::SortRequested { column, direction } => this.sort(*column, *direction, cx),
+//!     LiveTableEvent::RowSelected { id } => this.show_details(id.clone(), cx),
+//!     LiveTableEvent::SelectionCleared => this.hide_details(cx),
+//! })
+//! .detach();
+//! // New data: swap the source (O(1)); the scroll position and the selection stay.
+//! table.update(cx, |table, cx| table.set_rows(Rc::new(snapshot_rows), cx));
+//!
+//! impl RowSource for SnapshotRows {
+//!     // … len, row_id, index_of, cell, tone …
+//!     // Measured when the snapshot was built, read in O(1).
+//!     fn column_chars(&self, column: usize) -> Option<usize> {
+//!         Some(self.snapshot.column_text_chars(column))
+//!     }
+//! }
+//! ```
+//!
+//! Mount it in a sized region under the Kit's `Root` (`gpui_kit::open_window` sets that up); it
+//! fills that region. Icons are `gpui_kit::assets::IconName`s from the Kit's default set.
+//!
+//! Describe a column by what it holds:
+//!
+//! - Text of any length (names, titles, paths): [`ColumnKind::Text`]. Give the column read first
+//!   a larger `width`, its minimum (a Name: `Some(280.)`); `None` for the others.
+//! - Text that stays short whatever the row (`2/3`, `Running`, `4 (5m ago)`):
+//!   [`ColumnKind::Short`], `width: None`.
+//! - Counts and quantities: [`ColumnKind::Number`]; times shown as ages: [`ColumnKind::Age`];
+//!   both with `width: None`.
+//!
+//! Then say how long each column's text runs: [`RowSource::column_chars`] answers the largest
+//! number of characters among the column's cells (an upper bound will do). Measure it off the UI
+//! thread, when the snapshot is built, and answer it in O(1); the table reads it once per
+//! [`LiveTable::set_rows`] and never measures a row itself. A source without hints still works:
+//! a `Short` column then needs the `width` its longest usual value takes (a Status that may read
+//! `Waiting for review`: `Some(170.)`), and a `Text` column starts at 120.
+//!
+//! Give a status cell a [`Tone`] ([`RowSource::tone`]). The rendering stays quiet when several
+//! columns carry tones: healthy and pending cells show only a dot before their text, a finished
+//! one only mutes its text, and a failing one alone colours its text (and its dot), so a failure
+//! is the one thing that stands out.
+//!
+//! # Column widths
+//!
+//! The columns fill the table's width ([`fit_widths`]). Each starts at its natural width
+//! ([`natural_width`]): with a content hint, the width of its content, never narrower than its
+//! title or the application's `width` and never wider than 360 px, so one long value cannot
+//! starve the others and a column of `2/3` stays as narrow as its title; without one, the
+//! `width` or the kind's default. Spare width goes first where text is cut, to the columns the
+//! 360 px cap cuts, up to their whole content; the rest to the `Text` columns. When the natural
+//! widths do not fit, the `Text` columns give width back, the widest first, down to their
+//! minimums ([`text_minimum`]: 72 px, or the `width`), their text and titles cut with an
+//! ellipsis, while short columns, numbers and ages stay whole and visible; only then does the
+//! table scroll sideways. A cell whose text may be cut shows it whole in a tooltip.
+//!
+//! In a column where some visible cell has carried a dot, every cell keeps the dot's room, so
+//! the column's text stays aligned whichever rows carry a tone.
+//!
+//! # Content hints over time
+//!
+//! Hints follow live data, and the columns must not twitch with it ([`settle_hint`]). A longer
+//! hint takes effect at once: text no longer fits. A shorter one waits until it is shorter by a
+//! clear margin (four characters and a quarter of the held hint), or until
+//! [`LiveTable::set_columns`] brings columns with other titles. A source without rows, or one
+//! that has no hint, leaves the held hints as they are. No hint re-fits the columns while an
+//! edge is being dragged, and a width a person set wins over any hint.
+//!
+//! # Dragging an edge
+//!
+//! The edge under the pointer stays under the pointer, during the drag and after it. While the
+//! pointer moves, only the dragged column changes; the columns to its right move along with the
+//! edge. On release ([`drag_edge`]) the dragged column keeps the width the edge gave it (never
+//! narrower than its title, or than it was drawn if the table had cut it below its title:
+//! [`drag_minimum`]), and every column to its left keeps the width it had: nothing left of the
+//! edge moves again. The columns to its right that no person sized are fitted again into the
+//! room right of the edge, by the rules above: they take freed width (cut text first, then the
+//! `Text` columns, then all of them), and give width back down to their natural widths (`Text`
+//! columns down to their minimums). If they cannot give enough, the table scrolls sideways; if
+//! nothing to the right can take freed width (the last column, or every one to its right sized
+//! by a person), the columns end short of the table's edge. These widths are kept by column
+//! title across new rows, new hints, [`LiveTable::set_columns`] and a resized window.
+//!
+//! # Adapt
+//!
+//! - [`ColumnKind`] and [`align`]: numbers and ages are flush right, text flush left.
+//! - [`column_width`], [`natural_width`], [`text_minimum`] and [`fit_widths`]: the starting
+//!   widths, which columns take spare width and which give it back; [`settle_hint`]: when a
+//!   changed hint moves the columns.
+//! - [`Tone`]: the colours a cell's status dot can take, and which tones colour the text.
+//! - [`next_sort`]: the order a header click cycles through (unsorted, descending, ascending).
+//! - [`EmptyState`]: skeleton rows while the rows arrive, a notice for no rows and for no match;
+//!   the copy (`LOADING_LABEL`, the sort descriptions) is in constants.
+//! - The last column's right padding clears the Kit's overlay scrollbar: the scrollbar shows and
+//!   hides by itself, and a gutter that followed it would move the numbers under the reader
+//!   every time scrolling starts, so the padding is always there (6 px more than other cells).
+//!
+//! # Keys
+//!
+//! Click a row to select it; Up and Down move the selection, Home and End go to the first and
+//! last row, Page Up and Page Down move by a page, Escape clears the selection. The selection
+//! stops at either end. Click a header to ask for the next sort order; the sorted column shows
+//! an arrow. Drag the edge between two headers to resize the column on its left.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui_kit::component::empty::{
+    Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
+};
+use gpui_kit::component::skeleton::Skeleton;
+use gpui_kit::component::table::{
+    Column, DataTable, TableDelegate, TableEvent, TableState,
+};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Sizable as _, VirtualListScrollHandle, h_flex, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Context, Div, Edges, Entity, EventEmitter, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, ScrollStrategy,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
+    WeakEntity, Window, container_query, div, px,
+};
+
+/// The border the Kit's table draws on either side of its columns.
+const TABLE_BORDER: f32 = 1.;
+/// Height of a row: the Kit's medium table row, which the skeleton rows match.
+const ROW_HEIGHT: f32 = 32.;
+/// The Kit's medium cell padding.
+const CELL_PADDING_X: f32 = 8.;
+const CELL_PADDING_Y: f32 = 4.;
+/// Right padding of the last column: the Kit's overlay scrollbar draws its thumb up to 8 px
+/// wide, 4 px from the table's edge, over the rows; this keeps right-aligned text clear of it.
+const LAST_PADDING_RIGHT: f32 = 14.;
+/// Diameter of a cell's status dot, and the room it takes with its gap.
+const TONE_DOT: f32 = 6.;
+const TONE_ROOM: f32 = 12.;
+/// Width of the bar on the leading edge of the selected row.
+const SELECTED_BAR: f32 = 2.;
+/// The narrowest a character of a cell draws: a cell whose text needs more room than this
+/// allows may be cut, and carries its whole text as a tooltip.
+const CUT_CHAR_WIDTH: f32 = 6.5;
+
+/// Minimum of a text column given no width and no content hint.
+const TEXT_WIDTH: f32 = 120.;
+/// Width of a number column given no width and no content hint.
+const NUMBER_WIDTH: f32 = 96.;
+/// Width of an age column given no width and no content hint.
+const AGE_WIDTH: f32 = 88.;
+/// Room one character of a header title needs, at the table's text size.
+const TITLE_CHAR_WIDTH: f32 = 8.;
+/// What a header holds besides its title: the cell padding and the sort arrow.
+const HEADER_CHROME: f32 = 40.;
+/// Room one character of a cell needs at the table's text size, wide capitals included.
+const CELL_CHAR_WIDTH: f32 = 8.;
+/// What a cell holds besides its text: the padding on both sides, a status dot with its gap,
+/// and the last column's clearance of the scrollbar.
+const CELL_CHROME: f32 = 34.;
+/// The widest natural width a content hint gives a column, so that one long value cannot
+/// starve the other columns. Text cut by it is the first to get spare width back.
+const CONTENT_CAP: f32 = 360.;
+/// A held content hint shrinks only when the new one is at least this many characters shorter…
+const SHRINK_CHARS: usize = 4;
+/// …and at least this part of the held one shorter (one quarter).
+const SHRINK_DIVISOR: usize = 4;
+/// The narrowest a text column becomes before the table scrolls sideways: a few characters and
+/// an ellipsis, enough to tell rows apart. Its header title may be cut too.
+const TEXT_FLOOR: f32 = 72.;
+
+/// Skeleton rows drawn while the rows arrive: enough to fill a tall window.
+const SKELETON_ROWS: usize = 28;
+const SKELETON_BAR_HEIGHT: f32 = 10.;
+/// The shortest skeleton bar, and the longest one in a number or age column.
+const SKELETON_BAR_MIN: f32 = 16.;
+const SKELETON_NUMBER_MAX: f32 = 44.;
+/// The longest skeleton bar of a text column: about a long name, however wide the column.
+const SKELETON_TEXT_MAX: f32 = 300.;
+/// Lengths of skeleton bars as parts of their cell, cycled so rows do not look alike.
+const SKELETON_FRACTIONS: [f32; 7] = [0.62, 0.84, 0.48, 0.74, 0.56, 0.9, 0.68];
+
+const LOADING_LABEL: &str = "Loading rows";
+const SORTED_ASCENDING: &str = "Sorted ascending";
+const SORTED_DESCENDING: &str = "Sorted descending";
+/// Prefix of a row's accessibility id; the row's id follows.
+const ROW_ACCESSIBILITY_PREFIX: &str = "live-table.row.";
+
+/// What a column holds: its alignment, its minimum width and whether it takes spare width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColumnKind {
+    /// Text of any length (a name); takes a share of the spare width.
+    Text,
+    /// Text that stays short whatever the row (`2/3`, `Running`); keeps its natural width.
+    Short,
+    Number,
+    /// A time shown as an age or a duration, e.g. `5d3h`.
+    Age,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortDirection {
+    Ascending,
+    Descending,
+}
+
+/// Where a column's content sits in its cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Start,
+    End,
+}
+
+/// One column, in display order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColumnSpec {
+    pub title: SharedString,
+    pub kind: ColumnKind,
+    /// The order the rows are in, if they are sorted by this column.
+    pub sort: Option<SortDirection>,
+    /// Logical pixels: the column's minimum. `None` takes the column's content hint, or
+    /// [`column_width`]'s default for the kind when the source gives none.
+    pub width: Option<f32>,
+}
+
+/// The status a cell shows before its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    /// No dot.
+    Plain,
+    /// Muted text, no dot: finished, not running.
+    Muted,
+    /// A dot in the theme's success colour.
+    Success,
+    /// A dot in the theme's warning colour: not there yet (pending, queued).
+    Warning,
+    /// A dot and text of medium weight in the theme's danger colour: needs a person.
+    Danger,
+}
+
+/// The rows of one snapshot, read in place. Every method is called for rows in view only,
+/// except [`RowSource::len`], [`RowSource::index_of`] and [`RowSource::column_chars`].
+pub trait RowSource {
+    fn len(&self) -> usize;
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The row's stable id (a database key, a uuid): the selection follows it across sources.
+    fn row_id(&self, row: usize) -> SharedString;
+
+    /// The position of the row with this id, if it is in the source. Must not scan the rows: it
+    /// is called on every [`LiveTable::set_rows`] while a row is selected.
+    fn index_of(&self, id: &str) -> Option<usize>;
+
+    /// The text of one cell, already formatted (`2/3`, `5d3h`, `12`).
+    fn cell(&self, row: usize, column: usize) -> SharedString;
+
+    /// The status of one cell; plain unless the column shows a status.
+    fn tone(&self, _row: usize, _column: usize) -> Tone {
+        Tone::Plain
+    }
+
+    /// The content hint of a column: the largest number of characters among its cells (an
+    /// upper bound will do), measured when the snapshot was built. Must not scan the rows: it is
+    /// called once per column on every [`LiveTable::set_rows`]. `None`: no hint.
+    fn column_chars(&self, _column: usize) -> Option<usize> {
+        None
+    }
+}
+
+/// A message in place of the rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub title: SharedString,
+    pub detail: SharedString,
+}
+
+/// What the table shows while its source has no rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EmptyState {
+    /// The rows are still arriving: skeleton rows on the columns stand in for them, under the
+    /// real header.
+    Arriving,
+    /// The list is complete and has no rows.
+    NoRows(Notice),
+    /// The list has rows, but none matches the filter.
+    NoMatch(Notice),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiveTableEvent {
+    /// A header was clicked: send the rows in this order (`None`: the source's own order), then
+    /// the columns with this direction.
+    SortRequested {
+        column: usize,
+        direction: Option<SortDirection>,
+    },
+    /// A click or a key selected the row with this id.
+    RowSelected { id: SharedString },
+    /// Escape cleared the selection.
+    SelectionCleared,
+}
+
+/// Numbers and ages are flush right, so their digits and units line up; text is flush left.
+pub fn align(kind: ColumnKind) -> Align {
+    match kind {
+        ColumnKind::Text | ColumnKind::Short => Align::Start,
+        ColumnKind::Number | ColumnKind::Age => Align::End,
+    }
+}
+
+/// The sort a header click asks for: unsorted, then descending, then ascending, then unsorted
+/// again.
+pub fn next_sort(current: Option<SortDirection>) -> Option<SortDirection> {
+    match current {
+        None => Some(SortDirection::Descending),
+        Some(SortDirection::Descending) => Some(SortDirection::Ascending),
+        Some(SortDirection::Ascending) => None,
+    }
+}
+
+/// Where the selection goes when the rows are replaced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Restore {
+    /// Nothing was selected.
+    Nothing,
+    /// The selected row is at this position of the new rows.
+    At(usize),
+    /// The selected row is gone.
+    Gone,
+}
+
+/// The selected row's position in `rows`, by its id.
+pub fn restore_selection(selected: Option<&str>, rows: &dyn RowSource) -> Restore {
+    match selected {
+        None => Restore::Nothing,
+        Some(id) => rows
+            .index_of(id)
+            .filter(|ix| *ix < rows.len())
+            .map_or(Restore::Gone, Restore::At),
+    }
+}
+
+/// The id a selection of row `row` newly selects: `None` when the row is out of range or
+/// already the selected one (the table restoring its own selection).
+pub fn newly_selected(
+    selected: Option<&str>,
+    row: usize,
+    rows: &dyn RowSource,
+) -> Option<SharedString> {
+    if row >= rows.len() {
+        return None;
+    }
+    let id = rows.row_id(row);
+    (selected != Some(id.as_ref())).then_some(id)
+}
+
+/// Whether two column lists name the same columns in the same order.
+fn same_titles(a: &[ColumnSpec], b: &[ColumnSpec]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.title == b.title)
+}
+
+// The width model ("Column widths", "Content hints over time" and "Dragging an edge" above):
+// pure functions over the column descriptions, the content hints, the widths a person set and
+// the table's width.
+
+/// The narrowest a column may be: its title and the sort arrow whole. A drag stops here.
+pub fn title_width(spec: &ColumnSpec) -> f32 {
+    spec.title.chars().count() as f32 * TITLE_CHAR_WIDTH + HEADER_CHROME
+}
+
+/// The column's minimum width without a content hint: its `width`, or the kind's default, never
+/// narrower than its title.
+pub fn column_width(spec: &ColumnSpec) -> f32 {
+    let default = match spec.kind {
+        ColumnKind::Text => TEXT_WIDTH,
+        ColumnKind::Short => 0.,
+        ColumnKind::Number => NUMBER_WIDTH,
+        ColumnKind::Age => AGE_WIDTH,
+    };
+    spec.width.unwrap_or(default).max(title_width(spec))
+}
+
+/// The width a cell of `chars` characters needs to be read whole, its padding and a status dot
+/// included.
+pub fn content_width(chars: usize) -> f32 {
+    chars as f32 * CELL_CHAR_WIDTH + CELL_CHROME
+}
+
+/// The width a column starts at before spare width is shared. Without a content hint it is
+/// [`column_width`]. With one (`chars`, see [`RowSource::column_chars`]) it is the content's
+/// width, at most 360 px, never narrower than the title or the column's `width`: a column of
+/// `2/3` stays as narrow as its title.
+pub fn natural_width(spec: &ColumnSpec, chars: Option<usize>) -> f32 {
+    match chars {
+        None => column_width(spec),
+        Some(chars) => content_width(chars)
+            .min(CONTENT_CAP)
+            .max(spec.width.unwrap_or(0.))
+            .max(title_width(spec)),
+    }
+}
+
+/// The narrowest a `Text` column no person sized becomes before the table scrolls sideways: its
+/// natural width, but no more than 72 px or the column's `width` (a minimum asked for stays).
+/// Its text, and its header title, are cut with an ellipsis down there.
+pub fn text_minimum(spec: &ColumnSpec, chars: Option<usize>) -> f32 {
+    natural_width(spec, chars).min(TEXT_FLOOR.max(spec.width.unwrap_or(0.)))
+}
+
+/// The width of each column in a table `available` logical pixels wide.
+///
+/// A column a person sized keeps that width (`resized`, by title). Every other one starts at its
+/// [`natural_width`] (`content[ix]`: the column's content hint, `None` or missing for none).
+/// The width left over goes first to the columns whose text the 360 px cap cuts, in proportion
+/// to what they miss and up to their [`content_width`]; what is left then goes to the `Text`
+/// columns no person sized (to every column no person sized when none of them is `Text`), in
+/// proportion to their natural widths. Shares are whole pixels that add up, so the columns end
+/// flush with the table's edge. When the starting widths do not fit, the `Text` columns no
+/// person sized give width back, the widest first (until it is as wide as the next), down to
+/// their [`text_minimum`]; short columns, numbers and ages keep theirs and stay whole. When even
+/// that does not fit, the table scrolls sideways; when every column was sized by a person, they
+/// end where they end.
+pub fn fit_widths(
+    columns: &[ColumnSpec],
+    content: &[Option<usize>],
+    resized: &HashMap<SharedString, f32>,
+    available: f32,
+) -> Vec<f32> {
+    let hint = |ix: usize| content.get(ix).copied().flatten();
+    let free = |spec: &ColumnSpec| !resized.contains_key(&spec.title);
+    let mut widths: Vec<f32> = columns
+        .iter()
+        .enumerate()
+        .map(|(ix, spec)| {
+            resized
+                .get(&spec.title)
+                .copied()
+                .unwrap_or_else(|| natural_width(spec, hint(ix)))
+        })
+        .collect();
+    let over = widths.iter().sum::<f32>() - available.floor();
+    if over > 0. {
+        // Only text columns no person sized give way; the others cannot go below themselves.
+        let floors: Vec<f32> = columns
+            .iter()
+            .enumerate()
+            .map(|(ix, spec)| match spec.kind {
+                ColumnKind::Text if free(spec) => text_minimum(spec, hint(ix)),
+                _ => widths[ix],
+            })
+            .collect();
+        give_back(over.ceil(), &floors, &mut widths);
+        return widths;
+    }
+    let spare = available.floor() - widths.iter().sum::<f32>();
+    let missing: Vec<f32> = columns
+        .iter()
+        .enumerate()
+        .map(|(ix, spec)| match hint(ix) {
+            Some(chars) if free(spec) => (content_width(chars) - widths[ix]).max(0.),
+            _ => 0.,
+        })
+        .collect();
+    let owed = spare.min(missing.iter().sum());
+    let spare = spare - share(owed, &missing, &mut widths);
+    let text = columns
+        .iter()
+        .any(|spec| free(spec) && spec.kind == ColumnKind::Text);
+    let weights: Vec<f32> = columns
+        .iter()
+        .enumerate()
+        .map(|(ix, spec)| {
+            let grows = free(spec) && (!text || spec.kind == ColumnKind::Text);
+            if grows {
+                natural_width(spec, hint(ix))
+            } else {
+                0.
+            }
+        })
+        .collect();
+    share(spare, &weights, &mut widths);
+    widths
+}
+
+/// Takes `amount` from `widths`, a pixel at a time from the widest column still above its floor
+/// (the rightmost of equals), so the widest text gives first and columns that read whole stay
+/// whole as long as they can; stops when every column is at its floor.
+fn give_back(amount: f32, floors: &[f32], widths: &mut [f32]) {
+    let mut left = amount;
+    while left > 0. {
+        let widest = widths
+            .iter()
+            .zip(floors)
+            .enumerate()
+            .filter(|(_, (width, floor))| width > floor)
+            .max_by(|(_, (a, _)), (_, (b, _))| a.total_cmp(b))
+            .map(|(ix, _)| ix);
+        let Some(ix) = widest else {
+            return;
+        };
+        let step = left.min(1.).min(widths[ix] - floors[ix]);
+        widths[ix] -= step;
+        left -= step;
+    }
+}
+
+/// Adds `amount` to `widths` in proportion to `weights`, in whole pixels of the running total
+/// so that the shares add up; returns what it gave.
+fn share(amount: f32, weights: &[f32], widths: &mut [f32]) -> f32 {
+    let total: f32 = weights.iter().sum();
+    if amount <= 0. || total <= 0. {
+        return 0.;
+    }
+    let (mut seen, mut given) = (0., 0.);
+    for (weight, width) in weights.iter().zip(widths) {
+        if *weight > 0. {
+            seen += weight;
+            let upto = (amount * seen / total).floor();
+            *width += upto - given;
+            given = upto;
+        }
+    }
+    given
+}
+
+/// The narrowest a drag makes a column drawn `drawn` wide: its [`title_width`], or its drawn
+/// width when the table already cut it narrower (a drag never makes a column jump wider).
+pub fn drag_minimum(spec: &ColumnSpec, drawn: f32) -> f32 {
+    title_width(spec).min(drawn)
+}
+
+/// What a drag of column `column`'s right edge to `width` leaves in `resized`: the column gets
+/// that width (rounded, never narrower than its [`drag_minimum`]), and every column to its left
+/// gets the width it is drawn at (`widths`), so that nothing left of the edge moves when the
+/// table is fitted again. The columns to its right keep what they had; [`fit_widths`] then
+/// fits the ones no person sized into the room right of the edge.
+pub fn drag_edge(
+    columns: &[ColumnSpec],
+    widths: &[f32],
+    column: usize,
+    width: f32,
+    resized: &mut HashMap<SharedString, f32>,
+) {
+    let Some(dragged) = columns.get(column) else {
+        return;
+    };
+    for (spec, drawn) in columns.iter().zip(widths).take(column) {
+        resized.insert(spec.title.clone(), *drawn);
+    }
+    let drawn = widths.get(column).copied().unwrap_or(f32::INFINITY);
+    resized.insert(
+        dragged.title.clone(),
+        width.round().max(drag_minimum(dragged, drawn)),
+    );
+}
+
+/// The column a person dragged and its new width, from the widths the table reports after the
+/// drag and those it was fitted to: the first that moved by half a pixel or more.
+pub fn dragged(fitted: &[f32], reported: &[f32]) -> Option<(usize, f32)> {
+    let moved = |(fit, now): (&f32, &f32)| (fit - now).abs() >= 0.5;
+    let ix = fitted.iter().zip(reported).position(moved)?;
+    Some((ix, *reported.get(ix)?))
+}
+
+/// The content hint a column keeps when its source reports `next` while it holds `held`: a
+/// longer hint at once (text no longer fits), a shorter one only when it is shorter by a clear
+/// margin (four characters and a quarter of the held hint), and the held one when the source
+/// reports none. Small ups and downs of live data so leave the columns where they are.
+pub fn settle_hint(held: Option<usize>, next: Option<usize>) -> Option<usize> {
+    match (held, next) {
+        (Some(held), Some(next)) if next < held => {
+            let margin = SHRINK_CHARS.max(held / SHRINK_DIVISOR);
+            Some(if held - next >= margin { next } else { held })
+        }
+        (held, None) => held,
+        (_, next) => next,
+    }
+}
+
+/// Takes `source`'s content hints into `held` (one per column) through [`settle_hint`];
+/// whether one changed. A source without rows says nothing about its columns and leaves them.
+fn settle_hints(held: &mut [Option<usize>], source: &dyn RowSource) -> bool {
+    if source.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    for (col, hint) in held.iter_mut().enumerate() {
+        let next = settle_hint(*hint, source.column_chars(col));
+        if next != *hint {
+            *hint = next;
+            changed = true;
+        }
+    }
+    changed
+}
+
+// How a cell, a header, the skeleton and a notice are drawn.
+
+/// How a cell shows its status: a dot before its text, and how its text reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ToneMarks {
+    dot: bool,
+    text: TextTone,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TextTone {
+    Normal,
+    /// Muted: finished, not running.
+    Muted,
+    /// Danger-coloured and medium weight: needs a person.
+    Alarm,
+}
+
+/// The quietest rendering that keeps a failure unmissable when several columns carry tones:
+/// healthy and pending cells carry only a dot, a finished one only mutes its text, and a failing
+/// one alone colours its text (with its dot), so it stands out without a badge.
+fn tone_marks(tone: Tone) -> ToneMarks {
+    let (dot, text) = match tone {
+        Tone::Plain => (false, TextTone::Normal),
+        Tone::Success | Tone::Warning => (true, TextTone::Normal),
+        Tone::Danger => (true, TextTone::Alarm),
+        Tone::Muted => (false, TextTone::Muted),
+    };
+    ToneMarks { dot, text }
+}
+
+/// Whether a cell's text of `len` bytes may be cut in a column `width` wide (`last`: the last
+/// column, whose right padding is wider; `dot`: a status dot takes room too). Errs towards
+/// `true`: a tooltip on text that fits costs nothing, a cut text without one hides it.
+fn may_be_cut(len: usize, width: f32, dot: bool, last: bool) -> bool {
+    let right = if last {
+        LAST_PADDING_RIGHT
+    } else {
+        CELL_PADDING_X
+    };
+    let room = width - CELL_PADDING_X - right - if dot { TONE_ROOM } else { 0. };
+    len as f32 * CUT_CHAR_WIDTH > room
+}
+
+/// The length of the skeleton bar of row `row`, column `col`, in a cell with `room` pixels
+/// inside its padding: text bars vary, short-text bars are shorter, number bars stay short.
+fn skeleton_bar(kind: ColumnKind, room: f32, row: usize, col: usize) -> f32 {
+    let fraction = SKELETON_FRACTIONS[(row * 3 + col * 5) % SKELETON_FRACTIONS.len()];
+    let length = match kind {
+        ColumnKind::Text => (room * fraction).min(SKELETON_TEXT_MAX),
+        ColumnKind::Short => room * fraction * 0.7,
+        ColumnKind::Number | ColumnKind::Age => (room * fraction * 0.5).min(SKELETON_NUMBER_MAX),
+    };
+    length.max(SKELETON_BAR_MIN).min(room.max(0.))
+}
+
+/// Marks in `toned` (one flag per column) every column where a cell among `rows` of `source`
+/// draws a dot. A mark stays: text that kept the dot's room does not move when the toned rows
+/// scroll away. Costs a pass over the rows in view, for the columns not yet marked.
+fn mark_toned(source: &dyn RowSource, rows: Range<usize>, toned: &mut [bool]) {
+    let rows = rows.start..rows.end.min(source.len());
+    for (col, mark) in toned.iter_mut().enumerate() {
+        if !*mark {
+            *mark = rows
+                .clone()
+                .any(|row| tone_marks(source.tone(row, col)).dot);
+        }
+    }
+}
+
+fn sort_description(direction: SortDirection) -> &'static str {
+    match direction {
+        SortDirection::Ascending => SORTED_ASCENDING,
+        SortDirection::Descending => SORTED_DESCENDING,
+    }
+}
+
+pub struct LiveTable {
+    /// The table's accessible name, e.g. `Jobs`.
+    label: SharedString,
+    state: Entity<TableState<Rows>>,
+    /// The selected row's id; the Kit's table holds its position.
+    selected: Option<SharedString>,
+    _events: Subscription,
+}
+
+impl EventEmitter<LiveTableEvent> for LiveTable {}
+
+impl LiveTable {
+    /// `label` is the table's accessible name (`Jobs`); `rows` and `empty` as for
+    /// [`LiveTable::set_rows`] and [`LiveTable::set_empty_state`].
+    pub fn new(
+        label: impl Into<SharedString>,
+        columns: Vec<ColumnSpec>,
+        rows: Rc<dyn RowSource>,
+        empty: EmptyState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut delegate = Rows {
+            hints: vec![None; columns.len()],
+            toned: vec![false; columns.len()],
+            columns,
+            widths: Vec::new(),
+            resized: HashMap::new(),
+            fitted: None,
+            drag: None,
+            source: rows,
+            empty,
+            view: cx.weak_entity(),
+            scroll_x: VirtualListScrollHandle::new(),
+            selected_row: None,
+            visible: 0..0,
+        };
+        delegate.take_hints();
+        let state = cx.new(|cx| {
+            let mut state = TableState::new(delegate, window, cx)
+                .loop_selection(false)
+                .col_selectable(false)
+                .col_movable(false);
+            state.delegate_mut().scroll_x = state.horizontal_scroll_handle.clone();
+            state
+        });
+        let _events = cx.subscribe(&state, Self::on_table_event);
+        Self {
+            label: label.into(),
+            state,
+            selected: None,
+            _events,
+        }
+    }
+
+    /// The selected row's id.
+    pub fn selected(&self) -> Option<&SharedString> {
+        self.selected.as_ref()
+    }
+
+    /// Replace the rows, e.g. with the next snapshot's. Costs the same whatever the row count:
+    /// the scroll position stays and the selection moves to its row's new position, without
+    /// scrolling to it. A selected row that is gone is unselected without an event. The
+    /// source's content hints are read here (see "Content hints over time").
+    pub fn set_rows(&mut self, rows: Rc<dyn RowSource>, cx: &mut Context<Self>) {
+        let restore = restore_selection(self.selected.as_deref(), rows.as_ref());
+        if restore == Restore::Gone {
+            self.selected = None;
+        }
+        self.state.update(cx, |state, cx| {
+            let delegate = state.delegate_mut();
+            delegate.source = rows;
+            delegate.take_hints();
+            match restore {
+                Restore::Nothing => {}
+                Restore::Gone => state.clear_selection(cx),
+                Restore::At(row) if state.selected_row() == Some(row) => {}
+                Restore::At(row) => {
+                    // Selecting a row scrolls it into view; new rows must not move the view, so
+                    // put back whatever scroll was pending before.
+                    let scroll = state.vertical_scroll_handle.0.clone();
+                    let pending = scroll.borrow().deferred_scroll_to_item;
+                    state.set_selected_row(row, cx);
+                    scroll.borrow_mut().deferred_scroll_to_item = pending;
+                }
+            }
+            cx.notify();
+        });
+    }
+
+    /// Replace the columns, e.g. with a new sort direction or a leading column. Columns with
+    /// other titles start their content hints and dot rooms afresh; widths a person set stay,
+    /// by title.
+    pub fn set_columns(&mut self, columns: Vec<ColumnSpec>, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            let rows = state.delegate_mut();
+            if !same_titles(&rows.columns, &columns) {
+                rows.hints = vec![None; columns.len()];
+                rows.toned = vec![false; columns.len()];
+            }
+            rows.columns = columns;
+            rows.take_hints();
+            rows.fitted = None;
+            cx.notify();
+        });
+    }
+
+    /// What the table shows while the source has no rows.
+    pub fn set_empty_state(&mut self, empty: EmptyState, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            state.delegate_mut().empty = empty;
+            cx.notify();
+        });
+    }
+
+    /// Size column `column` as a drag of its right edge to `width` logical pixels does (see
+    /// "Dragging an edge"), at the next frame: a restored view.
+    pub fn resize_column(&mut self, column: usize, width: f32, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            state.delegate_mut().drag = Some((column, width));
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// Select the row with this id and scroll it into view, without an event: the application
+    /// chose it (a restored view, a link). `None` clears the selection.
+    pub fn select(&mut self, id: Option<SharedString>, cx: &mut Context<Self>) {
+        let source = self.state.read(cx).delegate().source.clone();
+        let restore = restore_selection(id.as_deref(), source.as_ref());
+        self.selected = match restore {
+            Restore::At(_) => id,
+            Restore::Nothing | Restore::Gone => None,
+        };
+        self.state.update(cx, |state, cx| match restore {
+            Restore::At(row) => state.set_selected_row(row, cx),
+            Restore::Nothing | Restore::Gone => state.clear_selection(cx),
+        });
+    }
+
+    /// Scroll so that the row at this position is the first one in view (as far as the rows
+    /// below it allow).
+    pub fn scroll_to_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            state
+                .vertical_scroll_handle
+                .scroll_to_item_strict(row, ScrollStrategy::Top);
+            cx.notify();
+        });
+    }
+
+    fn on_table_event(
+        &mut self,
+        state: Entity<TableState<Rows>>,
+        event: &TableEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            TableEvent::SelectRow(row) => {
+                let source = state.update(cx, |state, _| {
+                    let rows = state.delegate_mut();
+                    rows.selected_row = Some(*row);
+                    rows.source.clone()
+                });
+                if let Some(id) = newly_selected(self.selected.as_deref(), *row, source.as_ref()) {
+                    self.selected = Some(id.clone());
+                    cx.emit(LiveTableEvent::RowSelected { id });
+                }
+            }
+            TableEvent::ClearSelection => {
+                state.update(cx, |state, _| state.delegate_mut().selected_row = None);
+                if self.selected.take().is_some() {
+                    cx.emit(LiveTableEvent::SelectionCleared);
+                }
+            }
+            TableEvent::ColumnWidthsChanged(widths) => {
+                let reported: Vec<f32> = widths.iter().map(|width| f32::from(*width)).collect();
+                state.update(cx, |state, cx| {
+                    let rows = state.delegate_mut();
+                    if let Some(drag) = dragged(&rows.widths, &reported) {
+                        rows.drag = Some(drag);
+                        cx.notify();
+                    }
+                });
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Render for LiveTable {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let state = self.state.clone();
+        div()
+            .id("live-table")
+            .role(Role::Table)
+            .aria_label(self.label.clone())
+            .size_full()
+            // The table is built once its width is known, so the frame that draws it fits the
+            // columns to that width. Fitting costs a pass over the columns, not over the rows.
+            // Never while an edge is dragged: the Kit's table holds that width until release.
+            .child(container_query(move |size, _, cx| {
+                let available = f32::from(size.width) - 2. * TABLE_BORDER;
+                if !cx.has_active_drag() {
+                    state.update(cx, |state, cx| {
+                        if state.delegate_mut().refit(available) {
+                            state.refresh(cx);
+                        }
+                    });
+                }
+                DataTable::new(&state)
+            }))
+    }
+}
+
+/// The delegate the Kit's table reads: the columns and their widths, the current source and the
+/// empty state.
+struct Rows {
+    columns: Vec<ColumnSpec>,
+    /// The content hint each column holds ([`settle_hint`]).
+    hints: Vec<Option<usize>>,
+    /// The widths drawn, from [`fit_widths`].
+    widths: Vec<f32>,
+    /// Widths a person set by dragging, by column title.
+    resized: HashMap<SharedString, f32>,
+    /// The table width the columns were fitted to; `None` once the columns or hints change.
+    fitted: Option<f32>,
+    /// A drag released since the last fit: the column and the width its edge left it at.
+    drag: Option<(usize, f32)>,
+    source: Rc<dyn RowSource>,
+    empty: EmptyState,
+    view: WeakEntity<LiveTable>,
+    /// The table's horizontal scroll, so that the skeleton follows the header sideways.
+    scroll_x: VirtualListScrollHandle,
+    /// The row the Kit's table shows selected, kept from its selection events.
+    selected_row: Option<usize>,
+    /// The rows in view, as the Kit's table last reported them.
+    visible: Range<usize>,
+    /// The columns where a visible cell has drawn a dot ([`mark_toned`]).
+    toned: Vec<bool>,
+}
+
+impl Rows {
+    /// Takes the source's content hints ([`settle_hints`]); refits at the next frame when one
+    /// changed. Marks the columns whose visible cells draw a dot.
+    fn take_hints(&mut self) {
+        if settle_hints(&mut self.hints, self.source.as_ref()) {
+            self.fitted = None;
+        }
+        mark_toned(self.source.as_ref(), self.visible.clone(), &mut self.toned);
+    }
+
+    /// Fits the columns to a table `available` wide, after a drag or when the width, the
+    /// columns or the hints changed; whether the Kit's table must read the columns again.
+    fn refit(&mut self, available: f32) -> bool {
+        let drag = self.drag.take();
+        if drag.is_none() && self.fitted == Some(available) {
+            return false;
+        }
+        if let Some((column, width)) = drag {
+            if self.widths.len() != self.columns.len() {
+                self.widths = fit_widths(&self.columns, &self.hints, &self.resized, available);
+            }
+            drag_edge(
+                &self.columns,
+                &self.widths,
+                column,
+                width,
+                &mut self.resized,
+            );
+        }
+        let widths = fit_widths(&self.columns, &self.hints, &self.resized, available);
+        self.fitted = Some(available);
+        // After a drag the Kit holds the unrounded width of the dragged column.
+        let changed = drag.is_some() || widths != self.widths;
+        self.widths = widths;
+        changed
+    }
+
+    fn request_sort(view: &WeakEntity<LiveTable>, column: usize, spec: &ColumnSpec, cx: &mut App) {
+        let event = LiveTableEvent::SortRequested {
+            column,
+            direction: next_sort(spec.sort),
+        };
+        // The view is gone only while the window closes; nothing is left to tell.
+        let _ = view.update(cx, |_, cx| cx.emit(event));
+    }
+
+    fn notice(icon: IconName, notice: &Notice) -> Empty {
+        Empty::new().header(
+            EmptyHeader::new()
+                .media(
+                    EmptyMedia::new()
+                        .with_variant(EmptyMediaVariant::Icon)
+                        .child(Icon::new(icon)),
+                )
+                .title(EmptyTitle::new().child(notice.title.clone()))
+                .description(EmptyDescription::new().child(notice.detail.clone())),
+        )
+    }
+
+    fn is_last(&self, col_ix: usize) -> bool {
+        col_ix + 1 == self.columns.len()
+    }
+
+    fn is_end(&self, col_ix: usize) -> bool {
+        self.columns
+            .get(col_ix)
+            .is_some_and(|spec| align(spec.kind) == Align::End)
+    }
+
+    fn right_padding(&self, col_ix: usize) -> f32 {
+        if self.is_last(col_ix) {
+            LAST_PADDING_RIGHT
+        } else {
+            CELL_PADDING_X
+        }
+    }
+
+    /// Skeleton rows on the fitted columns, under the real header, as tall as real rows: when
+    /// the first rows land nothing moves.
+    fn skeleton(&self, cx: &App) -> AnyElement {
+        let border = cx.theme().table_row_border;
+        let offset = self.scroll_x.offset().x;
+        v_flex()
+            .id("live-table.loading")
+            .role(Role::Status)
+            .aria_label(LOADING_LABEL)
+            .size_full()
+            .overflow_hidden()
+            .children((0..SKELETON_ROWS).map(|row| {
+                h_flex()
+                    .flex_none()
+                    .h(px(ROW_HEIGHT))
+                    .ml(offset)
+                    .border_b_1()
+                    .border_color(border)
+                    .children(self.columns.iter().zip(&self.widths).enumerate().map(
+                        |(col, (spec, width))| self.skeleton_cell(spec, *width, row, col, cx),
+                    ))
+            }))
+            .into_any_element()
+    }
+
+    fn skeleton_cell(
+        &self,
+        spec: &ColumnSpec,
+        width: f32,
+        row: usize,
+        col: usize,
+        cx: &App,
+    ) -> Div {
+        let right = self.right_padding(col);
+        let room = width - CELL_PADDING_X - right;
+        h_flex()
+            .flex_none()
+            .w(px(width))
+            .h_full()
+            .pl(px(CELL_PADDING_X))
+            .pr(px(right))
+            .when(self.is_end(col), |cell| cell.justify_end())
+            .child(
+                Skeleton::new()
+                    .h(px(SKELETON_BAR_HEIGHT))
+                    .w(px(skeleton_bar(spec.kind, room, row, col)))
+                    .rounded(cx.theme().radius),
+            )
+    }
+}
+
+impl TableDelegate for Rows {
+    fn columns_count(&self, _: &App) -> usize {
+        self.columns.len()
+    }
+
+    fn rows_count(&self, _: &App) -> usize {
+        self.source.len()
+    }
+
+    fn column(&self, col_ix: usize, _: &App) -> Column {
+        let Some(spec) = self.columns.get(col_ix) else {
+            return Column::default();
+        };
+        // No `sort`: the header draws its own arrow, on the sorted column only.
+        let width = self.widths.get(col_ix).copied().unwrap_or(TEXT_WIDTH);
+        Column::new(spec.title.clone(), spec.title.clone())
+            .min_width(px(drag_minimum(spec, width)))
+            .width(px(width))
+            .movable(false)
+            .selectable(false)
+            .when(self.is_end(col_ix), Column::text_right)
+            .when(self.is_last(col_ix), |column| {
+                column.paddings(Edges {
+                    top: px(CELL_PADDING_Y),
+                    bottom: px(CELL_PADDING_Y),
+                    left: px(CELL_PADDING_X),
+                    right: px(LAST_PADDING_RIGHT),
+                })
+            })
+    }
+
+    fn render_th(
+        &mut self,
+        col_ix: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let Some(spec) = self.columns.get(col_ix).cloned() else {
+            return div().id(("th", col_ix));
+        };
+        let view = self.view.clone();
+        let end = self.is_end(col_ix);
+        let theme = cx.theme();
+        let (foreground, muted) = (theme.foreground, theme.muted_foreground);
+        let arrow = spec.sort.map(|direction| {
+            let icon = match direction {
+                SortDirection::Ascending => IconName::ArrowUp,
+                SortDirection::Descending => IconName::ArrowDown,
+            };
+            Icon::new(icon).xsmall().flex_none()
+        });
+        let title = div().min_w_0().truncate().child(spec.title.clone());
+        let th = div()
+            .id(("th", col_ix))
+            .role(Role::ColumnHeader)
+            .aria_label(spec.title.clone())
+            .when_some(spec.sort, |th, direction| {
+                th.aria_description(sort_description(direction))
+            })
+            .flex()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .gap_1()
+            .items_center()
+            .cursor_pointer()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(if spec.sort.is_some() {
+                foreground
+            } else {
+                muted
+            })
+            .hover(move |th| th.text_color(foreground))
+            .when(end, |th| th.justify_end());
+        // A right-aligned title keeps its right edge over the numbers: the arrow goes first.
+        let th = if end {
+            th.children(arrow).child(title)
+        } else {
+            th.child(title).children(arrow)
+        };
+        th.on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            Self::request_sort(&view, col_ix, &spec, cx);
+        })
+    }
+
+    fn render_tr(
+        &mut self,
+        row_ix: usize,
+        window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        // The Kit tints a selected row; a bar on its leading edge makes it findable at a glance.
+        let accent = cx.theme().table_active_border;
+        let tr = div()
+            .id(("row", row_ix))
+            .when(self.selected_row == Some(row_ix), |tr| {
+                tr.relative().child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(SELECTED_BAR))
+                        .bg(accent),
+                )
+            });
+        // An accessibility client reads a row as one line; build it only while one listens.
+        if !window.is_a11y_active() || row_ix >= self.source.len() {
+            return tr;
+        }
+        let cells: Vec<SharedString> = (0..self.columns.len())
+            .map(|col| self.source.cell(row_ix, col))
+            .collect();
+        tr.accessibility_id(format!(
+            "{}{}",
+            ROW_ACCESSIBILITY_PREFIX,
+            self.source.row_id(row_ix)
+        ))
+        .aria_label(cells.join(", "))
+    }
+
+    fn render_td(
+        &mut self,
+        row_ix: usize,
+        col_ix: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let text = self.source.cell(row_ix, col_ix);
+        let tone = self.source.tone(row_ix, col_ix);
+        let marks = tone_marks(tone);
+        let theme = cx.theme();
+        let dot: Option<Hsla> = match tone {
+            Tone::Plain | Tone::Muted => None,
+            Tone::Success => Some(theme.success),
+            Tone::Warning => Some(theme.warning),
+            Tone::Danger => Some(theme.danger),
+        };
+        let width = self.widths.get(col_ix).copied().unwrap_or(TEXT_WIDTH);
+        let end = self.is_end(col_ix);
+        // A dotless cell of a column with dots keeps the dot's room, so the text aligns.
+        let slot = dot.is_none() && !end && self.toned.get(col_ix).copied().unwrap_or(false);
+        let cut = may_be_cut(text.len(), width, marks.dot || slot, self.is_last(col_ix));
+        let cell = h_flex()
+            .size_full()
+            .min_w_0()
+            .gap_1p5()
+            .when(end, |cell| cell.justify_end())
+            .when(slot, |cell| {
+                cell.child(div().flex_none().size(px(TONE_DOT)))
+            })
+            .when_some(dot, |cell, color| {
+                cell.child(
+                    div()
+                        .flex_none()
+                        .size(px(TONE_DOT))
+                        .rounded_full()
+                        .bg(color),
+                )
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .map(|label| match marks.text {
+                        TextTone::Normal => label,
+                        TextTone::Muted => label.text_color(theme.muted_foreground),
+                        TextTone::Alarm => label
+                            .text_color(theme.danger)
+                            .font_weight(FontWeight::MEDIUM),
+                    })
+                    .child(text.clone()),
+            );
+        // Only a cell that may be cut becomes stateful: an id and a tooltip cost per cell.
+        if cut {
+            cell.id(("live-table.cell", row_ix * self.columns.len() + col_ix))
+                .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+                .into_any_element()
+        } else {
+            cell.into_any_element()
+        }
+    }
+
+    fn render_empty(
+        &mut self,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let notice = match &self.empty {
+            EmptyState::Arriving => return self.skeleton(cx),
+            EmptyState::NoRows(notice) => Self::notice(IconName::Inbox, notice),
+            EmptyState::NoMatch(notice) => Self::notice(IconName::Search, notice),
+        };
+        h_flex()
+            .size_full()
+            .justify_center()
+            .child(notice.border_0())
+            .into_any_element()
+    }
+
+    fn visible_rows_changed(
+        &mut self,
+        visible_range: Range<usize>,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) {
+        mark_toned(self.source.as_ref(), visible_range.clone(), &mut self.toned);
+        self.visible = visible_range;
+    }
+
+    /// No strip after the last column: the columns end flush with the table's edge.
+    fn render_last_empty_col(
+        &mut self,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        div().flex_none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::{
+        Align, CELL_PADDING_X, ColumnKind, ColumnSpec, LAST_PADDING_RIGHT, Restore, RowSource,
+        SKELETON_BAR_MIN, SKELETON_NUMBER_MAX, SKELETON_TEXT_MAX, SortDirection, TextTone, Tone,
+        ToneMarks, align, column_width, content_width, drag_edge, drag_minimum, dragged,
+        fit_widths, mark_toned, may_be_cut, natural_width, newly_selected, next_sort,
+        restore_selection, same_titles, settle_hint, settle_hints, skeleton_bar, text_minimum,
+        title_width, tone_marks,
+    };
+    use gpui_kit::SharedString;
+
+    /// Rows `0..len` whose id is `id-<n>`; `shift` moves every row down, as a row inserted
+    /// above them would.
+    struct Numbered {
+        len: usize,
+        shift: usize,
+    }
+
+    impl RowSource for Numbered {
+        fn len(&self) -> usize {
+            self.len
+        }
+
+        fn row_id(&self, row: usize) -> SharedString {
+            format!("id-{}", row.wrapping_sub(self.shift)).into()
+        }
+
+        fn index_of(&self, id: &str) -> Option<usize> {
+            let n: usize = id.strip_prefix("id-")?.parse().ok()?;
+            let row = n + self.shift;
+            (row < self.len).then_some(row)
+        }
+
+        fn cell(&self, row: usize, column: usize) -> SharedString {
+            format!("{row}:{column}").into()
+        }
+    }
+
+    /// Ten rows of three columns: column 1 has a warning dot on row 7, column 2 only muted
+    /// cells, column 0 no tone.
+    struct Toned;
+
+    impl RowSource for Toned {
+        fn len(&self) -> usize {
+            10
+        }
+
+        fn row_id(&self, row: usize) -> SharedString {
+            row.to_string().into()
+        }
+
+        fn index_of(&self, _: &str) -> Option<usize> {
+            None
+        }
+
+        fn cell(&self, _: usize, _: usize) -> SharedString {
+            SharedString::default()
+        }
+
+        fn tone(&self, row: usize, column: usize) -> Tone {
+            match (row, column) {
+                (7, 1) => Tone::Warning,
+                (_, 2) => Tone::Muted,
+                _ => Tone::Plain,
+            }
+        }
+    }
+
+    /// `len` rows whose columns report these hints.
+    struct Hinted {
+        len: usize,
+        chars: Vec<Option<usize>>,
+    }
+
+    impl RowSource for Hinted {
+        fn len(&self) -> usize {
+            self.len
+        }
+
+        fn row_id(&self, row: usize) -> SharedString {
+            row.to_string().into()
+        }
+
+        fn index_of(&self, _: &str) -> Option<usize> {
+            None
+        }
+
+        fn cell(&self, _: usize, _: usize) -> SharedString {
+            SharedString::default()
+        }
+
+        fn column_chars(&self, column: usize) -> Option<usize> {
+            self.chars.get(column).copied().flatten()
+        }
+    }
+
+    fn spec(title: &str, kind: ColumnKind, width: Option<f32>) -> ColumnSpec {
+        ColumnSpec {
+            title: SharedString::from(title.to_owned()),
+            kind,
+            sort: None,
+            width,
+        }
+    }
+
+    /// Jobs of every workspace, described with widths and no hints: minimums 120, 280, 80, 170,
+    /// 132, 88 (870 in all).
+    fn jobs() -> Vec<ColumnSpec> {
+        vec![
+            spec("Workspace", ColumnKind::Text, None),
+            spec("Name", ColumnKind::Text, Some(280.)),
+            spec("Steps", ColumnKind::Short, None),
+            spec("Status", ColumnKind::Short, Some(170.)),
+            spec("Attempts", ColumnKind::Short, Some(132.)),
+            spec("Age", ColumnKind::Age, None),
+        ]
+    }
+
+    /// The same columns as an application with content hints describes them: no widths but the
+    /// name's.
+    fn hinted_jobs() -> Vec<ColumnSpec> {
+        vec![
+            spec("Workspace", ColumnKind::Text, None),
+            spec("Name", ColumnKind::Text, Some(280.)),
+            spec("Steps", ColumnKind::Short, None),
+            spec("Status", ColumnKind::Short, None),
+            spec("Attempts", ColumnKind::Short, None),
+            spec("Age", ColumnKind::Age, None),
+        ]
+    }
+
+    fn map(resized: &[(&str, f32)]) -> HashMap<SharedString, f32> {
+        resized
+            .iter()
+            .map(|(title, width)| (SharedString::from(title.to_string()), *width))
+            .collect()
+    }
+
+    fn fit(columns: &[ColumnSpec], resized: &[(&str, f32)], available: f32) -> Vec<f32> {
+        fit_widths(columns, &[], &map(resized), available)
+    }
+
+    /// Fits, drags `column`'s edge to `width` as the table does, and fits again.
+    fn drag(
+        columns: &[ColumnSpec],
+        content: &[Option<usize>],
+        available: f32,
+        column: usize,
+        width: f32,
+    ) -> (Vec<f32>, Vec<f32>, HashMap<SharedString, f32>) {
+        let mut resized = HashMap::new();
+        let before = fit_widths(columns, content, &resized, available);
+        drag_edge(columns, &before, column, width, &mut resized);
+        let after = fit_widths(columns, content, &resized, available);
+        (before, after, resized)
+    }
+
+    /// The x of the right edge of column `column`.
+    fn edge(widths: &[f32], column: usize) -> f32 {
+        widths.iter().take(column + 1).sum()
+    }
+
+    #[test]
+    fn numbers_and_ages_are_flush_right_text_flush_left() {
+        assert_eq!(align(ColumnKind::Text), Align::Start);
+        assert_eq!(align(ColumnKind::Short), Align::Start);
+        assert_eq!(align(ColumnKind::Number), Align::End);
+        assert_eq!(align(ColumnKind::Age), Align::End);
+    }
+
+    #[test]
+    fn sort_cycles_unsorted_descending_ascending() {
+        let mut direction = None;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            direction = next_sort(direction);
+            seen.push(direction);
+        }
+        assert_eq!(
+            seen,
+            [
+                Some(SortDirection::Descending),
+                Some(SortDirection::Ascending),
+                None,
+                Some(SortDirection::Descending)
+            ]
+        );
+    }
+
+    #[test]
+    fn selection_follows_its_id_to_the_new_position() {
+        let moved = Numbered { len: 100, shift: 3 };
+        assert_eq!(restore_selection(None, &moved), Restore::Nothing);
+        assert_eq!(restore_selection(Some("id-10"), &moved), Restore::At(13));
+        assert_eq!(restore_selection(Some("id-99"), &moved), Restore::Gone);
+        assert_eq!(restore_selection(Some("other"), &moved), Restore::Gone);
+    }
+
+    #[test]
+    fn a_selection_is_new_only_for_another_row_in_range() {
+        let rows = Numbered { len: 5, shift: 0 };
+        assert_eq!(newly_selected(None, 2, &rows), Some("id-2".into()));
+        assert_eq!(newly_selected(Some("id-1"), 2, &rows), Some("id-2".into()));
+        assert_eq!(newly_selected(Some("id-2"), 2, &rows), None);
+        assert_eq!(newly_selected(None, 5, &rows), None);
+    }
+
+    #[test]
+    fn a_source_reports_plain_cells_and_no_hints_unless_it_says_otherwise() {
+        let rows = Numbered { len: 1, shift: 0 };
+        assert_eq!(rows.tone(0, 0), Tone::Plain);
+        assert_eq!(rows.column_chars(0), None);
+        assert!(!rows.is_empty());
+        assert_eq!(rows.cell(0, 1), SharedString::from("0:1"));
+    }
+
+    #[test]
+    fn a_new_sort_keeps_the_columns_a_new_title_does_not() {
+        let column = |title: &'static str, sort| ColumnSpec {
+            title: title.into(),
+            kind: ColumnKind::Text,
+            sort,
+            width: None,
+        };
+        let names = [column("Name", None), column("Age", None)];
+        let sorted = [
+            column("Name", Some(SortDirection::Ascending)),
+            column("Age", None),
+        ];
+        assert!(same_titles(&names, &sorted));
+        assert!(!same_titles(&names, &names[..1]));
+        assert!(!same_titles(
+            &names,
+            &[column("Name", None), column("Owner", None)]
+        ));
+    }
+
+    #[test]
+    fn a_column_keeps_the_dot_room_once_a_visible_cell_drew_a_dot() {
+        let mut toned = [false; 3];
+        mark_toned(&Toned, 0..5, &mut toned);
+        assert_eq!(toned, [false; 3]);
+        // Row 7 scrolls into view; a range past the end is clamped.
+        mark_toned(&Toned, 5..40, &mut toned);
+        assert_eq!(toned, [false, true, false]);
+        // It scrolls away: the column keeps its room, so its text does not move.
+        mark_toned(&Toned, 0..5, &mut toned);
+        assert_eq!(toned, [false, true, false]);
+    }
+
+    #[test]
+    fn only_a_failing_cell_colours_its_text() {
+        let marks = |dot, text| ToneMarks { dot, text };
+        assert_eq!(tone_marks(Tone::Plain), marks(false, TextTone::Normal));
+        assert_eq!(tone_marks(Tone::Success), marks(true, TextTone::Normal));
+        assert_eq!(tone_marks(Tone::Warning), marks(true, TextTone::Normal));
+        assert_eq!(tone_marks(Tone::Danger), marks(true, TextTone::Alarm));
+        assert_eq!(tone_marks(Tone::Muted), marks(false, TextTone::Muted));
+    }
+
+    #[test]
+    fn a_cell_may_be_cut_when_its_text_needs_more_than_the_room_left() {
+        // 100 px: 84 inside the padding; 12 characters need 78.
+        assert!(!may_be_cut(12, 100., false, false));
+        assert!(may_be_cut(13, 100., false, false));
+        // A dot takes 12 px, the last column's wider padding 6 more.
+        assert!(may_be_cut(12, 100., true, false));
+        assert!(may_be_cut(
+            12,
+            100. - (LAST_PADDING_RIGHT - CELL_PADDING_X) + 1.,
+            false,
+            true
+        ));
+        assert!(may_be_cut(1, 0., false, false));
+    }
+
+    #[test]
+    fn skeleton_bars_fit_their_cells_and_vary_by_row() {
+        for row in 0..20 {
+            for (col, kind) in [ColumnKind::Text, ColumnKind::Short, ColumnKind::Number]
+                .into_iter()
+                .enumerate()
+            {
+                let bar = skeleton_bar(kind, 200., row, col);
+                assert!((SKELETON_BAR_MIN..=200.).contains(&bar), "{bar}");
+            }
+            assert!(skeleton_bar(ColumnKind::Age, 300., row, 4) <= SKELETON_NUMBER_MAX);
+            assert!(skeleton_bar(ColumnKind::Text, 900., row, 0) <= SKELETON_TEXT_MAX);
+        }
+        let column: Vec<f32> = (0..7)
+            .map(|row| skeleton_bar(ColumnKind::Text, 200., row, 0))
+            .collect();
+        assert!(column.windows(2).all(|pair| pair[0] != pair[1]));
+        // A cell narrower than the shortest bar gets a bar as wide as the cell.
+        assert_eq!(skeleton_bar(ColumnKind::Text, 10., 0, 0), 10.);
+    }
+
+    #[test]
+    fn width_is_the_columns_or_the_kinds_and_never_narrower_than_the_title() {
+        assert_eq!(column_width(&spec("Name", ColumnKind::Text, None)), 120.);
+        assert_eq!(column_width(&spec("Steps", ColumnKind::Short, None)), 80.);
+        assert_eq!(
+            column_width(&spec("Status", ColumnKind::Short, Some(170.))),
+            170.
+        );
+        assert_eq!(column_width(&spec("Age", ColumnKind::Age, None)), 88.);
+        assert_eq!(
+            column_width(&spec("Attempts", ColumnKind::Number, None)),
+            104.
+        );
+        assert_eq!(
+            column_width(&spec("Name", ColumnKind::Text, Some(320.))),
+            320.
+        );
+        assert_eq!(
+            column_width(&spec("Steps", ColumnKind::Text, Some(10.))),
+            80.
+        );
+    }
+
+    #[test]
+    fn content_sets_the_natural_width_between_the_title_and_the_cap() {
+        let steps = spec("Steps", ColumnKind::Short, None);
+        // `2/3`: three characters, narrower than the title.
+        assert_eq!(natural_width(&steps, Some(3)), title_width(&steps));
+        let status = spec("Status", ColumnKind::Short, None);
+        // `Payment declined`: 16 characters and a dot.
+        assert_eq!(natural_width(&status, Some(16)), content_width(16));
+        assert_eq!(content_width(16), 162.);
+        let name = spec("Name", ColumnKind::Text, None);
+        assert_eq!(natural_width(&name, Some(120)), 360.);
+        // The column's width stays a minimum; a hint replaces the kind's default.
+        let wide = spec("Name", ColumnKind::Text, Some(280.));
+        assert_eq!(natural_width(&wide, Some(20)), 280.);
+        let workspace = spec("Workspace", ColumnKind::Text, None);
+        assert_eq!(natural_width(&workspace, Some(7)), title_width(&workspace));
+        assert_eq!(natural_width(&workspace, None), 120.);
+    }
+
+    #[test]
+    fn columns_whose_minimums_fit_exactly_keep_them() {
+        assert_eq!(fit(&jobs(), &[], 870.), [120., 280., 80., 170., 132., 88.]);
+    }
+
+    #[test]
+    fn spare_width_goes_to_text_columns_by_their_minimums_and_ends_flush() {
+        // 165 spare: 49 to Workspace, 115 and the leftover pixel to Name; short columns stay.
+        let widths = fit(&jobs(), &[], 1035.6);
+        assert_eq!(widths, [169., 396., 80., 170., 132., 88.]);
+        assert_eq!(widths.iter().sum::<f32>(), 1035.);
+    }
+
+    #[test]
+    fn a_table_narrower_than_the_minimums_cuts_its_text_columns_then_scrolls() {
+        // Workspace gives 48 down to 72; Name keeps the 280 asked for; the rest stay.
+        assert_eq!(fit(&jobs(), &[], 558.), [72., 280., 80., 170., 132., 88.]);
+    }
+
+    #[test]
+    fn a_resized_column_keeps_its_width_and_the_others_adapt() {
+        assert_eq!(
+            fit(&jobs(), &[("Name", 200.)], 1035.),
+            [365., 200., 80., 170., 132., 88.]
+        );
+        // No text column left to grow: every column the person left alone shares the spare.
+        assert_eq!(
+            fit(&jobs(), &[("Workspace", 150.), ("Name", 300.)], 1000.),
+            [150., 300., 93., 199., 155., 103.]
+        );
+        let every = [("Name", 200.)];
+        let one = [spec("Name", ColumnKind::Text, None)];
+        assert_eq!(fit(&one, &every, 500.), [200.]);
+    }
+
+    #[test]
+    fn a_single_column_fills_the_table_and_no_columns_fit_nothing() {
+        assert_eq!(
+            fit(&[spec("Name", ColumnKind::Text, None)], &[], 500.),
+            [500.]
+        );
+        assert_eq!(
+            fit(&[spec("Steps", ColumnKind::Short, None)], &[], 300.),
+            [300.]
+        );
+        assert_eq!(
+            fit(&[spec("Steps", ColumnKind::Short, None)], &[], 50.),
+            [80.]
+        );
+        assert!(fit(&[], &[], 800.).is_empty());
+    }
+
+    #[test]
+    fn short_columns_stay_narrow_and_text_cut_by_the_cap_gets_width_first() {
+        // Workspace of 11 characters, Name of 60 (cut at 360), Steps `2/3`, Status of 16,
+        // Attempts of 14, Age of 6.
+        let content = [Some(11), Some(60), Some(3), Some(16), Some(14), Some(6)];
+        let widths = fit_widths(&hinted_jobs(), &content, &HashMap::new(), 1100.);
+        // Naturals 122, 360, 80, 162, 146, 82 (952): the 148 spare go to Name, the cut one.
+        assert_eq!(widths, [122., 508., 80., 162., 146., 82.]);
+        // Once Name reads whole (514), the rest goes to the text columns by their naturals.
+        let widths = fit_widths(&hinted_jobs(), &content, &HashMap::new(), 1400.);
+        // Name takes 154; the other 294 are shared 122:360 by Workspace and Name.
+        assert_eq!(widths, [196., 734., 80., 162., 146., 82.]);
+        assert_eq!(widths.iter().sum::<f32>(), 1400.);
+    }
+
+    #[test]
+    fn hints_shared_by_several_cut_columns_follow_what_each_misses() {
+        let columns = [
+            spec("A", ColumnKind::Text, None),
+            spec("B", ColumnKind::Text, None),
+        ];
+        // Each is cut at 360: A misses 74, B misses 234; 154 spare, half of what each misses.
+        let widths = fit_widths(&columns, &[Some(50), Some(70)], &HashMap::new(), 874.);
+        assert_eq!(widths, [397., 477.]);
+    }
+
+    #[test]
+    fn text_columns_give_way_down_to_their_minimums_before_the_table_scrolls() {
+        // Naturals 178, 360, 80, 170, 138, 74 (1000).
+        let content = [Some(18), Some(60), Some(3), Some(17), Some(13), Some(5)];
+        let columns = hinted_jobs();
+        assert_eq!(text_minimum(&columns[0], content[0]), 72.);
+        assert_eq!(text_minimum(&columns[1], content[1]), 280.);
+        // 100 px short: Name, the widest, gives first, down to the 280 asked for; Workspace
+        // gives the last 20.
+        let widths = fit_widths(&columns, &content, &HashMap::new(), 900.);
+        assert_eq!(widths, [158., 280., 80., 170., 138., 74.]);
+        assert_eq!(widths.iter().sum::<f32>(), 900.);
+        // 300 px short: both at their minimums, the short columns whole; the table scrolls.
+        let widths = fit_widths(&columns, &content, &HashMap::new(), 700.);
+        assert_eq!(widths, [72., 280., 80., 170., 138., 74.]);
+        // A column a person sized does not give way; the other one gives what it can.
+        let widths = fit_widths(&columns, &content, &map(&[("Name", 360.)]), 900.);
+        assert_eq!(widths, [78., 360., 80., 170., 138., 74.]);
+    }
+
+    #[test]
+    fn a_table_beside_a_detail_panel_shows_every_column() {
+        // No widths. Workspace of 15 characters, Name of 10, Steps, Status of 16, Attempts of
+        // 11, Age without a hint (88).
+        let column = |title: &str, kind| spec(title, kind, None);
+        let columns = [
+            column("Workspace", ColumnKind::Text),
+            column("Name", ColumnKind::Text),
+            column("Steps", ColumnKind::Short),
+            column("Status", ColumnKind::Short),
+            column("Attempts", ColumnKind::Short),
+            column("Age", ColumnKind::Age),
+        ];
+        let content = [Some(15), Some(10), Some(3), Some(16), Some(11), None];
+        // Naturals 154, 114, 80, 162, 122, 88 (720) in 658 px: Workspace, the widest, gives 40
+        // down to Name's 114, then the two give the last 22 together.
+        let widths = fit_widths(&columns, &content, &HashMap::new(), 658.);
+        assert_eq!(widths, [103., 103., 80., 162., 122., 88.]);
+        assert_eq!(widths.iter().sum::<f32>(), 658.);
+        // Narrower still, the text columns stop at 72 (titles cut) and the rest stays whole.
+        let widths = fit_widths(&columns, &content, &HashMap::new(), 560.);
+        assert_eq!(widths, [72., 72., 80., 162., 122., 88.]);
+        assert!(widths[0] < title_width(&columns[0]));
+    }
+
+    #[test]
+    fn a_widened_column_keeps_its_left_edge_and_the_columns_to_its_right_give_way() {
+        let (before, after, _) = drag(&jobs(), &[], 1035., 1, 450.);
+        assert_eq!(before, [169., 396., 80., 170., 132., 88.]);
+        // Workspace does not move, Name ends where the pointer let go.
+        assert_eq!(after[0], before[0]);
+        assert_eq!(edge(&after, 1), 169. + 450.);
+        // The columns to the right were at their minimums: the table scrolls 54 px sideways.
+        assert_eq!(&after[2..], &before[2..]);
+        assert_eq!(after.iter().sum::<f32>(), 1035. + 54.);
+    }
+
+    #[test]
+    fn freed_width_goes_to_the_columns_right_of_the_edge() {
+        let (before, after, _) = drag(&jobs(), &[], 1035., 1, 300.);
+        assert_eq!(after[0], before[0]);
+        assert_eq!(edge(&after, 1), 169. + 300.);
+        // 96 freed: no text column right of the edge, so all four share it by their minimums.
+        assert_eq!(after, [169., 300., 96., 205., 159., 106.]);
+        assert_eq!(after.iter().sum::<f32>(), 1035.);
+    }
+
+    #[test]
+    fn a_middle_edge_moves_alone_and_text_to_its_right_is_restored_first() {
+        // A workspace of 20 characters (194) and a name cut at 360 fill 1024 px exactly.
+        let content = [Some(20), Some(60), Some(3), Some(16), Some(14), Some(6)];
+        let (before, after, _) = drag(&hinted_jobs(), &content, 1024., 0, 150.);
+        assert_eq!(before, [194., 360., 80., 162., 146., 82.]);
+        // Narrowing Workspace to 150 gives the cut name the 44 px; the short columns stay.
+        assert_eq!(after, [150., 404., 80., 162., 146., 82.]);
+        let content = [Some(11), Some(60), Some(3), Some(16), Some(14), Some(6)];
+        // Widen Steps: Workspace and Name stay; the others cannot give, the table scrolls.
+        let (_, after, _) = drag(&hinted_jobs(), &content, 1100., 2, 120.);
+        assert_eq!(&after[..2], [122., 508.]);
+        assert_eq!(after[2], 120.);
+        assert_eq!(&after[3..], [162., 146., 82.]);
+        assert_eq!(after.iter().sum::<f32>(), 1140.);
+    }
+
+    #[test]
+    fn the_last_edge_leaves_room_or_scrolls() {
+        let (before, after, _) = drag(&jobs(), &[], 1035., 5, 70.);
+        // Nothing to the right takes the freed width: the columns end short of the edge.
+        assert_eq!(&after[..5], &before[..5]);
+        assert_eq!(after[5], 70.);
+        assert_eq!(after.iter().sum::<f32>(), 1035. - 18.);
+        let (_, after, _) = drag(&jobs(), &[], 1035., 5, 140.);
+        assert_eq!(after.iter().sum::<f32>(), 1035. + 52.);
+    }
+
+    #[test]
+    fn a_drag_stops_at_the_title() {
+        let (_, after, resized) = drag(&jobs(), &[], 1035., 3, 12.4);
+        assert_eq!(after[3], title_width(&jobs()[3]));
+        assert_eq!(resized.get("Status"), Some(&88.));
+        let (_, after, _) = drag(&jobs(), &[], 1035., 3, 200.4);
+        assert_eq!(after[3], 200.);
+    }
+
+    #[test]
+    fn a_column_the_table_cut_below_its_title_is_dragged_from_where_it_is() {
+        let columns = hinted_jobs();
+        let content = [Some(18), Some(60), Some(3), Some(17), Some(13), Some(5)];
+        // At 700 px Workspace is cut to 72, under its 112 px title.
+        let mut resized = HashMap::new();
+        let drawn = fit_widths(&columns, &content, &resized, 700.);
+        assert_eq!(drawn[0], 72.);
+        assert_eq!(drag_minimum(&columns[0], drawn[0]), 72.);
+        // Dragging its edge a little to the left leaves it where it is drawn, not at its title.
+        drag_edge(&columns, &drawn, 0, 60., &mut resized);
+        assert_eq!(resized.get("Workspace"), Some(&72.));
+        // Dragging it to the right widens it from there.
+        drag_edge(&columns, &drawn, 0, 90., &mut resized);
+        assert_eq!(resized.get("Workspace"), Some(&90.));
+    }
+
+    #[test]
+    fn widths_a_drag_set_survive_new_content_new_widths_and_new_columns() {
+        let content = [Some(11), Some(60), Some(3), Some(16), Some(14), Some(6)];
+        let (_, after, resized) = drag(&hinted_jobs(), &content, 1000., 1, 380.);
+        assert_eq!(&after[..2], [122., 380.]);
+        // Longer names arrive, the window grows: the dragged edge and the one left of it stay.
+        let longer = [Some(30), Some(90), Some(3), Some(16), Some(14), Some(6)];
+        let wider = fit_widths(&hinted_jobs(), &longer, &resized, 1400.);
+        assert_eq!(&wider[..2], [122., 380.]);
+        assert_eq!(wider.iter().sum::<f32>(), 1400.);
+        // The Workspace column goes away (one workspace): Name keeps its width by title.
+        let one_workspace = &hinted_jobs()[1..];
+        let fitted = fit_widths(one_workspace, &longer[1..], &resized, 900.);
+        assert_eq!(fitted[0], 380.);
+    }
+
+    #[test]
+    fn a_second_drag_keeps_the_first() {
+        let mut resized = HashMap::new();
+        let columns = jobs();
+        let first = fit_widths(&columns, &[], &resized, 1035.);
+        drag_edge(&columns, &first, 3, 200., &mut resized);
+        let second = fit_widths(&columns, &[], &resized, 1035.);
+        drag_edge(&columns, &second, 1, 350., &mut resized);
+        let third = fit_widths(&columns, &[], &resized, 1035.);
+        assert_eq!(third[0], second[0]);
+        assert_eq!(third[1], 350.);
+        // Status keeps the width its own drag gave it; Attempts and Age take the rest.
+        assert_eq!(third[3], 200.);
+        assert_eq!(third.iter().sum::<f32>(), 1035.);
+    }
+
+    #[test]
+    fn a_drag_of_a_column_that_is_not_there_changes_nothing() {
+        let mut resized = HashMap::new();
+        drag_edge(&jobs(), &[1.; 6], 9, 100., &mut resized);
+        assert!(resized.is_empty());
+    }
+
+    #[test]
+    fn a_drag_is_the_first_width_that_moved() {
+        let fitted = [175., 410., 80.];
+        assert_eq!(dragged(&fitted, &[175., 300.5, 80.]), Some((1, 300.5)));
+        assert_eq!(dragged(&fitted, &[175.2, 409.9, 80.]), None);
+        assert_eq!(dragged(&[], &[]), None);
+    }
+
+    #[test]
+    fn a_hint_grows_at_once_and_shrinks_only_by_a_clear_margin() {
+        assert_eq!(settle_hint(None, Some(12)), Some(12));
+        assert_eq!(settle_hint(Some(12), Some(13)), Some(13));
+        // Four characters is the least margin, a quarter of the hint above sixteen.
+        assert_eq!(settle_hint(Some(12), Some(9)), Some(12));
+        assert_eq!(settle_hint(Some(12), Some(8)), Some(8));
+        assert_eq!(settle_hint(Some(60), Some(46)), Some(60));
+        assert_eq!(settle_hint(Some(60), Some(45)), Some(45));
+        // A source that says nothing leaves the hint as it was.
+        assert_eq!(settle_hint(Some(12), None), Some(12));
+        assert_eq!(settle_hint(None, None), None);
+    }
+
+    #[test]
+    fn live_hints_move_the_columns_only_when_text_no_longer_fits_or_clearly_shrank() {
+        let mut held = vec![None; 3];
+        let snapshot = |len, chars: [Option<usize>; 3]| Hinted {
+            len,
+            chars: chars.to_vec(),
+        };
+        assert!(settle_hints(
+            &mut held,
+            &snapshot(40, [Some(11), Some(52), Some(3)])
+        ));
+        assert_eq!(held, [Some(11), Some(52), Some(3)]);
+        // The longest names go, the workspace shortens by one: nothing moves. A longer name
+        // comes: its column grows at once.
+        assert!(!settle_hints(
+            &mut held,
+            &snapshot(40, [Some(10), Some(49), Some(3)])
+        ));
+        assert!(settle_hints(
+            &mut held,
+            &snapshot(40, [Some(10), Some(53), Some(3)])
+        ));
+        assert_eq!(held, [Some(11), Some(53), Some(3)]);
+        // A filter that matches nothing says nothing about the columns.
+        assert!(!settle_hints(
+            &mut held,
+            &snapshot(0, [Some(0), Some(0), Some(0)])
+        ));
+        assert_eq!(held, [Some(11), Some(53), Some(3)]);
+        // A filter that leaves only short names narrows the column once.
+        assert!(settle_hints(
+            &mut held,
+            &snapshot(3, [Some(11), Some(20), Some(3)])
+        ));
+        assert_eq!(held, [Some(11), Some(20), Some(3)]);
+    }
+}

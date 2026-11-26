@@ -34,6 +34,8 @@
 //!
 //! - [`Item`]: what a row shows; [`matching`]: which fields the search reads.
 //! - [`DetailAction`]s: the buttons in the detail header (reply, archive, delete…).
+//! - The body: any view the application supplies. An object read as labelled fields, with copy
+//!   buttons, is the `detail-panel` template.
 //! - `LIST_WIDTH`, `LIST_MIN_WIDTH`, `LIST_MAX_WIDTH`, `DETAIL_MIN_WIDTH`, and the copy
 //!   constants (`SEARCH_PLACEHOLDER`, `NOTHING_SELECTED`, …).
 
