@@ -43,6 +43,7 @@ pub fn all() -> Vec<Showcase> {
         showcases::master_detail::showcase(),
         showcases::master_detail_empty::showcase(),
         showcases::empty_and_error_states::showcase(),
+        showcases::empty_and_error_states_loading::showcase(),
         showcases::profile_page::showcase(),
         showcases::shortcuts_page::showcase(),
         showcases::shortcuts_page_filtered::showcase(),

@@ -462,3 +462,37 @@ What it established:
 Not covered: Chrome and Firefox (headless Chromium delivers no pointer input to the canvas on the
 build VM), a real input method, touch, the native window, and any replay of these checks: only
 the pure logic gained unit tests.
+
+## 13. Templates improved by Taillamp (2026-11-26)
+
+Taillamp copies its shell, navigation, connection list, region states, table and detail panel
+from here with `gpc template <id> --out`, adapting only words and starting widths. What it
+improved after returning them came back first, so that a copy differs from its template only by
+those adaptations:
+
+- `app-shell`: the title bar and the status bar are views of their own, drawn as cached views of
+  fixed height (the Kit's `TITLE_BAR_HEIGHT`, `STATUS_BAR_HEIGHT` = 28.5 px), and the panel
+  bodies and the rail are cached too; the setters redraw only the bar they change. A frame in
+  which only the main view changed redraws the main view and the frame's few elements (Taillamp
+  measured about 0.4 ms per frame saved while a table scrolled). `StatusItem`, `ProductMark` and
+  `Crumb` compare (`PartialEq`), so an application can skip unchanged updates.
+- `empty-and-error-states`: one visual language for every state (an icon in a 40 px frame,
+  muted except for an error, a one-line semibold title, one sentence, at most one action, the
+  error's detail in a framed block with a heading and a copy button), and a `Loading` state with
+  the Kit's spinner. `Empty` takes an optional action with its own icon, so it also says
+  "nothing picked yet" without a button; the error's Retry is a primary button. A second
+  showcase, `empty-and-error-states-loading`, shows the quiet states.
+- `connection-list`: the list frame clips its children to a rectangle, not to its rounded
+  corners, so the header's fill and the last row's hover fill round themselves to the frame's
+  inner radius (`inner_radius`).
+- `live-table`: column widths follow the font in use (the table measures the theme font's
+  average advance at its text size once per font or rem change; every width function takes
+  `advance`); `ColumnSpec::primary` marks the column read first, which gives width back only
+  after the other text columns are at their minimums; and the frame is square (the table draws
+  its own border; the Kit's rounded border did not clip the header fill).
+- `nav-list`, `detail-panel`: unchanged.
+- Template files must be `rustfmt`-clean: the `templates!` macro hides them from `cargo fmt`,
+  and an application that formats its copy would otherwise see drift that is not an adaptation.
+  `app-shell`, `connection-list` and `empty-and-error-states` were formatted with
+  `rustfmt --edition 2024 <file>` (`nav-list` already was), which is how a template file is
+  formatted.

@@ -10,7 +10,9 @@ use gc_showcase::gpui_kit::{
     Render, SharedString, Styled as _, Subscription, Window, div,
 };
 use gc_showcase::{Showcase, Subject, stage};
-use gc_templates::empty_and_error_states::{RegionState, StateRegion, StateRegionEvent};
+use gc_templates::empty_and_error_states::{
+    RegionAction, RegionState, StateRegion, StateRegionEvent,
+};
 
 struct StatesDemo {
     regions: Vec<(&'static str, Entity<StateRegion>)>,
@@ -28,7 +30,10 @@ impl StatesDemo {
                     title: "No projects yet".into(),
                     description: "Projects group your files and the people who work on them."
                         .into(),
-                    action: "New project".into(),
+                    action: Some(RegionAction {
+                        label: "New project".into(),
+                        icon: IconName::Plus,
+                    }),
                 },
             ),
             (

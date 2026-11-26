@@ -67,8 +67,9 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, EventEmitter, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, UniformListScrollHandle, Window, div, px, uniform_list,
+    IntoElement, ParentElement as _, Pixels, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window, div, px,
+    uniform_list,
 };
 
 const ROW_HEIGHT: f32 = 52.;
@@ -108,9 +109,13 @@ pub enum ConnectionState {
     Disconnected,
     Connecting,
     /// Connected; `detail` is what the other end reported, e.g. its version, or empty.
-    Connected { detail: SharedString },
+    Connected {
+        detail: SharedString,
+    },
     /// The last attempt failed; `reason` as the client reported it.
-    Failed { reason: SharedString },
+    Failed {
+        reason: SharedString,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,6 +231,7 @@ impl ConnectionList {
     fn render_row(&self, ix: usize, connection: &Connection, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (border, hover) = (theme.border, theme.list_hover);
+        let inner = inner_radius(theme.radius_lg);
         let last = ix + 1 == self.connections.len();
         let action = state_action(&connection.state).map(|label| {
             let id = connection.id.clone();
@@ -256,7 +262,10 @@ impl ConnectionList {
             .px_4()
             .gap_3()
             .hover(move |row| row.bg(hover))
+            // The frame clips to a rectangle, not to its rounded corners: the last row rounds its
+            // own hover fill to fit inside the frame's border.
             .when(!last, |row| row.border_b_1().border_color(border))
+            .when(last, |row| row.rounded_b(inner))
             .child(indicator(&connection.state, cx))
             .child(identity(connection, cx))
             .child(state_cell(ix, &connection.state, cx))
@@ -362,6 +371,7 @@ impl ConnectionList {
             .flex_shrink_0()
             .px_4()
             .gap_3()
+            .rounded_t(inner_radius(theme.radius_lg))
             .bg(theme.table_head)
             .border_b_1()
             .border_color(theme.border)
@@ -400,6 +410,12 @@ impl ConnectionList {
             .vertical_scrollbar(&self.scroll)
             .into_any_element()
     }
+}
+
+/// The radius of a fill inside a frame of radius `outer` and a `BORDER` wide border: the frame
+/// clips its children to a rectangle, so a fill in a corner rounds itself to this.
+fn inner_radius(outer: Pixels) -> Pixels {
+    (outer - px(BORDER)).max(px(0.))
 }
 
 /// The quiet state mark at the start of a row.
@@ -531,9 +547,16 @@ impl Render for ConnectionList {
 mod tests {
     // Not `super::*`: the glob would bring in GPUI's `test` attribute in place of the built-in one.
     use super::{
-        Connection, ConnectionState, count_label, shown_profile, state_action, state_label,
-        summary_label,
+        Connection, ConnectionState, count_label, inner_radius, shown_profile, state_action,
+        state_label, summary_label,
     };
+    use gpui_kit::px;
+
+    #[test]
+    fn a_fill_in_a_corner_rounds_inside_the_border() {
+        assert_eq!(inner_radius(px(14.)), px(13.));
+        assert_eq!(inner_radius(px(0.)), px(0.));
+    }
 
     fn connected(detail: &str) -> ConnectionState {
         ConnectionState::Connected {
