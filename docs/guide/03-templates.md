@@ -21,6 +21,7 @@ shows. [Getting Started](getting-started#add-a-template) walks through a complet
 |---|---|---|
 | `app-shell` | page | Shell |
 | `tab-strip` | block | Shell |
+| `nav-list` | block | Shell |
 | `settings-page` | page | Settings |
 | `profile-page` | page | Settings |
 | `shortcuts-page` | page | Settings |
@@ -28,6 +29,7 @@ shows. [Getting Started](getting-started#add-a-template) walks through a complet
 | `form-dialog` | overlay | Form |
 | `data-table-page` | page | Table |
 | `master-detail` | page | Table |
+| `connection-list` | page | Table |
 | `dashboard-page` | page | Dashboard |
 | `kanban-board` | page | Dashboard |
 | `sign-in-page` | page | Sign-in |
@@ -47,6 +49,15 @@ The kind says how a template is mounted:
 - A **page** fills a window or a main region.
 - An **overlay** is opened above the window's content and dismissed.
 - A **block** is placed inside a page and has its own size along one axis.
+
+### Which sidebar
+
+For a sidebar, pick by what it holds. `nav-list` is a flat list of sections with icons and
+badges, a filter, collapsible sections, keyboard navigation and a compact icon-only form for a
+rail; it draws only the rows in view, so hundreds of items stay fast. The Kit's `Sidebar` is a
+stateless menu with nested sub-menus, a header and a footer, without filter or keyboard cursor:
+pick it for a short, fixed menu. `file-tree` is for a hierarchy of any depth whose rows are
+selected before they are opened.
 
 ## What a template gives you
 
@@ -119,4 +130,6 @@ window frame, tab strip, find bar, file tree, command palette, dialogs, forms, a
 assistant panel, onboarding, shortcuts, icon picker and settings bindings. Extraction kept the
 interface pattern and dropped the domain. The other nine were written against the Kit for needs
 every application has: settings, sign-in, dashboard, data table, master-detail, kanban,
-notifications, profile, and empty and error states.
+notifications, profile, and empty and error states. A Kubernetes client built on this library
+returned its navigation list and connection list, and the title bar, rail, detail column and
+status message of `app-shell`.

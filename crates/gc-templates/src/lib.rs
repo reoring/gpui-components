@@ -108,6 +108,8 @@ templates! {
     icon_picker: "icon-picker", "Icon picker", Block, "Tools";
     about_dialog: "about-dialog", "About dialog", Overlay, "Overlay";
     settings_form: "settings-form", "Settings form", Page, "Form";
+    nav_list: "nav-list", "Navigation list", Block, "Shell";
+    connection_list: "connection-list", "Connection list", Page, "Table";
 }
 
 #[cfg(test)]

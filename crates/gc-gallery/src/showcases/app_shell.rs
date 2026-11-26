@@ -1,9 +1,10 @@
 //! Usage example of the `app-shell` template, framed like a window region: a document
-//! application's frame with a navigation list, a collapsed outline, the open document, a details
-//! column and a status bar. Every region is a small view of this file; the application answers
-//! the shell's events.
+//! application's frame with the product mark, a breadcrumb and a Share action in the title bar, a
+//! navigation list, a collapsed outline, the open document, a details column and a status bar.
+//! Every region is a small view of this file; the application answers the shell's events.
 
 use gc_showcase::gpui_kit::assets::IconName;
+use gc_showcase::gpui_kit::component::button::Button;
 use gc_showcase::gpui_kit::component::list::ListItem;
 use gc_showcase::gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex,
@@ -13,7 +14,9 @@ use gc_showcase::gpui_kit::{
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, rems,
 };
 use gc_showcase::{Showcase, Subject, stage};
-use gc_templates::app_shell::{AppShell, AppShellEvent, Panel, PanelAction, StatusItem};
+use gc_templates::app_shell::{
+    AppShell, AppShellEvent, Crumb, Panel, PanelAction, ProductMark, StatusItem, StatusTone,
+};
 
 const FOLDERS: [(IconName, &str); 6] = [
     (IconName::Inbox, "Inbox"),
@@ -128,6 +131,32 @@ impl Render for Details {
     }
 }
 
+/// The title bar's actions: the application's own controls.
+struct Actions {
+    shared: bool,
+}
+
+impl Render for Actions {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (label, icon) = if self.shared {
+            ("Shared", IconName::Check)
+        } else {
+            ("Share", IconName::Globe)
+        };
+        h_flex().gap_1().child(
+            Button::new("share")
+                .xsmall()
+                .outline()
+                .icon(icon)
+                .label(label)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.shared = !this.shared;
+                    cx.notify();
+                })),
+        )
+    }
+}
+
 struct AppShellDemo {
     shell: Entity<AppShell>,
     /// The last thing the shell reported; a real application saves its layout or runs the action.
@@ -149,13 +178,23 @@ fn status(
     id: &'static str,
     text: &'static str,
     icon: Option<IconName>,
+    tone: StatusTone,
     clickable: bool,
 ) -> StatusItem {
     StatusItem {
         id: id.into(),
         text: text.into(),
         icon,
+        tone,
         clickable,
+    }
+}
+
+fn crumb(id: &'static str, icon: IconName) -> Crumb {
+    Crumb {
+        id: id.into(),
+        text: id.into(),
+        icon: Some(icon),
     }
 }
 
@@ -165,6 +204,7 @@ impl AppShellDemo {
         let outline: AnyView = cx.new(|_| Outline).into();
         let document: AnyView = cx.new(|_| Document).into();
         let details: AnyView = cx.new(|_| Details).into();
+        let actions: AnyView = cx.new(|_| Actions { shared: false }).into();
         let shell = cx.new(|cx| {
             let mut files = panel("files", "Files", navigation);
             files.actions.push(PanelAction {
@@ -180,15 +220,42 @@ impl AppShellDemo {
                 vec![panel("details", "Details", details)],
                 cx,
             );
+            shell.set_product(
+                Some(ProductMark {
+                    name: "Notes".into(),
+                    icon: IconName::BookOpen,
+                }),
+                cx,
+            );
+            shell.set_breadcrumb(
+                vec![
+                    crumb("Projects", IconName::FolderOpen),
+                    crumb("Quarterly planning", IconName::FileText),
+                ],
+                cx,
+            );
+            shell.set_actions(Some(actions), cx);
             shell.set_status(
                 vec![
-                    status("sync", "Synced", Some(IconName::CircleCheck), false),
-                    status("words", "1,284 words", None, false),
+                    status(
+                        "sync",
+                        "Synced",
+                        Some(IconName::CircleCheck),
+                        StatusTone::Success,
+                        false,
+                    ),
+                    status("words", "1,284 words", None, StatusTone::Normal, false),
                 ],
                 vec![
-                    status("cursor", "Ln 12, Col 4", None, false),
-                    status("encoding", "UTF-8", None, false),
-                    status("notifications", "", Some(IconName::Bell), true),
+                    status("cursor", "Ln 12, Col 4", None, StatusTone::Normal, false),
+                    status("encoding", "UTF-8", None, StatusTone::Normal, false),
+                    status(
+                        "notifications",
+                        "",
+                        Some(IconName::Bell),
+                        StatusTone::Normal,
+                        true,
+                    ),
                 ],
                 cx,
             );
@@ -199,6 +266,10 @@ impl AppShellDemo {
                 AppShellEvent::PanelAction { action, .. } => format!("Action {action}").into(),
                 AppShellEvent::StatusItemClicked(id) => format!("Clicked {id}").into(),
                 AppShellEvent::PanelToggled { panel, .. } => format!("Toggled {panel}").into(),
+                AppShellEvent::LeftColumnToggled { collapsed: true } => "Sidebar hidden".into(),
+                AppShellEvent::LeftColumnToggled { collapsed: false } => "Sidebar shown".into(),
+                AppShellEvent::ProductClicked => "Go home".into(),
+                AppShellEvent::CrumbClicked(id) => format!("Go to {id}").into(),
             });
             cx.notify();
         });
