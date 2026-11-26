@@ -55,9 +55,9 @@ use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, rems,
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, rems,
 };
 
 /// Height of the bar above the text, in rems.
@@ -87,7 +87,7 @@ pub fn lines_caption(lines: usize) -> SharedString {
     let digits = lines.to_string();
     let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             grouped.push(',');
         }
         grouped.push(digit);
@@ -148,6 +148,19 @@ impl CodeView {
     pub fn select(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         self.editor
             .update(cx, |editor, cx| editor.set_selected_range(range, cx));
+    }
+
+    /// Keeps the selection drawn while `focus` has the keyboard or contains what has it, e.g.
+    /// the region around a `find-bar`, so its current match shows while the person types.
+    pub fn set_selection_focus(&mut self, focus: Option<FocusHandle>, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.set_selection_focus(focus, cx));
+    }
+
+    /// Puts the keyboard in the text, e.g. when a `find-bar` closes.
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.focus(window, cx));
     }
 }
 

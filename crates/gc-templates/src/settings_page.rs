@@ -4,7 +4,7 @@
 //! The Kit's `Settings` element draws the navigation (search, pages, the selected page's groups)
 //! and the fields (inputs, dropdowns, switches, a radio group). The values live in one
 //! [`Preferences`] struct owned by the view: every field reads and writes the edited copy, Save
-//! emits it, Cancel restores the saved one.
+//! emits it, Cancel restores the saved one and emits [`SettingsPageEvent::Cancelled`].
 //!
 //! # Use
 //!
@@ -12,6 +12,7 @@
 //! let page = cx.new(|_| SettingsPage::new(preferences));
 //! cx.subscribe(&page, |this, _, event: &SettingsPageEvent, cx| match event {
 //!     SettingsPageEvent::Saved(preferences) => this.store(preferences.clone(), cx),
+//!     SettingsPageEvent::Cancelled => this.leave(cx),
 //! })
 //! .detach();
 //! // In render, inside a parent with a definite size (a window, a dialog body, a column):
@@ -65,6 +66,8 @@ pub struct Preferences {
 pub enum SettingsPageEvent {
     /// Save was pressed; the preferences to store.
     Saved(Preferences),
+    /// Cancel was pressed; the edits are undone.
+    Cancelled,
 }
 
 pub struct SettingsPage {
@@ -224,6 +227,7 @@ impl Render for SettingsPage {
                         .child(Button::new("cancel").secondary().label("Cancel").on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.edited = this.saved.clone();
+                                cx.emit(SettingsPageEvent::Cancelled);
                                 cx.notify();
                             }),
                         ))

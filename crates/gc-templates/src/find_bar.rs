@@ -328,7 +328,9 @@ mod tests {
 
     #[test]
     fn a_query_with_a_capital_matches_exactly() {
-        assert_eq!(find_matches("Hello hello HELLO", "Hello"), [0..5]);
+        let matches = find_matches("Hello hello HELLO", "Hello");
+        assert_eq!(matches.first(), Some(&(0..5)));
+        assert_eq!(matches.len(), 1);
         assert!(find_matches("hello", "Hello").is_empty());
     }
 

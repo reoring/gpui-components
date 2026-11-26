@@ -496,3 +496,33 @@ those adaptations:
   `app-shell`, `connection-list` and `empty-and-error-states` were formatted with
   `rustfmt --edition 2024 <file>` (`nav-list` already was), which is how a template file is
   formatted.
+
+## 14. Taillamp's look pass (2026-11-26)
+
+Taillamp's design record (§19 there) refines its look here first. What changed:
+
+- `live-table`: a column is never narrower than its header label, drawn or dragged; when the
+  minimums do not fit, the table scrolls sideways. Widths are measured at the size the cells are
+  drawn at (they were measured at the small size and came out 12.5% narrow, which cut headers).
+  Rows are 2 rem high. A toned cell is a dot and body-coloured text; only the critical and the
+  muted tone colour the text. `drag_minimum` is gone. The primary column keeps 24 characters of
+  its content before the table scrolls: six columns (Namespace, Name as primary, Ready, Status,
+  Restarts, Age) in 632 px fit at an advance of 6.5 px and scroll at wider ones, where the name
+  column had been cut to 8 characters.
+- `detail-panel`: `Detail::actions`, drawn in the header, reported as `DetailPanelEvent::Action`.
+- `dashboard-page`: every part but the title is optional (meta line, periods, action, trend,
+  breakdown, activity, a stat's change); a stat has `parts` (a toned dot, a count and a word
+  each) and can be pressed (`DashboardPageEvent::StatActivated`). It serves an overview that has
+  no previous period, as Taillamp's cluster overview.
+- `code-view`: `focus` and `set_selection_focus`, for pairing with `find-bar` (the current match
+  stays drawn while the keyboard is in the bar). `settings-page`: `SettingsPageEvent::Cancelled`.
+- `app-shell`: `SearchTrigger`, `set_search` and `AppShellEvent::SearchRequested` (an
+  input-shaped button in the middle of the title bar, key hint as `Kbd`); a side without panels
+  has no column, handle or toggle (documented and tested; the behaviour existed).
+- Five blocks returned as templates: `list-toolbar` (widths follow the font), `page-header`,
+  `theme-menu`, `property-sheet` (sections as Kit `GroupBox`es over `DescriptionList` and `Tag`,
+  two columns above 880 px), `code-view` (the Kit's editor, read-only, the language a parameter).
+- The gallery's Kit build has no highlighter, so `code-view` shows plain text there; an
+  application enables the Kit feature of its language.
+- Not verified here: the new showcases were drawn (`gpc-render`), not exercised in a browser
+  as §12 did for the others.

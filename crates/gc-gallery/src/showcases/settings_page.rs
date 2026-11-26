@@ -37,6 +37,7 @@ impl SettingsPageDemo {
                     this.saved_by = Some(preferences.name.clone());
                     cx.notify();
                 }
+                SettingsPageEvent::Cancelled => {}
             },
         );
         Self {

@@ -41,36 +41,41 @@ fn dashboard(period: usize) -> Dashboard {
     };
     Dashboard {
         title: "Overview".into(),
+        meta: Some("Field Notes shop · all channels".into()),
         periods: PERIODS.iter().map(|&p| p.into()).collect(),
         period,
-        action: "Export".into(),
+        action: Some("Export".into()),
         stats: vec![
             Stat {
                 label: "Revenue".into(),
                 value: format!("${:.1}k", 48.2 * scale).into(),
-                change: 12.4,
+                change: Some(12.4),
                 rising_is_good: true,
+                parts: Vec::new(),
             },
             Stat {
                 label: "Orders".into(),
                 value: format!("{:.0}", 1_124. * scale).into(),
-                change: 6.1,
+                change: Some(6.1),
                 rising_is_good: true,
+                parts: Vec::new(),
             },
             Stat {
                 label: "Refunds".into(),
                 value: format!("{:.0}", 38. * scale).into(),
-                change: 9.8,
+                change: Some(9.8),
                 rising_is_good: false,
+                parts: Vec::new(),
             },
             Stat {
                 label: "Conversion".into(),
                 value: "3.2%".into(),
-                change: -0.02,
+                change: Some(-0.02),
                 rising_is_good: true,
+                parts: Vec::new(),
             },
         ],
-        trend: Series {
+        trend: Some(Series {
             title: "Revenue".into(),
             summary: format!("${:.1}k total", 48.2 * scale).into(),
             points: REVENUE
@@ -78,8 +83,8 @@ fn dashboard(period: usize) -> Dashboard {
                 .enumerate()
                 .map(|(ix, k)| point(format!("W{}", ix + 1), k * 1_000. * scale))
                 .collect(),
-        },
-        breakdown: Series {
+        }),
+        breakdown: Some(Series {
             title: "Orders by channel".into(),
             summary: format!("{:.0} orders", 1_124. * scale).into(),
             points: CHANNELS
@@ -87,7 +92,7 @@ fn dashboard(period: usize) -> Dashboard {
                 // Orders are counts: scaled, they stay whole.
                 .map(|&(label, orders)| point(label.to_owned(), (orders * scale).round()))
                 .collect(),
-        },
+        }),
         activity: vec![
             activity(
                 "o-1042",
@@ -165,6 +170,14 @@ impl DashboardDemo {
                         .find(|item| &item.id == id)
                         .map_or_else(|| id.clone(), |item| item.title.clone());
                     this.last = Some(format!("Opened {title}").into())
+                }
+                DashboardPageEvent::StatActivated(index) => {
+                    let label = dashboard(0)
+                        .stats
+                        .get(*index)
+                        .map(|stat| stat.label.clone())
+                        .unwrap_or_default();
+                    this.last = Some(format!("Opened {label}").into())
                 }
             }
             cx.notify();

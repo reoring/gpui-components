@@ -25,6 +25,7 @@ shows. [Getting Started](getting-started#add-a-template) walks through a complet
 | `settings-page` | page | Settings |
 | `profile-page` | page | Settings |
 | `shortcuts-page` | page | Settings |
+| `theme-menu` | block | Settings |
 | `settings-form` | page | Form |
 | `form-dialog` | overlay | Form |
 | `data-table-page` | page | Table |
@@ -32,14 +33,18 @@ shows. [Getting Started](getting-started#add-a-template) walks through a complet
 | `master-detail` | page | Table |
 | `detail-panel` | block | Table |
 | `connection-list` | page | Table |
+| `list-toolbar` | block | Table |
 | `dashboard-page` | page | Dashboard |
 | `kanban-board` | page | Dashboard |
 | `sign-in-page` | page | Sign-in |
 | `chat-panel` | page | AI Chat |
 | `welcome-page` | page | Content |
 | `notification-center` | page | Content |
+| `page-header` | block | Content |
+| `property-sheet` | block | Content |
 | `empty-and-error-states` | block | Content |
 | `find-bar` | block | Tools |
+| `code-view` | block | Tools |
 | `file-tree` | block | Tools |
 | `icon-picker` | block | Tools |
 | `command-palette` | overlay | Overlay |
@@ -144,4 +149,6 @@ this library, returned its virtualized live table (`live-table`), detail panel
 (`detail-panel`), navigation list (`nav-list`) and connection list (`connection-list`), and
 the title bar, rail, detail column and status message of `app-shell`, with the Kubernetes
 domain dropped; it copies them back from here, so its later improvements (column widths that
-follow the font, the primary column, square frames) are made here first.
+follow the font, the primary column, square frames) are made here first. In a second round it
+returned its list toolbar (`list-toolbar`), page header (`page-header`), property sheet
+(`property-sheet`), theme menu (`theme-menu`) and read-only code view (`code-view`).

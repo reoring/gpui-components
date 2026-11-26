@@ -217,6 +217,9 @@ const SHRINK_DIVISOR: usize = 4;
 /// The narrowest a text column becomes before the table scrolls sideways: a few characters and
 /// an ellipsis, enough to tell rows apart. Never narrower than its header title.
 const TEXT_FLOOR: f32 = 72.;
+/// The characters the primary column keeps before the table scrolls sideways (when its content
+/// is that long): enough of a name to tell one object from the next.
+const PRIMARY_KEEPS: usize = 24;
 
 /// The text whose average advance sizes the columns: the characters of names (lowercase
 /// letters, digits and `-`), what the widest columns hold. Their average is within a pixel per
@@ -281,7 +284,8 @@ pub struct ColumnSpec {
     pub width: Option<f32>,
     /// The column a person reads first (a name). When the table is too narrow, the other
     /// `Text` columns give width back first; this one gives only once they are at their
-    /// minimums. At most one column should say so; the table names none itself.
+    /// minimums, and keeps 24 characters of its content: past that the table scrolls sideways.
+    /// At most one column should say so; the table names none itself.
     pub primary: bool,
 }
 
@@ -485,10 +489,15 @@ pub fn natural_width(spec: &ColumnSpec, chars: Option<usize>, advance: f32) -> f
 /// The narrowest a `Text` column no person sized becomes before the table scrolls sideways: its
 /// natural width, but no more than 72 px or the column's `width` (a minimum asked for stays),
 /// and never narrower than its [`title_width`]. Its text is cut with an ellipsis down there, its
-/// header title never.
+/// header title never. The primary column ([`ColumnSpec::primary`]) keeps more: its natural
+/// width up to the [`content_width`] of 24 characters.
 pub fn text_minimum(spec: &ColumnSpec, chars: Option<usize>, advance: f32) -> f32 {
+    let mut floor = TEXT_FLOOR.max(spec.width.unwrap_or(0.));
+    if spec.primary {
+        floor = floor.max(content_width(PRIMARY_KEEPS, advance));
+    }
     natural_width(spec, chars, advance)
-        .min(TEXT_FLOOR.max(spec.width.unwrap_or(0.)))
+        .min(floor)
         .max(title_width(spec, advance))
 }
 
@@ -2013,17 +2022,19 @@ mod tests {
         let widths = fit_hinted(&columns, &content, 658.);
         assert_eq!(widths, [106., 105., 75., 162., 122., 88.]);
         assert_eq!(widths.iter().sum::<f32>(), 658.);
-        // With Name the primary column, Workspace gives 51 down to its title and Name the
-        // other 6.
+        // With Name the primary column, Workspace gives 51 down to its title and Name, whose
+        // ten characters are fewer than the 24 a primary column keeps, gives nothing: the table
+        // scrolls 6 px sideways.
         let mut named = columns.clone();
         named[1] = primary(named[1].clone());
         let widths = fit_hinted(&named, &content, 658.);
-        assert_eq!(widths, [103., 108., 75., 162., 122., 88.]);
+        assert_eq!(widths, [103., 114., 75., 162., 122., 88.]);
         // Narrower still, the text columns stop at their minimums (Workspace at its title, Name
-        // at 72) and every title stays whole; the table scrolls.
-        for columns in [&columns, &named] {
+        // at 72, or at its content when it is the primary column) and every title stays whole;
+        // the table scrolls.
+        for (columns, name) in [(&columns, 72.), (&named, 114.)] {
             let widths = fit_hinted(columns, &content, 560.);
-            assert_eq!(widths, [103., 72., 75., 162., 122., 88.]);
+            assert_eq!(widths, [103., name, 75., 162., 122., 88.]);
             for (spec, width) in columns.iter().zip(&widths) {
                 assert!(*width >= title_width(spec, ADVANCE), "{}", spec.title);
             }
@@ -2060,7 +2071,6 @@ mod tests {
                 .take_while(|n| content_width(n + 1, advance) <= width)
                 .count()
         };
-        let mut kept = Vec::new();
         // From 6.5 px per character (a narrow sans at 14 px) to 9.5 px (a monospace font at
         // 16 px), in quarter pixels.
         for advance in (0..=12).map(|step| 6.5 + 0.25 * step as f32) {
@@ -2073,21 +2083,18 @@ mod tests {
                         spec.title
                     );
                 }
+                // The primary column keeps 24 characters of its 48, and the columns never end
+                // short of the table's edge.
+                assert!(chars(widths[1], advance) >= 24, "{advance}");
+                assert!(widths.iter().sum::<f32>() >= AVAILABLE, "{advance}");
             }
-            // With statuses of up to 9 characters the columns fit without scrolling.
-            let widths = fit_widths(&columns, &completed, &HashMap::new(), AVAILABLE, advance);
-            assert_eq!(widths.iter().sum::<f32>(), AVAILABLE, "{advance}");
-            kept.push(chars(widths[1], advance));
         }
-        // The primary column keeps 24 characters only at 6.5 px: the other five columns at
-        // their titles and contents leave it no more. What holds at every advance is 8
-        // characters (at 9.5 px); 16 at 8 px.
-        assert_eq!(kept, [24, 22, 21, 19, 18, 17, 16, 14, 13, 12, 11, 9, 8]);
-        assert!(kept.iter().all(|kept| *kept >= 8));
-        // A failing status of 16 characters at 9.5 px does not fit: the table scrolls 22 px
-        // sideways rather than cut a title.
-        let widths = fit_widths(&columns, &crash_looping, &HashMap::new(), AVAILABLE, 9.5);
-        assert_eq!(widths.iter().sum::<f32>(), AVAILABLE + 22.);
+        // At 6.5 px the columns fit exactly; at 9.5 px they do not, and the table scrolls
+        // sideways rather than cut a title or the name.
+        let fits = fit_widths(&columns, &completed, &HashMap::new(), AVAILABLE, 6.5);
+        assert_eq!(fits.iter().sum::<f32>(), AVAILABLE);
+        let scrolls = fit_widths(&columns, &completed, &HashMap::new(), AVAILABLE, 9.5);
+        assert!(scrolls.iter().sum::<f32>() > AVAILABLE);
     }
 
     #[test]
