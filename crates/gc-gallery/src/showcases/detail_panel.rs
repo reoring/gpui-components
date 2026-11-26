@@ -1,9 +1,12 @@
 //! The `detail-panel` block for a running job, as an application fills it from the job's row:
-//! name, kind and queue, a positive status line, and the row's columns in two groups, the address
-//! in the mono font and a field without a value. Framed like the side region of a window. Copy a
-//! value (its button shows while the pointer is over its row): the line under the panel says
-//! what was copied. Close it (the button, or Escape): this example hides it and offers it again.
+//! name, kind and queue, a positive status line, an Open action (an icon button with a tooltip,
+//! beside the copy and close buttons), and the row's columns in two groups, the address in the
+//! mono font, the status with its dot and a field without a value. Framed like the side region
+//! of a window. Press Open or copy a value (its button shows while the pointer is over its row):
+//! the line under the panel says what happened. Close it (the button, or Escape): this example
+//! hides it and offers it again.
 
+use gc_showcase::gpui_kit::assets::IconName;
 use gc_showcase::gpui_kit::component::button::Button;
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
 use gc_showcase::gpui_kit::{
@@ -12,7 +15,7 @@ use gc_showcase::gpui_kit::{
 };
 use gc_showcase::{Showcase, Subject, stage};
 use gc_templates::detail_panel::{
-    Detail, DetailPanel, DetailPanelEvent, DetailStatus, Field, FieldGroup, Tone,
+    Detail, DetailAction, DetailPanel, DetailPanelEvent, DetailStatus, Field, FieldGroup, Tone,
 };
 
 fn field(label: &'static str, value: &'static str, tone: Tone, mono: bool) -> Field {
@@ -32,6 +35,11 @@ fn detail() -> Detail {
             text: "Running · step 2 of 3".into(),
             tone: Tone::Positive,
         }),
+        actions: vec![DetailAction {
+            id: "open".into(),
+            label: "Open".into(),
+            icon: Some(IconName::ExternalLink),
+        }],
         groups: vec![
             FieldGroup {
                 title: "Overview".into(),
@@ -74,6 +82,9 @@ impl DetailPanelDemo {
                 }
                 DetailPanelEvent::Copied { label, .. } => {
                     this.last = Some(format!("Copied {label}").into());
+                }
+                DetailPanelEvent::Action(id) => {
+                    this.last = Some(format!("Action {id}").into());
                 }
             }
             cx.notify();

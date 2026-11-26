@@ -1,0 +1,293 @@
+//! The `live-table` template beside the `detail-panel` block, at the widths a 1,280 px window
+//! leaves them next to a navigation column: the table 632 px, its frame included, the panel
+//! 380 px. Pods of a cluster in six columns without widths (Namespace, Name as the primary
+//! column, Ready, Status, Restarts as a number and Age), with content hints for all but Restarts
+//! and Age. Every header stays whole, Namespace included; Name gives width back last. Status
+//! cells carry a tone: a dot and the word, the text in the body colour except a failing pod's
+//! (danger) and a finished one's (muted). Select a row: the panel shows the pod, with an Open
+//! action; close the panel and the selection goes.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gc_showcase::gpui_kit::assets::IconName;
+use gc_showcase::gpui_kit::component::{ActiveTheme as _, h_flex};
+use gc_showcase::gpui_kit::{
+    AnyView, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Window, div, px,
+};
+use gc_showcase::{Showcase, Subject};
+use gc_templates::detail_panel::{
+    self, Detail, DetailAction, DetailPanel, DetailPanelEvent, DetailStatus, Field, FieldGroup,
+};
+use gc_templates::live_table::{
+    ColumnKind, ColumnSpec, EmptyState, LiveTable, LiveTableEvent, RowSource, Tone,
+};
+
+/// Namespace, name, ready containers, status, its tone, restarts and age of each pod.
+type Pod = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    Tone,
+    &'static str,
+    &'static str,
+);
+
+#[rustfmt::skip]
+const PODS: [Pod; 14] = [
+    ("kube-system", "coredns-5d78c9869d-8xk2p", "1/1", "Running", Tone::Success, "0", "41d"),
+    ("kube-system", "coredns-5d78c9869d-q7m4z", "1/1", "Running", Tone::Success, "0", "41d"),
+    ("kube-system", "etcd-control-plane-1", "1/1", "Running", Tone::Success, "2 (9d ago)", "41d"),
+    ("kube-system", "kube-proxy-6tq9w", "1/1", "Running", Tone::Success, "0", "41d"),
+    ("cert-manager", "cert-manager-webhook-7fb48d6c5-zr4lx", "0/1", "Pending", Tone::Warning, "0", "3m"),
+    ("cert-manager", "cert-manager-7d9f5c8b6-xk2lp", "1/1", "Running", Tone::Success, "0", "12d"),
+    ("ingress-nginx", "ingress-nginx-controller-6f8d9c7b4-k8s2m", "0/1", "CrashLoopBackOff", Tone::Danger, "14 (2m ago)", "6h"),
+    ("ingress-nginx", "ingress-nginx-admission-create-x2v9q", "0/1", "Completed", Tone::Muted, "0", "12d"),
+    ("monitoring", "prometheus-server-0", "2/2", "Running", Tone::Success, "1 (3d ago)", "12d"),
+    ("monitoring", "grafana-6b7f4d8c9-p5n2r", "1/1", "Running", Tone::Success, "0", "12d"),
+    ("monitoring", "node-exporter-4hq7t", "1/1", "Running", Tone::Success, "0", "12d"),
+    ("default", "web-frontend-7c9d8f6b5-2kx8w", "1/1", "Running", Tone::Success, "0", "2d"),
+    ("default", "web-frontend-7c9d8f6b5-9mq4t", "0/1", "ContainerCreating", Tone::Warning, "0", "8s"),
+    ("default", "report-generator-28417920-hz6vd", "0/1", "Completed", Tone::Muted, "0", "5h"),
+];
+const COLUMNS: usize = 6;
+/// Restarts and Age give no content hint, as a client that does not measure numbers and ages.
+const RESTARTS: usize = 4;
+const AGE: usize = 5;
+/// The widths a 1,280 px window leaves the table (its frame included) and the panel.
+const TABLE_WIDTH: f32 = 632.;
+const PANEL_WIDTH: f32 = 380.;
+
+fn text(pod: &Pod, column: usize) -> SharedString {
+    match column {
+        0 => pod.0,
+        1 => pod.1,
+        2 => pod.2,
+        3 => pod.3,
+        RESTARTS => pod.5,
+        _ => pod.6,
+    }
+    .into()
+}
+
+fn id(pod: usize) -> SharedString {
+    format!("pod-{pod}").into()
+}
+
+/// The pods in their own order, with an index from id to position and each column's longest
+/// text, measured once.
+struct Pods {
+    index: HashMap<SharedString, usize>,
+    chars: [usize; COLUMNS],
+}
+
+impl Pods {
+    fn new() -> Self {
+        let mut chars = [0; COLUMNS];
+        for (column, chars) in chars.iter_mut().enumerate() {
+            *chars = PODS
+                .iter()
+                .map(|pod| text(pod, column).chars().count())
+                .max()
+                .unwrap_or(0);
+        }
+        Self {
+            index: (0..PODS.len()).map(|pod| (id(pod), pod)).collect(),
+            chars,
+        }
+    }
+}
+
+impl RowSource for Pods {
+    fn len(&self) -> usize {
+        PODS.len()
+    }
+
+    fn row_id(&self, row: usize) -> SharedString {
+        id(row)
+    }
+
+    fn index_of(&self, id: &str) -> Option<usize> {
+        self.index.get(id).copied()
+    }
+
+    fn cell(&self, row: usize, column: usize) -> SharedString {
+        PODS.get(row)
+            .map(|pod| text(pod, column))
+            .unwrap_or_default()
+    }
+
+    fn tone(&self, row: usize, column: usize) -> Tone {
+        match PODS.get(row) {
+            Some(pod) if column == 3 => pod.4,
+            _ => Tone::Plain,
+        }
+    }
+
+    fn column_chars(&self, column: usize) -> Option<usize> {
+        (column != RESTARTS && column != AGE).then(|| self.chars[column])
+    }
+}
+
+fn columns() -> Vec<ColumnSpec> {
+    let column = |title: &'static str, kind| ColumnSpec {
+        title: title.into(),
+        kind,
+        sort: None,
+        width: None,
+        primary: title == "Name",
+    };
+    vec![
+        column("Namespace", ColumnKind::Text),
+        column("Name", ColumnKind::Text),
+        column("Ready", ColumnKind::Short),
+        column("Status", ColumnKind::Short),
+        column("Restarts", ColumnKind::Number),
+        column("Age", ColumnKind::Age),
+    ]
+}
+
+/// The panel's tone for the table's.
+fn panel_tone(tone: Tone) -> detail_panel::Tone {
+    match tone {
+        Tone::Plain => detail_panel::Tone::Neutral,
+        Tone::Muted => detail_panel::Tone::Muted,
+        Tone::Success => detail_panel::Tone::Positive,
+        Tone::Warning => detail_panel::Tone::Warning,
+        Tone::Danger => detail_panel::Tone::Critical,
+    }
+}
+
+fn detail(pod: &Pod) -> Detail {
+    let field = |label: &'static str, value: &'static str| Field {
+        label: label.into(),
+        value: value.into(),
+        tone: detail_panel::Tone::Neutral,
+        mono: false,
+    };
+    Detail {
+        title: pod.1.into(),
+        subtitle: format!("Pod · {}", pod.0).into(),
+        status: Some(DetailStatus {
+            text: pod.3.into(),
+            tone: panel_tone(pod.4),
+        }),
+        actions: vec![DetailAction {
+            id: "open".into(),
+            label: "Open".into(),
+            icon: Some(IconName::ExternalLink),
+        }],
+        groups: vec![FieldGroup {
+            title: "Overview".into(),
+            fields: vec![
+                field("Namespace", pod.0),
+                field("Ready", pod.2),
+                field("Restarts", pod.5),
+                field("Age", pod.6),
+            ],
+        }],
+    }
+}
+
+struct PodsBesidePanel {
+    table: Entity<LiveTable>,
+    pods: Rc<Pods>,
+    panel: Entity<DetailPanel>,
+    open: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Render for PodsBesidePanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(
+                div()
+                    .w(px(TABLE_WIDTH))
+                    .h_full()
+                    .flex_shrink_0()
+                    .child(self.table.clone()),
+            )
+            .child(
+                div()
+                    .w(px(PANEL_WIDTH))
+                    .h_full()
+                    .flex_shrink_0()
+                    .children(self.open.then(|| self.panel.clone())),
+            )
+    }
+}
+
+fn build(window: &mut Window, cx: &mut App) -> AnyView {
+    cx.new(|cx| {
+        let pods = Rc::new(Pods::new());
+        let table = cx.new(|cx| {
+            LiveTable::new(
+                "Pods",
+                columns(),
+                pods.clone(),
+                EmptyState::Arriving,
+                window,
+                cx,
+            )
+        });
+        // The failing ingress controller is selected, as after a click.
+        table.update(cx, |table, cx| table.select(Some(id(6)), cx));
+        let panel = cx.new(|cx| DetailPanel::new(detail(&PODS[6]), cx));
+        let subscriptions = vec![
+            cx.subscribe(
+                &table,
+                |this: &mut PodsBesidePanel, _, event: &LiveTableEvent, cx| {
+                    match event {
+                        LiveTableEvent::RowSelected { id } => {
+                            let pod = this.pods.index_of(id).and_then(|row| PODS.get(row));
+                            if let Some(pod) = pod {
+                                this.panel
+                                    .update(cx, |panel, cx| panel.set_detail(detail(pod), cx));
+                                this.open = true;
+                            }
+                        }
+                        LiveTableEvent::SelectionCleared => this.open = false,
+                        LiveTableEvent::SortRequested { .. }
+                        | LiveTableEvent::RowActivated { .. } => {}
+                    }
+                    cx.notify();
+                },
+            ),
+            cx.subscribe(
+                &panel,
+                |this: &mut PodsBesidePanel, _, event: &DetailPanelEvent, cx| {
+                    if matches!(event, DetailPanelEvent::CloseRequested) {
+                        this.open = false;
+                        this.table.update(cx, |table, cx| table.select(None, cx));
+                        cx.notify();
+                    }
+                },
+            ),
+        ];
+        PodsBesidePanel {
+            table,
+            pods,
+            panel,
+            open: true,
+            _subscriptions: subscriptions,
+        }
+    })
+    .into()
+}
+
+pub fn showcase() -> Showcase {
+    Showcase {
+        id: "live-table-pods-beside-panel",
+        title: "Live table, pods beside a detail panel",
+        subject: Subject::Template("live-table"),
+        size: (1012, 640),
+        source: include_str!("live_table_pods_beside_panel.rs"),
+        build,
+    }
+}

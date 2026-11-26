@@ -1,7 +1,9 @@
 //! The `detail-panel` block with more fields than it holds and values longer than its width: a
 //! name longer than the panel, artifacts with digests, tags, a whole JSON payload, and a warning
-//! status. The groups scroll under the header; long values wrap. Copy a value: the line under
-//! the panel says what was copied. Close it: this example hides it and offers it again.
+//! status. The groups scroll under the header; long values wrap. A Rerun action without an icon
+//! is an outline button with its label beside the copy and close buttons. Copy a value or press
+//! Rerun: the line under the panel says what happened. Close it: this example hides it and
+//! offers it again.
 
 use gc_showcase::gpui_kit::component::button::Button;
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
@@ -11,7 +13,7 @@ use gc_showcase::gpui_kit::{
 };
 use gc_showcase::{Showcase, Subject, stage};
 use gc_templates::detail_panel::{
-    Detail, DetailPanel, DetailPanelEvent, DetailStatus, Field, FieldGroup, Tone,
+    Detail, DetailAction, DetailPanel, DetailPanelEvent, DetailStatus, Field, FieldGroup, Tone,
 };
 
 fn field(label: &'static str, value: &'static str, tone: Tone, mono: bool) -> Field {
@@ -32,6 +34,7 @@ fn detail() -> Detail {
             text: "Retrying · attempt 3 of 5, waiting for the index lock".into(),
             tone: Tone::Warning,
         }),
+        actions: vec![DetailAction { id: "rerun".into(), label: "Rerun".into(), icon: None }],
         groups: vec![
             FieldGroup {
                 title: "Overview".into(),
@@ -100,6 +103,9 @@ impl DetailPanelLong {
                 }
                 DetailPanelEvent::Copied { label, .. } => {
                     this.last = Some(format!("Copied {label}").into());
+                }
+                DetailPanelEvent::Action(id) => {
+                    this.last = Some(format!("Action {id}").into());
                 }
             }
             cx.notify();
