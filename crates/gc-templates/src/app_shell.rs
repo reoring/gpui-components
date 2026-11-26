@@ -1,22 +1,28 @@
 //! Application shell: the frame of a desktop application — a title bar with a sidebar toggle, a
-//! product mark, a breadcrumb and the application's actions; a resizable left column of panels
-//! with collapsible headers that collapses away or to a navigation rail; a main region; an
-//! optional resizable right column (a detail view); and a status bar with left and right items
-//! and a transient message.
+//! product mark, a breadcrumb, a search trigger and the application's actions; a resizable left
+//! column of panels with collapsible headers that collapses away or to a navigation rail; a main
+//! region; an optional resizable right column (a detail view); and a status bar with left and
+//! right items and a transient message.
 //!
 //! The shell lays out views the application owns and draws the chrome from plain data. Each panel
 //! is a [`Panel`] descriptor carrying its body as an `AnyView`; the main region, the rail and the
 //! title bar's actions are `AnyView`s; the product mark is a [`ProductMark`], the breadcrumb
-//! [`Crumb`]s, the status bar [`StatusItem`]s. The title bar is the Kit's `TitleBar`, and its
-//! first control is the Kit's sidebar toggle: it collapses the left column and brings it back at
-//! the width it had. Columns are the Kit's resizable panels: drag a divider to resize a column or
-//! the panels stacked in it. A panel header's title collapses the panel to its header; a panel
-//! with neither title nor actions has no header (a navigation list, a detail view that draws its
-//! own). A side column is shown while it has panels: to hide one (a View menu), pass it an empty
-//! list with [`AppShell::set_panels`]; it comes back at the width it had. A panel body fills the
-//! panel below its header and paints over the column's sidebar fill only where it wants to. For
-//! assistive technologies the left column and the rail are a navigation landmark and the right
-//! column a complementary one, each with a name ([`AppShell::set_column_label`]).
+//! [`Crumb`]s, the search trigger a [`SearchTrigger`], the status bar [`StatusItem`]s. The title
+//! bar is the Kit's `TitleBar`, and its first control is the Kit's sidebar toggle: it collapses
+//! the left column and brings it back at the width it had. Columns are the Kit's resizable
+//! panels: drag a divider to resize a column or the panels stacked in it. A panel header's title
+//! collapses the panel to its header; a panel with neither title nor actions has no header (a
+//! navigation list, a detail view that draws its own). A panel body fills the panel below its
+//! header and paints over the column's sidebar fill only where it wants to. For assistive
+//! technologies the left column and the rail are a navigation landmark and the right column a
+//! complementary one, each with a name ([`AppShell::set_column_label`]).
+//!
+//! A side exists only while it has panels. A side whose list is empty (at [`AppShell::new`], or
+//! after [`AppShell::set_panels`] with an empty list) has no column, no divider, no rail and, for
+//! the left side, no sidebar toggle in the title bar: the main region takes the width, as on a
+//! home screen that has nothing to navigate yet. Giving it panels again brings all of that back,
+//! at the width the column had and, for the left side, collapsed or not as it was. This is how
+//! an application hides a side (a View menu, a detail view that closes).
 //!
 //! # Use
 //!
@@ -32,6 +38,8 @@
 //! shell.update(cx, |shell, cx| {
 //!     shell.set_product(Some(ProductMark { name: "Notes".into(), icon: IconName::BookOpen }), cx);
 //!     shell.set_breadcrumb(vec![folder_crumb, document_crumb], cx);
+//!     let keys = Some("secondary-k".into()); // Cmd-K on macOS, Ctrl-K elsewhere
+//!     shell.set_search(Some(SearchTrigger { placeholder: "Search notes".into(), keys }), cx);
 //!     shell.set_actions(Some(share_button.into()), cx);
 //!     shell.set_status(left_items, right_items, cx);
 //!     // The application decides; the template never looks at the platform. On macOS, with
@@ -47,6 +55,7 @@
 //!     AppShellEvent::LeftColumnToggled { collapsed } => this.save_sidebar(*collapsed, cx),
 //!     AppShellEvent::ProductClicked => this.go_home(cx),
 //!     AppShellEvent::CrumbClicked(id) => this.go_to(id, cx),
+//!     AppShellEvent::SearchRequested => this.open_command_palette(cx),
 //! })
 //! .detach();
 //! ```
@@ -66,11 +75,23 @@
 //! - The title bar, left to right: room for the system's window controls as the application says
 //!   ([`AppShell::set_traffic_light_inset`]: `TRAFFIC_LIGHT_INSET`, else `TITLE_BAR_EDGE`), the
 //!   sidebar toggle (while the left column has panels), the product mark (pressing it emits
-//!   [`AppShellEvent::ProductClicked`]), the breadcrumb (every step but the last can be pressed)
-//!   and, at the end, the actions view. An application that keeps the system's title bar puts a
-//!   plain `h_flex` bar of the same children in place of the Kit `TitleBar`. The breadcrumb is
-//!   drawn here rather than with the Kit's `Breadcrumb`, whose items are labels only (no icon, no
-//!   id of the application's).
+//!   [`AppShellEvent::ProductClicked`]), the breadcrumb (every step but the last can be pressed),
+//!   the search trigger centred in the room between the breadcrumb and the actions, and, at the
+//!   end, the actions view. An application that keeps the system's title bar puts a plain
+//!   `h_flex` bar of the same children in place of the Kit `TitleBar`. The breadcrumb is drawn
+//!   here rather than with the Kit's `Breadcrumb`, whose items are labels only (no icon, no id of
+//!   the application's).
+//! - Search trigger ([`AppShell::set_search`]): a quiet button shaped like an input — the search
+//!   icon, the placeholder in muted text and the key hint as Kit `Kbd`s at its end — at most
+//!   `SEARCH_WIDTH` rems wide. It takes only the room the breadcrumb leaves, so as the window
+//!   narrows it shrinks first, down to `SEARCH_MIN_WIDTH` (its icon), before the breadcrumb is
+//!   cut. Pressing it emits [`AppShellEvent::SearchRequested`]; the application opens its
+//!   search or command palette. The key hint is only shown: the application binds the keys.
+//! - Surfaces and type: the bars are the chrome tier (the Kit's `title_bar` and `status_bar`
+//!   fills), the side columns and the rail the side tier (`sidebar`), the main region the
+//!   content tier; they meet at hairlines and none is framed. A panel header sits on its
+//!   column's fill with a hairline under it, its title the `heading` role (`text_sm`, medium,
+//!   muted).
 //! - Collapsed left column: hidden, or with [`AppShell::set_rail`] a `RAIL_WIDTH` column showing
 //!   the rail view, e.g. the `nav-list` template switched to its compact form on
 //!   [`AppShellEvent::LeftColumnToggled`]. The same entity can be the left panel's body and the
@@ -99,16 +120,18 @@
 //!
 //! # Keys
 //!
-//! The sidebar toggle, the panel actions and the clickable status items are Kit buttons: Tab
-//! reaches them, Enter or Space presses them. Panel titles, the product mark and the breadcrumb
-//! steps are pressed with the pointer or an assistive technology's press. The dividers are moved
-//! with the pointer. An application that binds a key to Toggle Sidebar calls
-//! [`AppShell::set_left_collapsed`].
+//! The sidebar toggle, the search trigger, the panel actions and the clickable status items are
+//! Kit buttons: Tab reaches them, Enter or Space presses them. Panel titles, the product mark
+//! and the breadcrumb steps are pressed with the pointer or an assistive technology's press. The
+//! dividers are moved with the pointer. An application that binds a key to Toggle Sidebar calls
+//! [`AppShell::set_left_collapsed`]; one that binds a key to search does what
+//! [`AppShellEvent::SearchRequested`] does.
 
 use std::ops::Range;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::sidebar::SidebarToggleButton;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
@@ -119,9 +142,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity,
-    EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement,
-    Styled as _, WeakEntity, Window, div, px,
+    EventEmitter, FontWeight, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _,
+    Pixels, Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement,
+    Styled as _, WeakEntity, Window, div, px, rems,
 };
 
 const LEFT_WIDTH: f32 = 240.;
@@ -138,6 +161,10 @@ const TRAFFIC_LIGHT_INSET: f32 = 78.;
 /// The title bar's start padding when there is no such room.
 const TITLE_BAR_EDGE: f32 = 8.;
 const MARK_SIZE: f32 = 20.;
+/// The search trigger's widest, in rems: about 40 characters of its placeholder.
+const SEARCH_WIDTH: f32 = 24.;
+/// The search trigger's narrowest, in rems: its icon and padding.
+const SEARCH_MIN_WIDTH: f32 = 2.;
 /// The status bar's height: what the Kit's `StatusBar` takes for a line of its small text in the
 /// default theme, kept whatever it shows.
 const STATUS_BAR_HEIGHT: f32 = 28.5;
@@ -225,6 +252,18 @@ pub struct Crumb {
     pub icon: Option<IconName>,
 }
 
+/// The search trigger in the middle of the title bar ([`AppShell::set_search`]); pressing it
+/// emits [`AppShellEvent::SearchRequested`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchTrigger {
+    /// What the trigger says it searches, e.g. `Search or jump to…`, in muted text.
+    pub placeholder: SharedString,
+    /// The keys the application bound to the same search, as a GPUI keystroke (`secondary-k`:
+    /// Cmd-K on macOS, Ctrl-K elsewhere; a sequence separated by spaces), shown as Kit `Kbd`s.
+    /// `None`, or keys that do not parse, show none.
+    pub keys: Option<SharedString>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Left,
@@ -251,6 +290,8 @@ pub enum AppShellEvent {
     ProductClicked,
     /// A breadcrumb step other than the last was pressed.
     CrumbClicked(SharedString),
+    /// The search trigger was pressed (pointer, Enter or Space).
+    SearchRequested,
 }
 
 struct Column {
@@ -281,6 +322,17 @@ struct Shown {
     right: bool,
 }
 
+impl Shown {
+    /// The side columns the shell draws: a side while it has panels, the left one only while it
+    /// is not collapsed.
+    fn sides(left_panels: bool, left_collapsed: bool, right_panels: bool) -> Self {
+        Self {
+            left: left_panels && !left_collapsed,
+            right: right_panels,
+        }
+    }
+}
+
 pub struct AppShell {
     left: Column,
     right: Column,
@@ -289,6 +341,7 @@ pub struct AppShell {
     message: Option<StatusItem>,
     product: Option<ProductMark>,
     crumbs: Vec<Crumb>,
+    search: Option<SearchTrigger>,
     actions: Option<AnyView>,
     rail: Option<AnyView>,
     left_collapsed: bool,
@@ -322,7 +375,8 @@ impl Render for Bar {
 impl EventEmitter<AppShellEvent> for AppShell {}
 
 impl AppShell {
-    /// An empty `left` or `right` leaves that column out.
+    /// An empty `left` or `right` leaves that side out: no column, no divider and, for the left
+    /// side, no sidebar toggle, until [`AppShell::set_panels`] gives it panels.
     pub fn new(left: Vec<Panel>, main: AnyView, right: Vec<Panel>, cx: &mut Context<Self>) -> Self {
         let shell = cx.weak_entity();
         let title_bar = cx.new(|_| Bar {
@@ -348,6 +402,7 @@ impl AppShell {
             message: None,
             product: None,
             crumbs: Vec::new(),
+            search: None,
             actions: None,
             rail: None,
             left_collapsed: false,
@@ -363,7 +418,8 @@ impl AppShell {
         bar.update(cx, |_, cx| cx.notify());
     }
 
-    /// Replaces the panels of a side column; an empty list hides the column, and it comes back
+    /// Replaces the panels of a side column; an empty list removes the side (its column, its
+    /// divider, and for the left side the rail and the sidebar toggle), and panels bring it back
     /// at the width it had.
     pub fn set_panels(&mut self, side: Side, panels: Vec<Panel>, cx: &mut Context<Self>) {
         let before = self.shown();
@@ -412,6 +468,13 @@ impl AppShell {
     /// The application's controls at the end of the title bar; `None` draws none.
     pub fn set_actions(&mut self, actions: Option<AnyView>, cx: &mut Context<Self>) {
         self.actions = actions;
+        Self::redraw(&self.title_bar, cx);
+    }
+
+    /// The search trigger in the middle of the title bar; `None` draws none. Redraws the title
+    /// bar only.
+    pub fn set_search(&mut self, search: Option<SearchTrigger>, cx: &mut Context<Self>) {
+        self.search = search;
         Self::redraw(&self.title_bar, cx);
     }
 
@@ -466,10 +529,11 @@ impl AppShell {
     }
 
     fn shown(&self) -> Shown {
-        Shown {
-            left: !self.left.panels.is_empty() && !self.left_collapsed,
-            right: !self.right.panels.is_empty(),
-        }
+        Shown::sides(
+            !self.left.panels.is_empty(),
+            self.left_collapsed,
+            !self.right.panels.is_empty(),
+        )
     }
 
     /// A fresh column state when a side column came or went, so the columns start at the kept
@@ -541,6 +605,11 @@ impl AppShell {
             .as_ref()
             .map(|product| product_mark(product, cx));
         let crumbs = self.render_breadcrumb(cx);
+        // With a search trigger, the room between the breadcrumb and the actions is its region;
+        // without one, a spacer.
+        let middle = self
+            .render_search(cx)
+            .unwrap_or_else(|| div().flex_1().min_w_0());
         TitleBar::new().pl(inset).child(
             h_flex()
                 .flex_1()
@@ -550,12 +619,60 @@ impl AppShell {
                 .children(toggle)
                 .children(product)
                 .children(crumbs)
-                .child(div().flex_1().min_w_0())
+                .child(middle)
                 .children(
                     self.actions
                         .clone()
                         .map(|actions| h_flex().flex_shrink_0().h_full().pr_2().child(actions)),
                 ),
+        )
+    }
+
+    /// The search trigger centred in a region that takes only the room left over (its basis is
+    /// zero), so it is the first to narrow; the region never goes below the trigger's
+    /// `SEARCH_MIN_WIDTH`, so after that the breadcrumb shrinks.
+    fn render_search(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let search = self.search.as_ref()?;
+        let muted = cx.theme().muted_foreground;
+        let keys = search.keys.as_deref().map(key_hint).unwrap_or_default();
+        let trigger = Button::new("app-shell-search")
+            .outline()
+            .small()
+            .accessibility_label(search.placeholder.clone())
+            .w_full()
+            .min_w(rems(SEARCH_MIN_WIDTH))
+            .max_w(rems(SEARCH_WIDTH))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .child(
+                        Icon::new(IconName::Search)
+                            .xsmall()
+                            .flex_shrink_0()
+                            .text_color(muted),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(muted)
+                            .child(search.placeholder.clone()),
+                    )
+                    .children(keys.into_iter().map(|key| Kbd::new(key).flex_shrink_0())),
+            )
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                cx.emit(AppShellEvent::SearchRequested);
+            }));
+        Some(
+            h_flex()
+                .flex_1()
+                .h_full()
+                .justify_center()
+                .px_2()
+                .child(trigger),
         )
     }
 
@@ -652,10 +769,10 @@ impl AppShell {
                 .gap_1()
                 .pl_2()
                 .pr_1()
-                .bg(theme.tab_bar)
                 .when(!folded, |el| el.border_b_1())
                 .border_color(theme.border)
-                .text_xs()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.muted_foreground)
                 .child(
                     h_flex()
@@ -818,6 +935,15 @@ impl AppShell {
             bar.right(self.status_item(item, false, cx))
         })
     }
+}
+
+/// The keystrokes of a key hint: one GPUI keystroke (`secondary-k`) or a sequence of them
+/// separated by spaces; none when one of them does not parse.
+fn key_hint(keys: &str) -> Vec<Keystroke> {
+    keys.split_whitespace()
+        .map(Keystroke::parse)
+        .collect::<Result<_, _>>()
+        .unwrap_or_default()
 }
 
 /// A status item's icon in its tone's colour; `Normal` keeps the status bar's text colour.
@@ -985,10 +1111,44 @@ impl Render for AppShell {
 mod tests {
     // Not `super::*`: the glob would bring in GPUI's `test` attribute in place of the built-in one.
     use super::{
-        LEFT_ID, LEFT_LABEL, RAIL_ID, RIGHT_ID, Shown, Side, landmark, landmark_label, side_widths,
-        stack_members,
+        LEFT_ID, LEFT_LABEL, RAIL_ID, RIGHT_ID, Shown, Side, key_hint, landmark, landmark_label,
+        side_widths, stack_members,
     };
-    use gpui_kit::{Element as _, Role, SharedString, accesskit, px};
+    use gpui_kit::{Element as _, Keystroke, Role, SharedString, accesskit, px};
+
+    #[test]
+    fn a_side_without_panels_has_no_column_whether_collapsed_or_not() {
+        let both = Shown {
+            left: true,
+            right: true,
+        };
+        assert_eq!(Shown::sides(true, false, true), both);
+        // An empty left side: no column, as if it were collapsed, and no toggle brings it back.
+        let right_only = Shown {
+            left: false,
+            right: true,
+        };
+        assert_eq!(Shown::sides(false, false, true), right_only);
+        assert_eq!(Shown::sides(false, true, true), right_only);
+        assert_eq!(Shown::sides(true, true, true), right_only);
+        let none = Shown {
+            left: false,
+            right: false,
+        };
+        assert_eq!(Shown::sides(false, false, false), none);
+    }
+
+    #[test]
+    fn a_key_hint_is_one_keystroke_or_a_sequence_and_nothing_when_one_does_not_parse() {
+        let parse = |keys: &str| Keystroke::parse(keys).unwrap();
+        assert_eq!(key_hint("secondary-k"), [parse("secondary-k")]);
+        assert_eq!(
+            key_hint("ctrl-k  ctrl-p"),
+            [parse("ctrl-k"), parse("ctrl-p")]
+        );
+        assert!(key_hint("").is_empty());
+        assert!(key_hint("ctrl-k k-x").is_empty());
+    }
 
     #[test]
     fn the_side_columns_and_the_rail_are_named_landmarks_with_distinct_ids() {

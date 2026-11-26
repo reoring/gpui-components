@@ -270,6 +270,7 @@ impl AppShellDemo {
                 AppShellEvent::LeftColumnToggled { collapsed: false } => "Sidebar shown".into(),
                 AppShellEvent::ProductClicked => "Go home".into(),
                 AppShellEvent::CrumbClicked(id) => format!("Go to {id}").into(),
+                AppShellEvent::SearchRequested => "Search".into(),
             });
             cx.notify();
         });

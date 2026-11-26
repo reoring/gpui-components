@@ -1,10 +1,11 @@
 //! Detail panel: what a window shows beside a list for the selected object — a header with its
-//! name, a subtitle and an optional status line, then labelled fields in groups, scrollable,
-//! each value copyable, and a close button.
+//! name, a subtitle, an optional status line and the object's actions, then labelled fields in
+//! groups, scrollable, each value copyable, and a close button.
 //!
-//! [`DetailPanel`] is plain data in, events out: the application gives a [`Detail`] (strings and
-//! [`Tone`]s; the panel knows nothing of what the object is) and hears
-//! [`DetailPanelEvent::CloseRequested`] when the person presses the close button or Escape, and
+//! [`DetailPanel`] is plain data in, events out: the application gives a [`Detail`] (strings,
+//! [`Tone`]s and [`DetailAction`]s; the panel knows nothing of what the object is) and hears
+//! [`DetailPanelEvent::CloseRequested`] when the person presses the close button or Escape,
+//! [`DetailPanelEvent::Action`] with an action's id when its button is pressed, and
 //! [`DetailPanelEvent::Copied`] after a copy button put a value on the clipboard (to say so,
 //! e.g. in a status bar). The application hides the panel, or replaces the object with
 //! [`DetailPanel::set_detail`] when the selection moves.
@@ -19,10 +20,16 @@
 //!     title: "invoice-export-7f3k2".into(),
 //!     subtitle: "Job · billing".into(),
 //!     status: Some(DetailStatus { text: "Running".into(), tone: Tone::Positive }),
+//!     actions: vec![DetailAction {
+//!         id: "open".into(),
+//!         label: "Open".into(),
+//!         icon: Some(IconName::ExternalLink),
+//!     }],
 //!     groups: vec![FieldGroup { title: "Overview".into(), fields }],
 //! }, cx));
 //! cx.subscribe(&detail, |this, _, event: &DetailPanelEvent, cx| match event {
 //!     DetailPanelEvent::CloseRequested => this.clear_selection(cx),
+//!     DetailPanelEvent::Action(id) => this.run(id, cx),
 //!     DetailPanelEvent::Copied { value, .. } => this.say(format!("Copied {value}"), cx),
 //! })
 //! .detach();
@@ -38,8 +45,17 @@
 //! - The header stays in place; the groups scroll under it. A field is a label in a column
 //!   `LABEL_WIDTH` wide and its value, which wraps; `mono` values use the theme's mono font.
 //!   An empty value shows [`EMPTY_VALUE`].
-//! - [`Tone`] colours a value or the status line: the theme's success, warning and danger
-//!   colours, the muted text colour, or the text colour. The status line adds a dot.
+//! - Type: the name is body text in semibold, the subtitle a caption (`text_xs`, muted), group
+//!   titles headings (`text_sm`, medium, muted), labels and values body text, `mono` values
+//!   code (the mono font at the body size). The panel is docked: no frame of its own.
+//! - [`Tone`] on a value or the status line: a dot in the theme's success, warning or danger
+//!   colour, or the muted text colour, before the text, which keeps the text colour except for
+//!   [`Tone::Critical`] (danger) and [`Tone::Muted`] (muted). A neutral value has no dot; the
+//!   status line always has one.
+//! - Actions ([`DetailAction`]): small buttons in the header between the name's copy button and
+//!   the close button, in the order given. An action with an icon is a ghost icon button, one
+//!   without is an outline button with its label; either shows the label as a tooltip and
+//!   reports [`DetailPanelEvent::Action`] with its id. The panel never performs one itself.
 //! - Copy: the name has a copy button in the header; a field's copy button appears while the
 //!   pointer is over its row, and every one shows while the keyboard is on a button of the panel.
 //!   It copies the value as given. Either emits [`DetailPanelEvent::Copied`] with what it copied:
@@ -48,9 +64,9 @@
 //!
 //! # Keys
 //!
-//! The close and copy buttons are Kit buttons: Tab moves through them, Enter or Space presses
-//! them. A click in the panel focuses it; Escape, while the panel or one of its buttons has
-//! focus, asks to close it.
+//! The close, action and copy buttons are Kit buttons: Tab moves through them, Enter or Space
+//! presses them. A click in the panel focuses it; Escape, while the panel or one of its buttons
+//! has focus, asks to close it.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -86,6 +102,9 @@ pub struct Detail {
     pub subtitle: SharedString,
     /// A one-line condition under the subtitle; `None` shows none.
     pub status: Option<DetailStatus>,
+    /// What the application can do with the object (open it, restart it), as buttons in the
+    /// header; empty shows none.
+    pub actions: Vec<DetailAction>,
     pub groups: Vec<FieldGroup>,
 }
 
@@ -94,6 +113,18 @@ pub struct Detail {
 pub struct DetailStatus {
     pub text: SharedString,
     pub tone: Tone,
+}
+
+/// A button in the header; pressing it emits [`DetailPanelEvent::Action`] with `id`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetailAction {
+    /// The application's name for the action, e.g. `open`; unique among the actions.
+    pub id: SharedString,
+    /// What the button does, e.g. `Open`: its tooltip and accessible name, and its text when it
+    /// has no icon.
+    pub label: SharedString,
+    /// Draws the button as an icon alone.
+    pub icon: Option<IconName>,
 }
 
 /// A titled group of fields, e.g. Overview, Tags.
@@ -113,10 +144,11 @@ pub struct Field {
     pub mono: bool,
 }
 
-/// How a value or the status line is coloured.
+/// A value's or the status line's condition: the colour of its dot, and of its text for
+/// [`Tone::Critical`] and [`Tone::Muted`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tone {
-    /// The text colour.
+    /// The text colour; a value shows no dot.
     #[default]
     Neutral,
     Positive,
@@ -130,6 +162,8 @@ pub enum Tone {
 pub enum DetailPanelEvent {
     /// The close button or Escape was pressed.
     CloseRequested,
+    /// The button of the action with this id ([`DetailAction::id`]) was pressed.
+    Action(SharedString),
     /// A copy button put `value` on the clipboard: the field labelled `label`, or the name
     /// (`label` is `COPIED_TITLE`).
     Copied {
@@ -147,7 +181,16 @@ pub fn display_value(value: &SharedString) -> SharedString {
     }
 }
 
-/// The colour of a tone.
+/// The tone whose colour the text of a toned value takes: its own for the critical and the
+/// muted tone, the text colour (neutral) for every other.
+fn text_tone(tone: Tone) -> Tone {
+    match tone {
+        Tone::Critical | Tone::Muted => tone,
+        Tone::Neutral | Tone::Positive | Tone::Warning => Tone::Neutral,
+    }
+}
+
+/// The colour of a tone: a dot's, and through [`text_tone`] a text's.
 fn tone_color(tone: Tone, cx: &App) -> Hsla {
     let theme = cx.theme();
     match tone {
@@ -157,6 +200,15 @@ fn tone_color(tone: Tone, cx: &App) -> Hsla {
         Tone::Critical => theme.danger,
         Tone::Muted => theme.muted_foreground,
     }
+}
+
+/// A tone's dot.
+fn dot(tone: Tone, cx: &App) -> Div {
+    div()
+        .size(px(DOT))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(tone_color(tone, cx))
 }
 
 pub struct DetailPanel {
@@ -188,18 +240,21 @@ impl DetailPanel {
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
         let detail = &self.detail;
         let status = detail.status.as_ref().map(|status| {
-            let color = tone_color(status.tone, cx);
             h_flex()
                 .gap_2()
                 .pt_1()
-                .text_sm()
-                .text_color(color)
-                .child(div().size(px(DOT)).flex_shrink_0().rounded_full().bg(color))
+                .text_color(tone_color(text_tone(status.tone), cx))
+                .child(dot(status.tone, cx))
                 .child(div().min_w_0().truncate().child(status.text.clone()))
         });
+        let actions: Vec<Button> = detail
+            .actions
+            .iter()
+            .map(|action| action_button(action, cx))
+            .collect();
+        let theme = cx.theme();
         v_flex()
             .flex_shrink_0()
             .gap_0p5()
@@ -235,6 +290,7 @@ impl DetailPanel {
                             .value(detail.title.clone())
                             .on_copied(copied(cx.weak_entity(), COPIED_TITLE.into())),
                     )
+                    .children(actions)
                     .child(
                         Button::new("detail-close")
                             .ghost()
@@ -277,7 +333,7 @@ impl DetailPanel {
                     div()
                         .px_4()
                         .pb_1()
-                        .text_xs()
+                        .text_sm()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.muted_foreground)
                         .child(group.title.clone()),
@@ -309,8 +365,26 @@ fn copied(
     }
 }
 
-/// One field: the label, the value (wrapping), and the value's copy button, shown while the
-/// row is hovered or while the keyboard is on a button of the panel (`keyboard`).
+/// The button of one action: an icon alone when it has one, else its label, both with the
+/// label as a tooltip; a press emits [`DetailPanelEvent::Action`].
+fn action_button(action: &DetailAction, cx: &Context<DetailPanel>) -> Button {
+    let id = action.id.clone();
+    let button = Button::new(SharedString::from(format!("detail-action-{}", action.id)))
+        .xsmall()
+        .tooltip(action.label.clone())
+        .accessibility_label(action.label.clone())
+        .on_click(cx.listener(move |_, _, _, cx| {
+            cx.emit(DetailPanelEvent::Action(id.clone()));
+        }));
+    match action.icon {
+        Some(icon) => button.ghost().icon(Icon::new(icon)),
+        None => button.outline().label(action.label.clone()),
+    }
+}
+
+/// One field: the label, the value (wrapping, after its tone's dot), and the value's copy
+/// button, shown while the row is hovered or while the keyboard is on a button of the panel
+/// (`keyboard`).
 fn field_row(
     id: (usize, usize),
     field: &Field,
@@ -320,10 +394,11 @@ fn field_row(
 ) -> AnyElement {
     let theme = cx.theme();
     let empty = field.value.trim().is_empty();
+    let toned = !empty && field.tone != Tone::Neutral;
     let color = if empty {
         theme.muted_foreground
     } else {
-        tone_color(field.tone, cx)
+        tone_color(text_tone(field.tone), cx)
     };
     let row_id = SharedString::from(format!("detail-field-{}-{}", id.0, id.1));
     h_flex()
@@ -340,7 +415,6 @@ fn field_row(
         .pl_4()
         .pr_2()
         .py_1()
-        .text_sm()
         .child(
             div()
                 .w(px(LABEL_WIDTH))
@@ -350,18 +424,22 @@ fn field_row(
                 .child(field.label.clone()),
         )
         .child(
-            div()
+            h_flex()
                 .flex_1()
                 .min_w_0()
-                .text_color(color)
-                .whitespace_normal()
-                .when(field.mono && !empty, |value| {
-                    value
-                        .font_family(theme.mono_font_family.clone())
-                        .text_xs()
-                        .pt_0p5()
-                })
-                .child(display_value(&field.value)),
+                .gap_2()
+                .when(toned, |value| value.child(dot(field.tone, cx)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(color)
+                        .whitespace_normal()
+                        .when(field.mono && !empty, |value| {
+                            value.font_family(theme.mono_font_family.clone())
+                        })
+                        .child(display_value(&field.value)),
+                ),
         )
         .child(
             div()
@@ -428,7 +506,7 @@ impl Render for DetailPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{EMPTY_VALUE, Tone, display_value};
+    use super::{EMPTY_VALUE, Tone, display_value, text_tone};
     use gpui_kit::SharedString;
 
     #[test]
@@ -444,5 +522,14 @@ mod tests {
     #[test]
     fn a_field_without_a_tone_is_neutral() {
         assert_eq!(Tone::default(), Tone::Neutral);
+    }
+
+    #[test]
+    fn only_critical_and_muted_values_recolour_their_text() {
+        assert_eq!(text_tone(Tone::Neutral), Tone::Neutral);
+        assert_eq!(text_tone(Tone::Positive), Tone::Neutral);
+        assert_eq!(text_tone(Tone::Warning), Tone::Neutral);
+        assert_eq!(text_tone(Tone::Critical), Tone::Critical);
+        assert_eq!(text_tone(Tone::Muted), Tone::Muted);
     }
 }
