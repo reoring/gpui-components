@@ -44,8 +44,9 @@
 //!
 //! Describe a column by what it holds:
 //!
-//! - Text of any length (names, titles, paths): [`ColumnKind::Text`]. Give the column read first
-//!   a larger `width`, its minimum (a Name: `Some(280.)`); `None` for the others.
+//! - Text of any length (names, titles, paths): [`ColumnKind::Text`], `width: None` (or a
+//!   larger `width`, its minimum). Mark the column read first (a name) `primary: true`: when the
+//!   table is narrow it keeps its width longest. Every other column `primary: false`.
 //! - Text that stays short whatever the row (`2/3`, `Running`, `4 (5m ago)`):
 //!   [`ColumnKind::Short`], `width: None`.
 //! - Counts and quantities: [`ColumnKind::Number`]; times shown as ages: [`ColumnKind::Age`];
@@ -65,6 +66,10 @@
 //!
 //! # Column widths
 //!
+//! A width for a number of characters is that many times the advance of the font in use: the
+//! table measures it from the theme's font at its text size, once, and again only when the
+//! theme's font or the window's text size changes; the width functions take it as `advance`.
+//!
 //! The columns fill the table's width ([`fit_widths`]). Each starts at its natural width
 //! ([`natural_width`]): with a content hint, the width of its content, never narrower than its
 //! title or the application's `width` and never wider than 360 px, so one long value cannot
@@ -73,8 +78,9 @@
 //! 360 px cap cuts, up to their whole content; the rest to the `Text` columns. When the natural
 //! widths do not fit, the `Text` columns give width back, the widest first, down to their
 //! minimums ([`text_minimum`]: 72 px, or the `width`), their text and titles cut with an
-//! ellipsis, while short columns, numbers and ages stay whole and visible; only then does the
-//! table scroll sideways. A cell whose text may be cut shows it whole in a tooltip.
+//! ellipsis; the primary column gives only once the others are at their minimums. Short
+//! columns, numbers and ages stay whole and visible; only then does the table scroll sideways.
+//! A cell whose text may be cut shows it whole in a tooltip.
 //!
 //! In a column where some visible cell has carried a dot, every cell keeps the dot's room, so
 //! the column's text stays aligned whichever rows carry a tone.
@@ -108,11 +114,14 @@
 //! - [`ColumnKind`] and [`align`]: numbers and ages are flush right, text flush left.
 //! - [`column_width`], [`natural_width`], [`text_minimum`] and [`fit_widths`]: the starting
 //!   widths, which columns take spare width and which give it back; [`settle_hint`]: when a
-//!   changed hint moves the columns.
+//!   changed hint moves the columns; `ADVANCE_SAMPLE`: the characters whose average advance
+//!   sizes the columns (those of names: lowercase letters, digits and `-`).
 //! - [`Tone`]: the colours a cell's status dot can take, and which tones colour the text.
 //! - [`next_sort`]: the order a header click cycles through (unsorted, descending, ascending).
 //! - [`EmptyState`]: skeleton rows while the rows arrive, a notice for no rows and for no match;
 //!   the copy (`LOADING_LABEL`, the sort descriptions) is in constants.
+//! - The frame is square: the table draws its own border and the Kit's table none, because the
+//!   Kit's rounded border does not clip the header's fill at its corners.
 //! - The last column's right padding clears the Kit's overlay scrollbar: the scrollbar shows and
 //!   hides by itself, and a gutter that followed it would move the numbers under the reader
 //!   every time scrolling starts, so the padding is always there (6 px more than other cells).
@@ -132,9 +141,7 @@ use gpui_kit::component::empty::{
     Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
 };
 use gpui_kit::component::skeleton::Skeleton;
-use gpui_kit::component::table::{
-    Column, DataTable, TableDelegate, TableEvent, TableState,
-};
+use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, VirtualListScrollHandle, h_flex, v_flex,
@@ -142,12 +149,12 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Edges, Entity, EventEmitter, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, ScrollStrategy,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
-    WeakEntity, Window, container_query, div, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role, ScrollStrategy,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, TextRun,
+    WeakEntity, Window, container_query, div, font, px, rems,
 };
 
-/// The border the Kit's table draws on either side of its columns.
+/// The border of the frame around the table's columns, on either side.
 const TABLE_BORDER: f32 = 1.;
 /// Height of a row: the Kit's medium table row, which the skeleton rows match.
 const ROW_HEIGHT: f32 = 32.;
@@ -162,9 +169,10 @@ const TONE_DOT: f32 = 6.;
 const TONE_ROOM: f32 = 12.;
 /// Width of the bar on the leading edge of the selected row.
 const SELECTED_BAR: f32 = 2.;
-/// The narrowest a character of a cell draws: a cell whose text needs more room than this
-/// allows may be cut, and carries its whole text as a tooltip.
-const CUT_CHAR_WIDTH: f32 = 6.5;
+/// The narrowest a character of a cell draws, as a part of the font's measured advance: a cell
+/// whose text needs more room than this allows may be cut, and carries its whole text as a
+/// tooltip.
+const CUT_ADVANCE: f32 = 0.8125;
 
 /// Minimum of a text column given no width and no content hint.
 const TEXT_WIDTH: f32 = 120.;
@@ -172,12 +180,8 @@ const TEXT_WIDTH: f32 = 120.;
 const NUMBER_WIDTH: f32 = 96.;
 /// Width of an age column given no width and no content hint.
 const AGE_WIDTH: f32 = 88.;
-/// Room one character of a header title needs, at the table's text size.
-const TITLE_CHAR_WIDTH: f32 = 8.;
 /// What a header holds besides its title: the cell padding and the sort arrow.
 const HEADER_CHROME: f32 = 40.;
-/// Room one character of a cell needs at the table's text size, wide capitals included.
-const CELL_CHAR_WIDTH: f32 = 8.;
 /// What a cell holds besides its text: the padding on both sides, a status dot with its gap,
 /// and the last column's clearance of the scrollbar.
 const CELL_CHROME: f32 = 34.;
@@ -191,6 +195,16 @@ const SHRINK_DIVISOR: usize = 4;
 /// The narrowest a text column becomes before the table scrolls sideways: a few characters and
 /// an ellipsis, enough to tell rows apart. Its header title may be cut too.
 const TEXT_FLOOR: f32 = 72.;
+
+/// The text whose average advance sizes the columns: the characters of names (lowercase
+/// letters, digits and `-`), what the widest columns hold. Their average is within a pixel per
+/// character of real names, states and counts in the themes' fonts; a cell's padding covers the
+/// rest.
+const ADVANCE_SAMPLE: &str = "abcdefghijklmnopqrstuvwxyz0123456789-";
+/// The table's text size, in rems: the Kit's small table cells (`text_sm`).
+const TEXT_SIZE: f32 = 0.875;
+/// The advance before the first measurement.
+const UNMEASURED_ADVANCE: f32 = 8.;
 
 /// Skeleton rows drawn while the rows arrive: enough to fill a tall window.
 const SKELETON_ROWS: usize = 28;
@@ -244,6 +258,10 @@ pub struct ColumnSpec {
     /// Logical pixels: the column's minimum. `None` takes the column's content hint, or
     /// [`column_width`]'s default for the kind when the source gives none.
     pub width: Option<f32>,
+    /// The column a person reads first (a name). When the table is too narrow, the other
+    /// `Text` columns give width back first; this one gives only once they are at their
+    /// minimums. At most one column should say so; the table names none itself.
+    pub primary: bool,
 }
 
 /// The status a cell shows before its text.
@@ -386,54 +404,59 @@ fn same_titles(a: &[ColumnSpec], b: &[ColumnSpec]) -> bool {
 }
 
 // The width model ("Column widths", "Content hints over time" and "Dragging an edge" above):
-// pure functions over the column descriptions, the content hints, the widths a person set and
-// the table's width.
+// pure functions over the column descriptions, the content hints, the widths a person set, the
+// table's width and the room one character takes in the font in use (`advance`, logical pixels,
+// measured once per font by the table).
 
-/// The narrowest a column may be: its title and the sort arrow whole. A drag stops here.
-pub fn title_width(spec: &ColumnSpec) -> f32 {
-    spec.title.chars().count() as f32 * TITLE_CHAR_WIDTH + HEADER_CHROME
+/// The narrowest a column may be: its title and the sort arrow whole, `advance` per character
+/// of the title, in whole pixels. A drag stops here.
+pub fn title_width(spec: &ColumnSpec, advance: f32) -> f32 {
+    (spec.title.chars().count() as f32 * advance).ceil() + HEADER_CHROME
 }
 
 /// The column's minimum width without a content hint: its `width`, or the kind's default, never
 /// narrower than its title.
-pub fn column_width(spec: &ColumnSpec) -> f32 {
+pub fn column_width(spec: &ColumnSpec, advance: f32) -> f32 {
     let default = match spec.kind {
         ColumnKind::Text => TEXT_WIDTH,
         ColumnKind::Short => 0.,
         ColumnKind::Number => NUMBER_WIDTH,
         ColumnKind::Age => AGE_WIDTH,
     };
-    spec.width.unwrap_or(default).max(title_width(spec))
+    spec.width
+        .unwrap_or(default)
+        .max(title_width(spec, advance))
 }
 
-/// The width a cell of `chars` characters needs to be read whole, its padding and a status dot
-/// included.
-pub fn content_width(chars: usize) -> f32 {
-    chars as f32 * CELL_CHAR_WIDTH + CELL_CHROME
+/// The width a cell of `chars` characters needs to be read whole, `advance` per character, its
+/// padding and a status dot included, in whole pixels.
+pub fn content_width(chars: usize, advance: f32) -> f32 {
+    (chars as f32 * advance).ceil() + CELL_CHROME
 }
 
 /// The width a column starts at before spare width is shared. Without a content hint it is
 /// [`column_width`]. With one (`chars`, see [`RowSource::column_chars`]) it is the content's
 /// width, at most 360 px, never narrower than the title or the column's `width`: a column of
 /// `2/3` stays as narrow as its title.
-pub fn natural_width(spec: &ColumnSpec, chars: Option<usize>) -> f32 {
+pub fn natural_width(spec: &ColumnSpec, chars: Option<usize>, advance: f32) -> f32 {
     match chars {
-        None => column_width(spec),
-        Some(chars) => content_width(chars)
+        None => column_width(spec, advance),
+        Some(chars) => content_width(chars, advance)
             .min(CONTENT_CAP)
             .max(spec.width.unwrap_or(0.))
-            .max(title_width(spec)),
+            .max(title_width(spec, advance)),
     }
 }
 
 /// The narrowest a `Text` column no person sized becomes before the table scrolls sideways: its
 /// natural width, but no more than 72 px or the column's `width` (a minimum asked for stays).
 /// Its text, and its header title, are cut with an ellipsis down there.
-pub fn text_minimum(spec: &ColumnSpec, chars: Option<usize>) -> f32 {
-    natural_width(spec, chars).min(TEXT_FLOOR.max(spec.width.unwrap_or(0.)))
+pub fn text_minimum(spec: &ColumnSpec, chars: Option<usize>, advance: f32) -> f32 {
+    natural_width(spec, chars, advance).min(TEXT_FLOOR.max(spec.width.unwrap_or(0.)))
 }
 
-/// The width of each column in a table `available` logical pixels wide.
+/// The width of each column in a table `available` logical pixels wide, `advance` per
+/// character of text.
 ///
 /// A column a person sized keeps that width (`resized`, by title). Every other one starts at its
 /// [`natural_width`] (`content[ix]`: the column's content hint, `None` or missing for none).
@@ -443,14 +466,16 @@ pub fn text_minimum(spec: &ColumnSpec, chars: Option<usize>) -> f32 {
 /// proportion to their natural widths. Shares are whole pixels that add up, so the columns end
 /// flush with the table's edge. When the starting widths do not fit, the `Text` columns no
 /// person sized give width back, the widest first (until it is as wide as the next), down to
-/// their [`text_minimum`]; short columns, numbers and ages keep theirs and stay whole. When even
-/// that does not fit, the table scrolls sideways; when every column was sized by a person, they
-/// end where they end.
+/// their [`text_minimum`]; the primary column ([`ColumnSpec::primary`]) gives only once the
+/// other text columns are at theirs. Short columns, numbers and ages keep their widths and stay
+/// whole. When even that does not fit, the table scrolls sideways; when every column was sized
+/// by a person, they end where they end.
 pub fn fit_widths(
     columns: &[ColumnSpec],
     content: &[Option<usize>],
     resized: &HashMap<SharedString, f32>,
     available: f32,
+    advance: f32,
 ) -> Vec<f32> {
     let hint = |ix: usize| content.get(ix).copied().flatten();
     let free = |spec: &ColumnSpec| !resized.contains_key(&spec.title);
@@ -461,21 +486,29 @@ pub fn fit_widths(
             resized
                 .get(&spec.title)
                 .copied()
-                .unwrap_or_else(|| natural_width(spec, hint(ix)))
+                .unwrap_or_else(|| natural_width(spec, hint(ix), advance))
         })
         .collect();
     let over = widths.iter().sum::<f32>() - available.floor();
     if over > 0. {
-        // Only text columns no person sized give way; the others cannot go below themselves.
-        let floors: Vec<f32> = columns
-            .iter()
-            .enumerate()
-            .map(|(ix, spec)| match spec.kind {
-                ColumnKind::Text if free(spec) => text_minimum(spec, hint(ix)),
-                _ => widths[ix],
-            })
-            .collect();
-        give_back(over.ceil(), &floors, &mut widths);
+        // Only text columns no person sized give way, the primary one last; the others cannot
+        // go below themselves.
+        let floors = |widths: &[f32], primary: bool| -> Vec<f32> {
+            columns
+                .iter()
+                .enumerate()
+                .map(|(ix, spec)| match spec.kind {
+                    ColumnKind::Text if free(spec) && (primary || !spec.primary) => {
+                        text_minimum(spec, hint(ix), advance)
+                    }
+                    _ => widths[ix],
+                })
+                .collect()
+        };
+        let others = floors(&widths, false);
+        let left = give_back(over.ceil(), &others, &mut widths);
+        let all = floors(&widths, true);
+        give_back(left, &all, &mut widths);
         return widths;
     }
     let spare = available.floor() - widths.iter().sum::<f32>();
@@ -483,7 +516,7 @@ pub fn fit_widths(
         .iter()
         .enumerate()
         .map(|(ix, spec)| match hint(ix) {
-            Some(chars) if free(spec) => (content_width(chars) - widths[ix]).max(0.),
+            Some(chars) if free(spec) => (content_width(chars, advance) - widths[ix]).max(0.),
             _ => 0.,
         })
         .collect();
@@ -498,7 +531,7 @@ pub fn fit_widths(
         .map(|(ix, spec)| {
             let grows = free(spec) && (!text || spec.kind == ColumnKind::Text);
             if grows {
-                natural_width(spec, hint(ix))
+                natural_width(spec, hint(ix), advance)
             } else {
                 0.
             }
@@ -510,8 +543,9 @@ pub fn fit_widths(
 
 /// Takes `amount` from `widths`, a pixel at a time from the widest column still above its floor
 /// (the rightmost of equals), so the widest text gives first and columns that read whole stay
-/// whole as long as they can; stops when every column is at its floor.
-fn give_back(amount: f32, floors: &[f32], widths: &mut [f32]) {
+/// whole as long as they can; stops when every column is at its floor. Returns what it could
+/// not take.
+fn give_back(amount: f32, floors: &[f32], widths: &mut [f32]) -> f32 {
     let mut left = amount;
     while left > 0. {
         let widest = widths
@@ -522,12 +556,13 @@ fn give_back(amount: f32, floors: &[f32], widths: &mut [f32]) {
             .max_by(|(_, (a, _)), (_, (b, _))| a.total_cmp(b))
             .map(|(ix, _)| ix);
         let Some(ix) = widest else {
-            return;
+            return left;
         };
         let step = left.min(1.).min(widths[ix] - floors[ix]);
         widths[ix] -= step;
         left -= step;
     }
+    0.
 }
 
 /// Adds `amount` to `widths` in proportion to `weights`, in whole pixels of the running total
@@ -551,8 +586,8 @@ fn share(amount: f32, weights: &[f32], widths: &mut [f32]) -> f32 {
 
 /// The narrowest a drag makes a column drawn `drawn` wide: its [`title_width`], or its drawn
 /// width when the table already cut it narrower (a drag never makes a column jump wider).
-pub fn drag_minimum(spec: &ColumnSpec, drawn: f32) -> f32 {
-    title_width(spec).min(drawn)
+pub fn drag_minimum(spec: &ColumnSpec, drawn: f32, advance: f32) -> f32 {
+    title_width(spec, advance).min(drawn)
 }
 
 /// What a drag of column `column`'s right edge to `width` leaves in `resized`: the column gets
@@ -563,8 +598,8 @@ pub fn drag_minimum(spec: &ColumnSpec, drawn: f32) -> f32 {
 pub fn drag_edge(
     columns: &[ColumnSpec],
     widths: &[f32],
-    column: usize,
-    width: f32,
+    (column, width): (usize, f32),
+    advance: f32,
     resized: &mut HashMap<SharedString, f32>,
 ) {
     let Some(dragged) = columns.get(column) else {
@@ -576,7 +611,7 @@ pub fn drag_edge(
     let drawn = widths.get(column).copied().unwrap_or(f32::INFINITY);
     resized.insert(
         dragged.title.clone(),
-        width.round().max(drag_minimum(dragged, drawn)),
+        width.round().max(drag_minimum(dragged, drawn, advance)),
     );
 }
 
@@ -620,6 +655,65 @@ fn settle_hints(held: &mut [Option<usize>], source: &dyn RowSource) -> bool {
     changed
 }
 
+/// The room one character of the table's text takes in the font in use (its advance), and the
+/// font and rem size it was measured for: one line of sample text laid out when the theme's
+/// font or the window's text size changes, read in O(1) on every other frame.
+struct Advance {
+    measured: Option<(SharedString, Pixels)>,
+    width: f32,
+}
+
+impl Default for Advance {
+    fn default() -> Self {
+        Self {
+            measured: None,
+            width: UNMEASURED_ADVANCE,
+        }
+    }
+}
+
+impl Advance {
+    /// Logical pixels per character.
+    fn width(&self) -> f32 {
+        self.width
+    }
+
+    /// Measures the advance again when the theme's font or the window's text size changed
+    /// since the last measurement; whether it changed. Cells are drawn in the theme's font at
+    /// `TEXT_SIZE`; headers and alarming cells in medium weight, which is measured, so that
+    /// regular text has a little room to spare.
+    fn update(&mut self, window: &Window, cx: &App) -> bool {
+        let family = &cx.theme().font_family;
+        let rem = window.rem_size();
+        if self
+            .measured
+            .as_ref()
+            .is_some_and(|(measured, size)| measured == family && *size == rem)
+        {
+            return false;
+        }
+        let mut sample = font(family.clone());
+        sample.weight = FontWeight::MEDIUM;
+        let run = TextRun {
+            len: ADVANCE_SAMPLE.len(),
+            font: sample,
+            color: cx.theme().foreground,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let size = rems(TEXT_SIZE).to_pixels(rem);
+        let line = window
+            .text_system()
+            .layout_line(ADVANCE_SAMPLE, size, &[run], None);
+        let width = f32::from(line.width) / ADVANCE_SAMPLE.chars().count() as f32;
+        self.measured = Some((family.clone(), rem));
+        let changed = width != self.width;
+        self.width = width;
+        changed
+    }
+}
+
 // How a cell, a header, the skeleton and a notice are drawn.
 
 /// How a cell shows its status: a dot before its text, and how its text reads.
@@ -651,17 +745,18 @@ fn tone_marks(tone: Tone) -> ToneMarks {
     ToneMarks { dot, text }
 }
 
-/// Whether a cell's text of `len` bytes may be cut in a column `width` wide (`last`: the last
-/// column, whose right padding is wider; `dot`: a status dot takes room too). Errs towards
-/// `true`: a tooltip on text that fits costs nothing, a cut text without one hides it.
-fn may_be_cut(len: usize, width: f32, dot: bool, last: bool) -> bool {
+/// Whether a cell's text of `len` bytes may be cut in a column `width` wide, `advance` per
+/// character (`last`: the last column, whose right padding is wider; `dot`: a status dot takes
+/// room too). Errs towards `true`: a tooltip on text that fits costs nothing, a cut text
+/// without one hides it.
+fn may_be_cut(len: usize, width: f32, advance: f32, dot: bool, last: bool) -> bool {
     let right = if last {
         LAST_PADDING_RIGHT
     } else {
         CELL_PADDING_X
     };
     let room = width - CELL_PADDING_X - right - if dot { TONE_ROOM } else { 0. };
-    len as f32 * CUT_CHAR_WIDTH > room
+    len as f32 * advance * CUT_ADVANCE > room
 }
 
 /// The length of the skeleton bar of row `row`, column `col`, in a cell with `room` pixels
@@ -733,6 +828,7 @@ impl LiveTable {
             scroll_x: VirtualListScrollHandle::new(),
             selected_row: None,
             visible: 0..0,
+            advance: Advance::default(),
         };
         delegate.take_hints();
         let state = cx.new(|cx| {
@@ -889,8 +985,9 @@ impl LiveTable {
 }
 
 impl Render for LiveTable {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state.clone();
+        let border = cx.theme().border;
         div()
             .id("live-table")
             .role(Role::Table)
@@ -899,16 +996,23 @@ impl Render for LiveTable {
             // The table is built once its width is known, so the frame that draws it fits the
             // columns to that width. Fitting costs a pass over the columns, not over the rows.
             // Never while an edge is dragged: the Kit's table holds that width until release.
-            .child(container_query(move |size, _, cx| {
+            .child(container_query(move |size, window, cx| {
                 let available = f32::from(size.width) - 2. * TABLE_BORDER;
                 if !cx.has_active_drag() {
                     state.update(cx, |state, cx| {
-                        if state.delegate_mut().refit(available) {
+                        if state.delegate_mut().refit(available, window, cx) {
                             state.refresh(cx);
                         }
                     });
                 }
-                DataTable::new(&state)
+                // The frame is square and drawn here. The Kit's own border rounds the table to
+                // the theme's radius but not its header's fill, and GPUI clips to rectangles, so
+                // that fill would show past the rounded corners.
+                div()
+                    .size_full()
+                    .border_1()
+                    .border_color(border)
+                    .child(DataTable::new(&state).bordered(false))
             }))
     }
 }
@@ -938,6 +1042,8 @@ struct Rows {
     visible: Range<usize>,
     /// The columns where a visible cell has drawn a dot ([`mark_toned`]).
     toned: Vec<bool>,
+    /// The room a character takes in the font in use, measured when that font changes.
+    advance: Advance,
 }
 
 impl Rows {
@@ -950,26 +1056,40 @@ impl Rows {
         mark_toned(self.source.as_ref(), self.visible.clone(), &mut self.toned);
     }
 
-    /// Fits the columns to a table `available` wide, after a drag or when the width, the
-    /// columns or the hints changed; whether the Kit's table must read the columns again.
-    fn refit(&mut self, available: f32) -> bool {
+    /// Fits the columns to a table `available` wide in the window's font, after a drag or when
+    /// the width, the font, the columns or the hints changed; whether the Kit's table must read
+    /// the columns again.
+    fn refit(&mut self, available: f32, window: &Window, cx: &App) -> bool {
+        if self.advance.update(window, cx) {
+            self.fitted = None;
+        }
         let drag = self.drag.take();
         if drag.is_none() && self.fitted == Some(available) {
             return false;
         }
-        if let Some((column, width)) = drag {
+        let advance = self.advance.width();
+        let fit = |rows: &Self| {
+            fit_widths(
+                &rows.columns,
+                &rows.hints,
+                &rows.resized,
+                available,
+                advance,
+            )
+        };
+        if let Some(drag) = drag {
             if self.widths.len() != self.columns.len() {
-                self.widths = fit_widths(&self.columns, &self.hints, &self.resized, available);
+                self.widths = fit(self);
             }
             drag_edge(
                 &self.columns,
                 &self.widths,
-                column,
-                width,
+                drag,
+                advance,
                 &mut self.resized,
             );
         }
-        let widths = fit_widths(&self.columns, &self.hints, &self.resized, available);
+        let widths = fit(self);
         self.fitted = Some(available);
         // After a drag the Kit holds the unrounded width of the dragged column.
         let changed = drag.is_some() || widths != self.widths;
@@ -1035,9 +1155,11 @@ impl Rows {
                     .ml(offset)
                     .border_b_1()
                     .border_color(border)
-                    .children(self.columns.iter().zip(&self.widths).enumerate().map(
-                        |(col, (spec, width))| self.skeleton_cell(spec, *width, row, col, cx),
-                    ))
+                    .children(
+                        self.columns.iter().zip(&self.widths).enumerate().map(
+                            |(col, (spec, width))| self.skeleton_cell(spec, *width, row, col, cx),
+                        ),
+                    )
             }))
             .into_any_element()
     }
@@ -1084,7 +1206,7 @@ impl TableDelegate for Rows {
         // No `sort`: the header draws its own arrow, on the sorted column only.
         let width = self.widths.get(col_ix).copied().unwrap_or(TEXT_WIDTH);
         Column::new(spec.title.clone(), spec.title.clone())
-            .min_width(px(drag_minimum(spec, width)))
+            .min_width(px(drag_minimum(spec, width, self.advance.width())))
             .width(px(width))
             .movable(false)
             .selectable(false)
@@ -1211,7 +1333,13 @@ impl TableDelegate for Rows {
         let end = self.is_end(col_ix);
         // A dotless cell of a column with dots keeps the dot's room, so the text aligns.
         let slot = dot.is_none() && !end && self.toned.get(col_ix).copied().unwrap_or(false);
-        let cut = may_be_cut(text.len(), width, marks.dot || slot, self.is_last(col_ix));
+        let cut = may_be_cut(
+            text.len(),
+            width,
+            self.advance.width(),
+            marks.dot || slot,
+            self.is_last(col_ix),
+        );
         let cell = h_flex()
             .size_full()
             .min_w_0()
@@ -1388,12 +1516,24 @@ mod tests {
         }
     }
 
+    /// The advance the expectations below are worked out with: 8 px per character.
+    const ADVANCE: f32 = 8.;
+
     fn spec(title: &str, kind: ColumnKind, width: Option<f32>) -> ColumnSpec {
         ColumnSpec {
             title: SharedString::from(title.to_owned()),
             kind,
             sort: None,
             width,
+            primary: false,
+        }
+    }
+
+    /// The same column, said to be the one read first.
+    fn primary(spec: ColumnSpec) -> ColumnSpec {
+        ColumnSpec {
+            primary: true,
+            ..spec
         }
     }
 
@@ -1431,7 +1571,11 @@ mod tests {
     }
 
     fn fit(columns: &[ColumnSpec], resized: &[(&str, f32)], available: f32) -> Vec<f32> {
-        fit_widths(columns, &[], &map(resized), available)
+        fit_widths(columns, &[], &map(resized), available, ADVANCE)
+    }
+
+    fn fit_hinted(columns: &[ColumnSpec], content: &[Option<usize>], available: f32) -> Vec<f32> {
+        fit_widths(columns, content, &HashMap::new(), available, ADVANCE)
     }
 
     /// Fits, drags `column`'s edge to `width` as the table does, and fits again.
@@ -1443,9 +1587,9 @@ mod tests {
         width: f32,
     ) -> (Vec<f32>, Vec<f32>, HashMap<SharedString, f32>) {
         let mut resized = HashMap::new();
-        let before = fit_widths(columns, content, &resized, available);
-        drag_edge(columns, &before, column, width, &mut resized);
-        let after = fit_widths(columns, content, &resized, available);
+        let before = fit_widths(columns, content, &resized, available, ADVANCE);
+        drag_edge(columns, &before, (column, width), ADVANCE, &mut resized);
+        let after = fit_widths(columns, content, &resized, available, ADVANCE);
         (before, after, resized)
     }
 
@@ -1515,6 +1659,7 @@ mod tests {
             kind: ColumnKind::Text,
             sort,
             width: None,
+            primary: false,
         };
         let names = [column("Name", None), column("Age", None)];
         let sorted = [
@@ -1554,18 +1699,21 @@ mod tests {
 
     #[test]
     fn a_cell_may_be_cut_when_its_text_needs_more_than_the_room_left() {
-        // 100 px: 84 inside the padding; 12 characters need 78.
-        assert!(!may_be_cut(12, 100., false, false));
-        assert!(may_be_cut(13, 100., false, false));
+        // 100 px: 84 inside the padding; at 8 px per character 12 characters need at least 78.
+        assert!(!may_be_cut(12, 100., 8., false, false));
+        assert!(may_be_cut(13, 100., 8., false, false));
         // A dot takes 12 px, the last column's wider padding 6 more.
-        assert!(may_be_cut(12, 100., true, false));
+        assert!(may_be_cut(12, 100., 8., true, false));
         assert!(may_be_cut(
             12,
             100. - (LAST_PADDING_RIGHT - CELL_PADDING_X) + 1.,
+            8.,
             false,
             true
         ));
-        assert!(may_be_cut(1, 0., false, false));
+        assert!(may_be_cut(1, 0., 8., false, false));
+        // A wider font cuts the same text sooner.
+        assert!(may_be_cut(12, 100., 9.6, false, false));
     }
 
     #[test]
@@ -1591,44 +1739,62 @@ mod tests {
 
     #[test]
     fn width_is_the_columns_or_the_kinds_and_never_narrower_than_the_title() {
-        assert_eq!(column_width(&spec("Name", ColumnKind::Text, None)), 120.);
-        assert_eq!(column_width(&spec("Steps", ColumnKind::Short, None)), 80.);
-        assert_eq!(
-            column_width(&spec("Status", ColumnKind::Short, Some(170.))),
-            170.
-        );
-        assert_eq!(column_width(&spec("Age", ColumnKind::Age, None)), 88.);
-        assert_eq!(
-            column_width(&spec("Attempts", ColumnKind::Number, None)),
-            104.
-        );
-        assert_eq!(
-            column_width(&spec("Name", ColumnKind::Text, Some(320.))),
-            320.
-        );
-        assert_eq!(
-            column_width(&spec("Steps", ColumnKind::Text, Some(10.))),
-            80.
-        );
+        let width = |title, kind, width| column_width(&spec(title, kind, width), ADVANCE);
+        assert_eq!(width("Name", ColumnKind::Text, None), 120.);
+        assert_eq!(width("Steps", ColumnKind::Short, None), 80.);
+        assert_eq!(width("Status", ColumnKind::Short, Some(170.)), 170.);
+        assert_eq!(width("Age", ColumnKind::Age, None), 88.);
+        assert_eq!(width("Attempts", ColumnKind::Number, None), 104.);
+        assert_eq!(width("Name", ColumnKind::Text, Some(320.)), 320.);
+        assert_eq!(width("Steps", ColumnKind::Text, Some(10.)), 80.);
     }
 
     #[test]
     fn content_sets_the_natural_width_between_the_title_and_the_cap() {
+        let natural = |spec: &ColumnSpec, chars| natural_width(spec, chars, ADVANCE);
         let steps = spec("Steps", ColumnKind::Short, None);
         // `2/3`: three characters, narrower than the title.
-        assert_eq!(natural_width(&steps, Some(3)), title_width(&steps));
+        assert_eq!(natural(&steps, Some(3)), title_width(&steps, ADVANCE));
         let status = spec("Status", ColumnKind::Short, None);
         // `Payment declined`: 16 characters and a dot.
-        assert_eq!(natural_width(&status, Some(16)), content_width(16));
-        assert_eq!(content_width(16), 162.);
+        assert_eq!(natural(&status, Some(16)), content_width(16, ADVANCE));
+        assert_eq!(content_width(16, ADVANCE), 162.);
         let name = spec("Name", ColumnKind::Text, None);
-        assert_eq!(natural_width(&name, Some(120)), 360.);
+        assert_eq!(natural(&name, Some(120)), 360.);
         // The column's width stays a minimum; a hint replaces the kind's default.
         let wide = spec("Name", ColumnKind::Text, Some(280.));
-        assert_eq!(natural_width(&wide, Some(20)), 280.);
+        assert_eq!(natural(&wide, Some(20)), 280.);
         let workspace = spec("Workspace", ColumnKind::Text, None);
-        assert_eq!(natural_width(&workspace, Some(7)), title_width(&workspace));
-        assert_eq!(natural_width(&workspace, None), 120.);
+        assert_eq!(
+            natural(&workspace, Some(7)),
+            title_width(&workspace, ADVANCE)
+        );
+        assert_eq!(natural(&workspace, None), 120.);
+    }
+
+    #[test]
+    fn widths_follow_the_advance_of_the_font_in_use() {
+        // A monospace font at 12.25 px advances about 7.25 px; a wide sans about 8.5 px.
+        assert_eq!(content_width(20, 7.25), 179.);
+        assert_eq!(content_width(20, 8.5), 204.);
+        let name = spec("Name", ColumnKind::Text, None);
+        assert_eq!(title_width(&name, 7.25), 69.);
+        let columns = [name, spec("Age", ColumnKind::Age, None)];
+        let hints = [Some(30), None];
+        // In 400 px a name of 30 characters reads whole in either font.
+        for advance in [7.25, 8.5] {
+            let widths = fit_widths(&columns, &hints, &HashMap::new(), 400., advance);
+            assert!(widths[0] >= content_width(30, advance), "{advance}");
+            assert_eq!(widths[1], 88.);
+        }
+        // In 340 px it still does in the narrower font (252 + 88); in the wider one (289 + 88)
+        // the same width cuts it, and the age stays whole.
+        let narrow = fit_widths(&columns, &hints, &HashMap::new(), 340., 7.25);
+        assert_eq!(narrow, [252., 88.]);
+        assert!(narrow[0] >= content_width(30, 7.25));
+        let wide = fit_widths(&columns, &hints, &HashMap::new(), 340., 8.5);
+        assert_eq!(wide, [252., 88.]);
+        assert!(wide[0] < content_width(30, 8.5));
     }
 
     #[test]
@@ -1688,11 +1854,11 @@ mod tests {
         // Workspace of 11 characters, Name of 60 (cut at 360), Steps `2/3`, Status of 16,
         // Attempts of 14, Age of 6.
         let content = [Some(11), Some(60), Some(3), Some(16), Some(14), Some(6)];
-        let widths = fit_widths(&hinted_jobs(), &content, &HashMap::new(), 1100.);
+        let widths = fit_hinted(&hinted_jobs(), &content, 1100.);
         // Naturals 122, 360, 80, 162, 146, 82 (952): the 148 spare go to Name, the cut one.
         assert_eq!(widths, [122., 508., 80., 162., 146., 82.]);
         // Once Name reads whole (514), the rest goes to the text columns by their naturals.
-        let widths = fit_widths(&hinted_jobs(), &content, &HashMap::new(), 1400.);
+        let widths = fit_hinted(&hinted_jobs(), &content, 1400.);
         // Name takes 154; the other 294 are shared 122:360 by Workspace and Name.
         assert_eq!(widths, [196., 734., 80., 162., 146., 82.]);
         assert_eq!(widths.iter().sum::<f32>(), 1400.);
@@ -1705,7 +1871,7 @@ mod tests {
             spec("B", ColumnKind::Text, None),
         ];
         // Each is cut at 360: A misses 74, B misses 234; 154 spare, half of what each misses.
-        let widths = fit_widths(&columns, &[Some(50), Some(70)], &HashMap::new(), 874.);
+        let widths = fit_hinted(&columns, &[Some(50), Some(70)], 874.);
         assert_eq!(widths, [397., 477.]);
     }
 
@@ -1714,19 +1880,35 @@ mod tests {
         // Naturals 178, 360, 80, 170, 138, 74 (1000).
         let content = [Some(18), Some(60), Some(3), Some(17), Some(13), Some(5)];
         let columns = hinted_jobs();
-        assert_eq!(text_minimum(&columns[0], content[0]), 72.);
-        assert_eq!(text_minimum(&columns[1], content[1]), 280.);
+        assert_eq!(text_minimum(&columns[0], content[0], ADVANCE), 72.);
+        assert_eq!(text_minimum(&columns[1], content[1], ADVANCE), 280.);
         // 100 px short: Name, the widest, gives first, down to the 280 asked for; Workspace
         // gives the last 20.
-        let widths = fit_widths(&columns, &content, &HashMap::new(), 900.);
+        let widths = fit_hinted(&columns, &content, 900.);
         assert_eq!(widths, [158., 280., 80., 170., 138., 74.]);
         assert_eq!(widths.iter().sum::<f32>(), 900.);
         // 300 px short: both at their minimums, the short columns whole; the table scrolls.
-        let widths = fit_widths(&columns, &content, &HashMap::new(), 700.);
+        let widths = fit_hinted(&columns, &content, 700.);
         assert_eq!(widths, [72., 280., 80., 170., 138., 74.]);
         // A column a person sized does not give way; the other one gives what it can.
-        let widths = fit_widths(&columns, &content, &map(&[("Name", 360.)]), 900.);
+        let widths = fit_widths(&columns, &content, &map(&[("Name", 360.)]), 900., ADVANCE);
         assert_eq!(widths, [78., 360., 80., 170., 138., 74.]);
+    }
+
+    #[test]
+    fn the_primary_column_gives_way_only_after_the_other_text_columns() {
+        let content = [Some(18), Some(60), Some(3), Some(17), Some(13), Some(5)];
+        let mut columns = hinted_jobs();
+        columns[1] = primary(columns[1].clone());
+        // Room for every natural width: being primary changes nothing.
+        let widths = fit_hinted(&columns, &content, 1000.);
+        assert_eq!(widths, [178., 360., 80., 170., 138., 74.]);
+        // 100 px short: Workspace gives all of it although Name is wider.
+        let widths = fit_hinted(&columns, &content, 900.);
+        assert_eq!(widths, [78., 360., 80., 170., 138., 74.]);
+        // 150 px short: Workspace stops at 72, Name gives the other 44.
+        let widths = fit_hinted(&columns, &content, 850.);
+        assert_eq!(widths, [72., 316., 80., 170., 138., 74.]);
     }
 
     #[test]
@@ -1745,13 +1927,21 @@ mod tests {
         let content = [Some(15), Some(10), Some(3), Some(16), Some(11), None];
         // Naturals 154, 114, 80, 162, 122, 88 (720) in 658 px: Workspace, the widest, gives 40
         // down to Name's 114, then the two give the last 22 together.
-        let widths = fit_widths(&columns, &content, &HashMap::new(), 658.);
+        let widths = fit_hinted(&columns, &content, 658.);
         assert_eq!(widths, [103., 103., 80., 162., 122., 88.]);
         assert_eq!(widths.iter().sum::<f32>(), 658.);
+        // With Name the primary column, Workspace gives all 62 and the name stays whole.
+        let mut named = columns.clone();
+        named[1] = primary(named[1].clone());
+        let widths = fit_hinted(&named, &content, 658.);
+        assert_eq!(widths, [92., 114., 80., 162., 122., 88.]);
+        assert_eq!(widths[1], content_width(10, ADVANCE));
         // Narrower still, the text columns stop at 72 (titles cut) and the rest stays whole.
-        let widths = fit_widths(&columns, &content, &HashMap::new(), 560.);
-        assert_eq!(widths, [72., 72., 80., 162., 122., 88.]);
-        assert!(widths[0] < title_width(&columns[0]));
+        for columns in [&columns, &named] {
+            let widths = fit_hinted(columns, &content, 560.);
+            assert_eq!(widths, [72., 72., 80., 162., 122., 88.]);
+            assert!(widths[0] < title_width(&columns[0], ADVANCE));
+        }
     }
 
     #[test]
@@ -1807,7 +1997,7 @@ mod tests {
     #[test]
     fn a_drag_stops_at_the_title() {
         let (_, after, resized) = drag(&jobs(), &[], 1035., 3, 12.4);
-        assert_eq!(after[3], title_width(&jobs()[3]));
+        assert_eq!(after[3], title_width(&jobs()[3], ADVANCE));
         assert_eq!(resized.get("Status"), Some(&88.));
         let (_, after, _) = drag(&jobs(), &[], 1035., 3, 200.4);
         assert_eq!(after[3], 200.);
@@ -1819,14 +2009,14 @@ mod tests {
         let content = [Some(18), Some(60), Some(3), Some(17), Some(13), Some(5)];
         // At 700 px Workspace is cut to 72, under its 112 px title.
         let mut resized = HashMap::new();
-        let drawn = fit_widths(&columns, &content, &resized, 700.);
+        let drawn = fit_widths(&columns, &content, &resized, 700., ADVANCE);
         assert_eq!(drawn[0], 72.);
-        assert_eq!(drag_minimum(&columns[0], drawn[0]), 72.);
+        assert_eq!(drag_minimum(&columns[0], drawn[0], ADVANCE), 72.);
         // Dragging its edge a little to the left leaves it where it is drawn, not at its title.
-        drag_edge(&columns, &drawn, 0, 60., &mut resized);
+        drag_edge(&columns, &drawn, (0, 60.), ADVANCE, &mut resized);
         assert_eq!(resized.get("Workspace"), Some(&72.));
         // Dragging it to the right widens it from there.
-        drag_edge(&columns, &drawn, 0, 90., &mut resized);
+        drag_edge(&columns, &drawn, (0, 90.), ADVANCE, &mut resized);
         assert_eq!(resized.get("Workspace"), Some(&90.));
     }
 
@@ -1837,12 +2027,12 @@ mod tests {
         assert_eq!(&after[..2], [122., 380.]);
         // Longer names arrive, the window grows: the dragged edge and the one left of it stay.
         let longer = [Some(30), Some(90), Some(3), Some(16), Some(14), Some(6)];
-        let wider = fit_widths(&hinted_jobs(), &longer, &resized, 1400.);
+        let wider = fit_widths(&hinted_jobs(), &longer, &resized, 1400., ADVANCE);
         assert_eq!(&wider[..2], [122., 380.]);
         assert_eq!(wider.iter().sum::<f32>(), 1400.);
         // The Workspace column goes away (one workspace): Name keeps its width by title.
         let one_workspace = &hinted_jobs()[1..];
-        let fitted = fit_widths(one_workspace, &longer[1..], &resized, 900.);
+        let fitted = fit_widths(one_workspace, &longer[1..], &resized, 900., ADVANCE);
         assert_eq!(fitted[0], 380.);
     }
 
@@ -1850,11 +2040,11 @@ mod tests {
     fn a_second_drag_keeps_the_first() {
         let mut resized = HashMap::new();
         let columns = jobs();
-        let first = fit_widths(&columns, &[], &resized, 1035.);
-        drag_edge(&columns, &first, 3, 200., &mut resized);
-        let second = fit_widths(&columns, &[], &resized, 1035.);
-        drag_edge(&columns, &second, 1, 350., &mut resized);
-        let third = fit_widths(&columns, &[], &resized, 1035.);
+        let first = fit_widths(&columns, &[], &resized, 1035., ADVANCE);
+        drag_edge(&columns, &first, (3, 200.), ADVANCE, &mut resized);
+        let second = fit_widths(&columns, &[], &resized, 1035., ADVANCE);
+        drag_edge(&columns, &second, (1, 350.), ADVANCE, &mut resized);
+        let third = fit_widths(&columns, &[], &resized, 1035., ADVANCE);
         assert_eq!(third[0], second[0]);
         assert_eq!(third[1], 350.);
         // Status keeps the width its own drag gave it; Attempts and Age take the rest.
@@ -1865,7 +2055,7 @@ mod tests {
     #[test]
     fn a_drag_of_a_column_that_is_not_there_changes_nothing() {
         let mut resized = HashMap::new();
-        drag_edge(&jobs(), &[1.; 6], 9, 100., &mut resized);
+        drag_edge(&jobs(), &[1.; 6], (9, 100.), ADVANCE, &mut resized);
         assert!(resized.is_empty());
     }
 

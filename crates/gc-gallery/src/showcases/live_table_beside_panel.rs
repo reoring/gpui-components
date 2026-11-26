@@ -1,9 +1,10 @@
 //! The `live-table` template in the region a window leaves beside an open detail panel (660 px),
-//! described without widths, with content hints from the snapshot and none for ages. Its
-//! natural widths need 720 px: Queue and Name give the difference back and cut their text with
-//! an ellipsis, while Steps, Status, Attempts and Age stay whole and visible, Age at the right
-//! edge. Attempts carry a tone of their own: a warning from three, a failure from ten. Click a
-//! header to sort.
+//! described without widths, with content hints from the snapshot and none for ages, and Name
+//! marked as the column read first. Its natural widths need more room than there is: Queue gives
+//! the difference back and cuts its text with an ellipsis, while Name, the primary column, stays
+//! whole, and Steps, Status, Attempts and Age stay whole and visible, Age at the right edge.
+//! Attempts carry a tone of their own: a warning from three, a failure from ten. Click a header
+//! to sort.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -337,6 +338,7 @@ fn columns(sort: Sort) -> Vec<ColumnSpec> {
             .filter(|(column, _)| *column == ix)
             .map(|(_, direction)| direction),
         width,
+        primary: title == "Name",
     };
     vec![
         column(0, "Queue", ColumnKind::Text, None),

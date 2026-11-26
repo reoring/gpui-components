@@ -208,6 +208,7 @@ fn columns(sort: Sort) -> Vec<ColumnSpec> {
             .filter(|(column, _)| *column == ix)
             .map(|(_, direction)| direction),
         width,
+        primary: title == "Name",
     };
     vec![
         column(QUEUE, "Queue", ColumnKind::Text, None),

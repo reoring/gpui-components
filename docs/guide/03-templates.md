@@ -136,11 +136,9 @@ window frame, tab strip, find bar, file tree, command palette, dialogs, forms, a
 assistant panel, onboarding, shortcuts, icon picker and settings bindings. Extraction kept the
 interface pattern and dropped the domain. Nine were written against the Kit for needs every
 application has: settings, sign-in, dashboard, data table, master-detail, kanban,
-notifications, profile, and empty and error states. Two came back from Taillamp, a native
-Kubernetes UI built on this library: its virtualized live table (`live-table`) and its detail
-panel (`detail-panel`), with the Kubernetes domain dropped.
-interface pattern and dropped the domain. The other nine were written against the Kit for needs
-every application has: settings, sign-in, dashboard, data table, master-detail, kanban,
-notifications, profile, and empty and error states. A Kubernetes client built on this library
-returned its navigation list and connection list, and the title bar, rail, detail column and
-status message of `app-shell`.
+notifications, profile, and empty and error states. Taillamp, a native Kubernetes UI built on
+this library, returned its virtualized live table (`live-table`), detail panel
+(`detail-panel`), navigation list (`nav-list`) and connection list (`connection-list`), and
+the title bar, rail, detail column and status message of `app-shell`, with the Kubernetes
+domain dropped; it copies them back from here, so its later improvements (column widths that
+follow the font, the primary column, square frames) are made here first.
