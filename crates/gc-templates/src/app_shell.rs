@@ -14,7 +14,9 @@
 //! with neither title nor actions has no header (a navigation list, a detail view that draws its
 //! own). A side column is shown while it has panels: to hide one (a View menu), pass it an empty
 //! list with [`AppShell::set_panels`]; it comes back at the width it had. A panel body fills the
-//! panel below its header and paints over the column's sidebar fill only where it wants to.
+//! panel below its header and paints over the column's sidebar fill only where it wants to. For
+//! assistive technologies the left column and the rail are a navigation landmark and the right
+//! column a complementary one, each with a name ([`AppShell::set_column_label`]).
 //!
 //! # Use
 //!
@@ -73,6 +75,9 @@
 //!   the rail view, e.g. the `nav-list` template switched to its compact form on
 //!   [`AppShellEvent::LeftColumnToggled`]. The same entity can be the left panel's body and the
 //!   rail: only one of them is drawn at a time.
+//! - Landmark names: a side column, and the rail for the left column, is named by
+//!   [`AppShell::set_column_label`], else by the title of its only panel, else `LEFT_LABEL` or
+//!   `RIGHT_LABEL`. Name a column for what it holds ("Files", "Mailboxes", "Details").
 //! - Status items: short facts. [`StatusTone`] colours the icon; `Busy` replaces it with the
 //!   Kit's spinner. The message ([`AppShell::set_message`]) follows the left items until the
 //!   application clears it; the shell never times it out.
@@ -115,8 +120,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity,
     EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Render, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _,
-    WeakEntity, Window, div, px,
+    Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement,
+    Styled as _, WeakEntity, Window, div, px,
 };
 
 const LEFT_WIDTH: f32 = 240.;
@@ -138,6 +143,14 @@ const MARK_SIZE: f32 = 20.;
 const STATUS_BAR_HEIGHT: f32 = 28.5;
 const HIDE_SIDEBAR: &str = "Hide sidebar";
 const SHOW_SIDEBAR: &str = "Show sidebar";
+/// The landmark names of the side columns when the application names neither the column nor its
+/// only panel (see `# Adapt`).
+const LEFT_LABEL: &str = "Sidebar";
+const RIGHT_LABEL: &str = "Details";
+/// The element ids of the landmarks; the rail and the left column are never drawn together.
+const LEFT_ID: &str = "app-shell-left";
+const RIGHT_ID: &str = "app-shell-right";
+const RAIL_ID: &str = "app-shell-rail";
 
 /// One panel of a side column. `id` must be unique in the shell. A panel with an empty `title`
 /// and no `actions` is headless: its body fills the panel and it cannot be collapsed.
@@ -247,6 +260,18 @@ struct Column {
     /// made: another pattern needs a fresh state, the members differ.
     stack: Entity<ResizableState>,
     stack_for: Vec<bool>,
+    /// The landmark name the application set, if any.
+    label: Option<SharedString>,
+}
+
+impl Column {
+    /// The title of the column's only panel, when it has exactly one and that one has a title.
+    fn only_title(&self) -> Option<&SharedString> {
+        match self.panels.as_slice() {
+            [panel] if !panel.title.is_empty() => Some(&panel.title),
+            _ => None,
+        }
+    }
 }
 
 /// Which side columns take part in the resizable group with the main region.
@@ -313,6 +338,7 @@ impl AppShell {
             width: px(width),
             stack: cx.new(|_| ResizableState::default()),
             stack_for: Vec::new(),
+            label: None,
         };
         Self {
             left: column(left, LEFT_WIDTH),
@@ -402,6 +428,28 @@ impl AppShell {
     pub fn set_rail(&mut self, rail: Option<AnyView>, cx: &mut Context<Self>) {
         self.rail = rail;
         cx.notify();
+    }
+
+    /// Names the landmark of a side column (and, for the left one, of the rail) for assistive
+    /// technologies; `None` goes back to the default (see `# Adapt`).
+    pub fn set_column_label(
+        &mut self,
+        side: Side,
+        label: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.column_mut(side).label = label;
+        cx.notify();
+    }
+
+    /// The landmark name of a side column and of the rail for the left one.
+    fn column_label(&self, side: Side) -> SharedString {
+        let column = self.column(side);
+        let fallback = match side {
+            Side::Left => LEFT_LABEL,
+            Side::Right => RIGHT_LABEL,
+        };
+        landmark_label(column.label.as_ref(), column.only_title(), fallback)
     }
 
     /// Collapses or shows the left column without emitting an event. It comes back at the width
@@ -679,7 +727,11 @@ impl AppShell {
                 .children(members)
                 .into_any_element()
         };
-        div()
+        let id = match side {
+            Side::Left => LEFT_ID,
+            Side::Right => RIGHT_ID,
+        };
+        landmark(id, side, self.column_label(side))
             .size_full()
             .bg(cx.theme().sidebar)
             .child(body)
@@ -695,14 +747,14 @@ impl AppShell {
     }
 
     /// The rail a collapsed left column leaves, when the application gave one.
-    fn render_rail(&self, cx: &mut Context<Self>) -> Option<Div> {
+    fn render_rail(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let rail = self
             .rail
             .clone()
             .filter(|_| self.left_collapsed && !self.left.panels.is_empty())?;
         let theme = cx.theme();
         Some(
-            div()
+            landmark(RAIL_ID, Side::Left, self.column_label(Side::Left))
                 .w(px(RAIL_WIDTH))
                 .h_full()
                 .flex_shrink_0()
@@ -822,6 +874,28 @@ fn product_mark(product: &ProductMark, cx: &mut Context<AppShell>) -> AnyElement
         .into_any_element()
 }
 
+/// A landmark of the frame: the left column and the rail are where the person navigates, the
+/// right column complements the main region. `id` keeps the landmark's node stable.
+fn landmark(id: &'static str, side: Side, label: SharedString) -> Stateful<Div> {
+    let role = match side {
+        Side::Left => Role::Navigation,
+        Side::Right => Role::Complementary,
+    };
+    div().id(id).role(role).aria_label(label)
+}
+
+/// A landmark's name: the one the application set, else the title of the column's only panel,
+/// else `fallback`.
+fn landmark_label(
+    set: Option<&SharedString>,
+    only_title: Option<&SharedString>,
+    fallback: &'static str,
+) -> SharedString {
+    set.or(only_title)
+        .cloned()
+        .unwrap_or_else(|| SharedString::from(fallback))
+}
+
 /// The widths a divider drag settled on for the shown side columns: the left column is the
 /// group's first member and the right column its last, the main region between them.
 fn side_widths(shown: Shown, sizes: &[Pixels]) -> (Option<Pixels>, Option<Pixels>) {
@@ -910,8 +984,43 @@ impl Render for AppShell {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: the glob would bring in GPUI's `test` attribute in place of the built-in one.
-    use super::{Shown, side_widths, stack_members};
-    use gpui_kit::px;
+    use super::{
+        LEFT_ID, LEFT_LABEL, RAIL_ID, RIGHT_ID, Shown, Side, landmark, landmark_label, side_widths,
+        stack_members,
+    };
+    use gpui_kit::{Element as _, Role, SharedString, accesskit, px};
+
+    #[test]
+    fn the_side_columns_and_the_rail_are_named_landmarks_with_distinct_ids() {
+        let landmarks = [
+            (LEFT_ID, Side::Left, Role::Navigation, "Files"),
+            (RAIL_ID, Side::Left, Role::Navigation, "Files"),
+            (RIGHT_ID, Side::Right, Role::Complementary, "Details"),
+        ];
+        for (id, side, role, label) in landmarks {
+            let element = landmark(id, side, label.into());
+            assert_eq!(element.a11y_role(), Some(role), "{id}");
+            let mut node = accesskit::Node::new(role);
+            element.write_a11y_info(&mut node);
+            assert_eq!(node.label(), Some(label), "{id}");
+        }
+        let ids: std::collections::BTreeSet<&str> = landmarks.iter().map(|(id, ..)| *id).collect();
+        assert_eq!(ids.len(), landmarks.len());
+    }
+
+    #[test]
+    fn a_landmark_is_named_by_the_application_then_its_only_panel_then_the_default() {
+        let (set, title) = (SharedString::from("Mailboxes"), SharedString::from("Files"));
+        assert_eq!(
+            landmark_label(Some(&set), Some(&title), LEFT_LABEL).as_ref(),
+            "Mailboxes"
+        );
+        assert_eq!(
+            landmark_label(None, Some(&title), LEFT_LABEL).as_ref(),
+            "Files"
+        );
+        assert_eq!(landmark_label(None, None, LEFT_LABEL).as_ref(), "Sidebar");
+    }
 
     #[test]
     fn collapsed_panels_join_the_expanded_panel_before_them() {
