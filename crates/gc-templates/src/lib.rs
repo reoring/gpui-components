@@ -112,6 +112,8 @@ templates! {
     detail_panel: "detail-panel", "Detail panel", Block, "Table";
     nav_list: "nav-list", "Navigation list", Block, "Shell";
     connection_list: "connection-list", "Connection list", Page, "Table";
+    property_sheet: "property-sheet", "Property sheet", Block, "Content";
+    code_view: "code-view", "Code view", Block, "Tools";
 }
 
 #[cfg(test)]
