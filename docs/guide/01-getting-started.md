@@ -278,18 +278,18 @@ code, suggestions?}` with exit code 1, or 2 when the arguments were not understo
 |---|---|---|
 | Components catalogued | 173 | 160 elements and 13 views of GPUI Kit 0.8.0, derived from rustdoc |
 | Components with a showcase | 65 | Variants and states, live in the viewer |
-| Showcases | 113 | Each renders off screen in light and dark |
-| Templates | 24 | Each builds against `gpui-kit` alone |
+| Showcases | 120 | Each renders off screen in light and dark |
+| Templates | 26 | Each builds against `gpui-kit` alone |
 | Themes | 6 | Each passes the contrast check in both variants |
 
 Templates by kind:
 
 - **Pages:** `app-shell`, `settings-page`, `settings-form`, `dashboard-page`, `data-table-page`,
   `live-table`, `kanban-board`, `master-detail`, `notification-center`, `chat-panel`,
-  `sign-in-page`, `welcome-page`, `profile-page`, `shortcuts-page`
+  `sign-in-page`, `welcome-page`, `profile-page`, `shortcuts-page`, `connection-list`
 - **Overlays:** `command-palette`, `confirm-dialog`, `form-dialog`, `about-dialog`
-- **Blocks:** `tab-strip`, `find-bar`, `file-tree`, `icon-picker`, `empty-and-error-states`,
-  `detail-panel`
+- **Blocks:** `tab-strip`, `nav-list`, `find-bar`, `file-tree`, `icon-picker`,
+  `empty-and-error-states`, `detail-panel`
 
 ## Known limits
 

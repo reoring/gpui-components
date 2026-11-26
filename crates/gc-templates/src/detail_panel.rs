@@ -9,10 +9,10 @@
 //! e.g. in a status bar). The application hides the panel, or replaces the object with
 //! [`DetailPanel::set_detail`] when the selection moves.
 //!
+//! # Use
+//!
 //! It is a block, not a page: put it beside a `live-table`, or make it the body view of the
 //! `master-detail` page, whose detail pane shows whatever view the application supplies.
-//!
-//! # Use
 //!
 //! ```ignore
 //! let detail = cx.new(|cx| DetailPanel::new(Detail {

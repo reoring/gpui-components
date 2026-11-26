@@ -9,13 +9,13 @@
 //! asks for a sort ([`LiveTableEvent::SortRequested`]) and the application sends rows already in
 //! that order.
 //!
+//! # Use
+//!
 //! Pick this template or `data-table-page` by where the rows live. `data-table-page` holds a few
 //! hundred plain rows itself and searches, sorts, pages and multi-selects them; it renders one
 //! page. This one is for rows that are many (thousands to hundreds of thousands), live (replaced
 //! while a person reads them) or sorted and filtered by the application: it reads them in place,
 //! scrolls instead of paging, and selects one row.
-//!
-//! # Use
 //!
 //! ```ignore
 //! let table = cx.new(|cx| {

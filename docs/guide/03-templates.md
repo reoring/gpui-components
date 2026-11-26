@@ -21,6 +21,7 @@ shows. [Getting Started](getting-started#add-a-template) walks through a complet
 |---|---|---|
 | `app-shell` | page | Shell |
 | `tab-strip` | block | Shell |
+| `nav-list` | block | Shell |
 | `settings-page` | page | Settings |
 | `profile-page` | page | Settings |
 | `shortcuts-page` | page | Settings |
@@ -30,6 +31,7 @@ shows. [Getting Started](getting-started#add-a-template) walks through a complet
 | `live-table` | page | Table |
 | `master-detail` | page | Table |
 | `detail-panel` | block | Table |
+| `connection-list` | page | Table |
 | `dashboard-page` | page | Dashboard |
 | `kanban-board` | page | Dashboard |
 | `sign-in-page` | page | Sign-in |
@@ -54,6 +56,14 @@ Two tables: `data-table-page` holds a few hundred rows itself and searches, sort
 multi-selects them. `live-table` reads rows the application owns and replaces, in place, draws
 only those in view (the same frame cost at a hundred thousand rows), and leaves sorting and
 filtering to the application.
+### Which sidebar
+
+For a sidebar, pick by what it holds. `nav-list` is a flat list of sections with icons and
+badges, a filter, collapsible sections, keyboard navigation and a compact icon-only form for a
+rail; it draws only the rows in view, so hundreds of items stay fast. The Kit's `Sidebar` is a
+stateless menu with nested sub-menus, a header and a footer, without filter or keyboard cursor:
+pick it for a short, fixed menu. `file-tree` is for a hierarchy of any depth whose rows are
+selected before they are opened.
 
 ## What a template gives you
 
@@ -129,3 +139,8 @@ application has: settings, sign-in, dashboard, data table, master-detail, kanban
 notifications, profile, and empty and error states. Two came back from Taillamp, a native
 Kubernetes UI built on this library: its virtualized live table (`live-table`) and its detail
 panel (`detail-panel`), with the Kubernetes domain dropped.
+interface pattern and dropped the domain. The other nine were written against the Kit for needs
+every application has: settings, sign-in, dashboard, data table, master-detail, kanban,
+notifications, profile, and empty and error states. A Kubernetes client built on this library
+returned its navigation list and connection list, and the title bar, rail, detail column and
+status message of `app-shell`.

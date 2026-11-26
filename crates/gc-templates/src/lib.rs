@@ -110,6 +110,8 @@ templates! {
     settings_form: "settings-form", "Settings form", Page, "Form";
     live_table: "live-table", "Live table", Page, "Table";
     detail_panel: "detail-panel", "Detail panel", Block, "Table";
+    nav_list: "nav-list", "Navigation list", Block, "Shell";
+    connection_list: "connection-list", "Connection list", Page, "Table";
 }
 
 #[cfg(test)]

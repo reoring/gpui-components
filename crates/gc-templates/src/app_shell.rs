@@ -1,15 +1,20 @@
-//! Application shell: the frame of a desktop application — a resizable left column of panels with
-//! collapsible headers, a main region, an optional resizable right column and a status bar with
-//! left and right items.
+//! Application shell: the frame of a desktop application — a title bar with a sidebar toggle, a
+//! product mark, a breadcrumb and the application's actions; a resizable left column of panels
+//! with collapsible headers that collapses away or to a navigation rail; a main region; an
+//! optional resizable right column (a detail view); and a status bar with left and right items
+//! and a transient message.
 //!
-//! The shell lays out views the application owns; it draws none of their content. Each panel is a
-//! [`Panel`] descriptor carrying its body as an `AnyView`, the main region is an `AnyView`, and
-//! the status bar shows [`StatusItem`]s. Columns are the Kit's resizable panels: drag a divider to
-//! resize a column or the panels stacked in it. A panel header's title collapses the panel to its
-//! header. A side column is shown while it has panels: to hide one (a Toggle Sidebar command),
-//! pass it an empty list with [`AppShell::set_panels`]; it comes back at the width it had.
-//! A panel body fills the panel below its header and paints over the column's sidebar fill only
-//! where it wants to.
+//! The shell lays out views the application owns and draws the chrome from plain data. Each panel
+//! is a [`Panel`] descriptor carrying its body as an `AnyView`; the main region, the rail and the
+//! title bar's actions are `AnyView`s; the product mark is a [`ProductMark`], the breadcrumb
+//! [`Crumb`]s, the status bar [`StatusItem`]s. The title bar is the Kit's `TitleBar`, and its
+//! first control is the Kit's sidebar toggle: it collapses the left column and brings it back at
+//! the width it had. Columns are the Kit's resizable panels: drag a divider to resize a column or
+//! the panels stacked in it. A panel header's title collapses the panel to its header; a panel
+//! with neither title nor actions has no header (a navigation list, a detail view that draws its
+//! own). A side column is shown while it has panels: to hide one (a View menu), pass it an empty
+//! list with [`AppShell::set_panels`]; it comes back at the width it had. A panel body fills the
+//! panel below its header and paints over the column's sidebar fill only where it wants to.
 //!
 //! # Use
 //!
@@ -22,58 +27,104 @@
 //!     body: cx.new(|cx| FileTree::new(cx)).into(), // any view
 //! };
 //! let shell = cx.new(|cx| AppShell::new(vec![files], editor.into(), Vec::new(), cx));
-//! shell.update(cx, |shell, cx| shell.set_status(left_items, right_items, cx));
+//! shell.update(cx, |shell, cx| {
+//!     shell.set_product(Some(ProductMark { name: "Notes".into(), icon: IconName::BookOpen }), cx);
+//!     shell.set_breadcrumb(vec![folder_crumb, document_crumb], cx);
+//!     shell.set_actions(Some(share_button.into()), cx);
+//!     shell.set_status(left_items, right_items, cx);
+//!     // The application decides; the template never looks at the platform. On macOS, with
+//!     // `TitleBar::window_options()`, the system draws the traffic lights over the title bar:
+//!     shell.set_traffic_light_inset(cfg!(target_os = "macos"), cx);
+//! });
+//! // A selection opens a detail view on the right; closing it passes an empty list:
+//! shell.update(cx, |shell, cx| shell.set_panels(Side::Right, vec![detail_panel], cx));
 //! cx.subscribe(&shell, |this, _, event: &AppShellEvent, cx| match event {
 //!     AppShellEvent::PanelAction { panel, action } => this.run(panel, action, cx),
 //!     AppShellEvent::StatusItemClicked(id) => this.status_clicked(id, cx),
 //!     AppShellEvent::PanelToggled { panel, collapsed } => this.save_layout(panel, *collapsed),
+//!     AppShellEvent::LeftColumnToggled { collapsed } => this.save_sidebar(*collapsed, cx),
+//!     AppShellEvent::ProductClicked => this.go_home(cx),
+//!     AppShellEvent::CrumbClicked(id) => this.go_to(id, cx),
 //! })
 //! .detach();
-//! // The shell is the window's root view, or fills a parent with a definite size.
 //! ```
 //!
-//! Kit components need the window's root to be the Kit's `Root`; `gpui_kit::open_window` sets
-//! that up. Icons are `gpui_kit::assets::IconName`s; those outside the Kit's default set need
+//! The shell is the window's root view, or fills a parent with a definite size. Open the window
+//! with `TitleBar::window_options()` so the title bar owns dragging and the window controls. Kit
+//! components need the window's root to be the Kit's `Root`; `gpui_kit::open_window` sets that
+//! up. Icons are `gpui_kit::assets::IconName`s; those outside the Kit's default set need
 //! `gpui_kit::assets::AllAssets` or an `AssetSource` that adds them.
 //!
 //! # Adapt
 //!
 //! - Panel bodies and the main region: the application's views. Bodies read best at the
 //!   shell's density: Kit `ListItem::new(id).text_sm()` rows in a `px_1().py_1()` column, and
-//!   centred `text_sm` muted text when there is nothing to list. To show or hide an optional
-//!   panel (a View menu), pass the new list to [`AppShell::set_panels`].
+//!   centred `text_sm` muted text when there is nothing to list. A sidebar of sections with a
+//!   filter is the `nav-list` template in a headless panel.
+//! - The title bar, left to right: room for the system's window controls as the application says
+//!   ([`AppShell::set_traffic_light_inset`]: `TRAFFIC_LIGHT_INSET`, else `TITLE_BAR_EDGE`), the
+//!   sidebar toggle (while the left column has panels), the product mark (pressing it emits
+//!   [`AppShellEvent::ProductClicked`]), the breadcrumb (every step but the last can be pressed)
+//!   and, at the end, the actions view. An application that keeps the system's title bar puts a
+//!   plain `h_flex` bar of the same children in place of the Kit `TitleBar`. The breadcrumb is
+//!   drawn here rather than with the Kit's `Breadcrumb`, whose items are labels only (no icon, no
+//!   id of the application's).
+//! - Collapsed left column: hidden, or with [`AppShell::set_rail`] a `RAIL_WIDTH` column showing
+//!   the rail view, e.g. the `nav-list` template switched to its compact form on
+//!   [`AppShellEvent::LeftColumnToggled`]. The same entity can be the left panel's body and the
+//!   rail: only one of them is drawn at a time.
+//! - Status items: short facts. [`StatusTone`] colours the icon; `Busy` replaces it with the
+//!   Kit's spinner. The message ([`AppShell::set_message`]) follows the left items until the
+//!   application clears it; the shell never times it out.
 //! - `LEFT_WIDTH`, `RIGHT_WIDTH`, `MIN_*`: the starting widths and the limits of a drag. The
 //!   shell keeps widths for as long as it lives; to restore them across runs, store the sizes
-//!   `on_resize` reads and start from them.
-//! - The window's title bar and menu bar stay outside the shell: put the Kit's `TitleBar` or
-//!   `AppMenuBar` above it when the application draws its own.
+//!   `on_resize` reads and [`AppShellEvent::LeftColumnToggled`], and start from them.
+//!
+//! # Keys
+//!
+//! The sidebar toggle, the panel actions and the clickable status items are Kit buttons: Tab
+//! reaches them, Enter or Space presses them. Panel titles, the product mark and the breadcrumb
+//! steps are pressed with the pointer or an assistive technology's press. The dividers are moved
+//! with the pointer. An application that binds a key to Toggle Sidebar calls
+//! [`AppShell::set_left_collapsed`].
 
 use std::ops::Range;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::sidebar::SidebarToggleButton;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, ResizablePanel, ResizableState, Sizable as _, h_flex, h_resizable,
-    resizable_panel, v_flex, v_resizable,
+    ActiveTheme as _, Icon, ResizablePanel, ResizableState, Sizable as _, TitleBar, h_flex,
+    h_resizable, resizable_panel, v_flex, v_resizable,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AnyView, AppContext as _, ClickEvent, Context, Div, ElementId, Entity,
-    EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, AnyView, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity,
+    EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 const LEFT_WIDTH: f32 = 240.;
 const RIGHT_WIDTH: f32 = 260.;
 const MIN_COLUMN_WIDTH: f32 = 160.;
 const MIN_MAIN_WIDTH: f32 = 320.;
+const RAIL_WIDTH: f32 = 48.;
 const HEADER_HEIGHT: f32 = 30.;
 /// A collapsed panel: its header and the panel's bottom border.
 const COLLAPSED_HEIGHT: f32 = HEADER_HEIGHT + 1.;
 const MIN_PANEL_HEIGHT: f32 = 80.;
+/// The room the title bar leaves for window controls the system draws over the window.
+const TRAFFIC_LIGHT_INSET: f32 = 78.;
+/// The title bar's start padding when there is no such room.
+const TITLE_BAR_EDGE: f32 = 8.;
+const MARK_SIZE: f32 = 20.;
+const HIDE_SIDEBAR: &str = "Hide sidebar";
+const SHOW_SIDEBAR: &str = "Show sidebar";
 
-/// One panel of a side column. `id` must be unique in the shell.
+/// One panel of a side column. `id` must be unique in the shell. A panel with an empty `title`
+/// and no `actions` is headless: its body fills the panel and it cannot be collapsed.
 pub struct Panel {
     pub id: SharedString,
     pub title: SharedString,
@@ -84,6 +135,17 @@ pub struct Panel {
     pub body: AnyView,
 }
 
+impl Panel {
+    fn headless(&self) -> bool {
+        self.title.is_empty() && self.actions.is_empty()
+    }
+
+    /// Collapsed to its header; a headless panel never is.
+    fn folded(&self) -> bool {
+        self.collapsed && !self.headless()
+    }
+}
+
 /// An icon button in a panel header; a click emits [`AppShellEvent::PanelAction`].
 #[derive(Clone)]
 pub struct PanelAction {
@@ -92,14 +154,46 @@ pub struct PanelAction {
     pub tooltip: SharedString,
 }
 
-/// One status bar item. A clickable item is a button and emits
-/// [`AppShellEvent::StatusItemClicked`]; an empty `text` with an icon is an icon button.
+/// One status bar item; `id` is unique among the items and the message. A clickable item is a
+/// button and emits [`AppShellEvent::StatusItemClicked`]; an empty `text` with an icon is an icon
+/// button, named by its `id` for assistive technologies.
 #[derive(Clone)]
 pub struct StatusItem {
     pub id: SharedString,
     pub text: SharedString,
     pub icon: Option<IconName>,
+    pub tone: StatusTone,
     pub clickable: bool,
+}
+
+/// How a status item's icon is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StatusTone {
+    /// The icon in the status bar's text colour.
+    #[default]
+    Normal,
+    Success,
+    Warning,
+    Danger,
+    /// Work in progress: the Kit's spinner in place of the icon.
+    Busy,
+}
+
+/// The product at the start of the title bar: its icon on the theme's primary fill, then its
+/// name. Pressing it emits [`AppShellEvent::ProductClicked`].
+#[derive(Clone)]
+pub struct ProductMark {
+    pub name: SharedString,
+    pub icon: IconName,
+}
+
+/// One step of the breadcrumb, e.g. a folder, then a document. `id` is the application's and
+/// comes back in [`AppShellEvent::CrumbClicked`].
+#[derive(Clone)]
+pub struct Crumb {
+    pub id: SharedString,
+    pub text: SharedString,
+    pub icon: Option<IconName>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,6 +214,14 @@ pub enum AppShellEvent {
         action: SharedString,
     },
     StatusItemClicked(SharedString),
+    /// The sidebar toggle was pressed; the left column is now collapsed or shown.
+    LeftColumnToggled {
+        collapsed: bool,
+    },
+    /// The product mark was pressed.
+    ProductClicked,
+    /// A breadcrumb step other than the last was pressed.
+    CrumbClicked(SharedString),
 }
 
 struct Column {
@@ -131,12 +233,27 @@ struct Column {
     stack_for: Vec<bool>,
 }
 
+/// Which side columns take part in the resizable group with the main region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Shown {
+    left: bool,
+    right: bool,
+}
+
 pub struct AppShell {
     left: Column,
     right: Column,
     main: AnyView,
     status: (Vec<StatusItem>, Vec<StatusItem>),
-    /// The Kit state of the columns; rebuilt when a side column appears or goes.
+    message: Option<StatusItem>,
+    product: Option<ProductMark>,
+    crumbs: Vec<Crumb>,
+    actions: Option<AnyView>,
+    rail: Option<AnyView>,
+    left_collapsed: bool,
+    traffic_light_inset: bool,
+    /// The Kit state of the columns; rebuilt when a side column appears or goes, so the columns
+    /// start at the kept widths.
     columns: Entity<ResizableState>,
 }
 
@@ -156,17 +273,26 @@ impl AppShell {
             right: column(right, RIGHT_WIDTH),
             main,
             status: (Vec::new(), Vec::new()),
+            message: None,
+            product: None,
+            crumbs: Vec::new(),
+            actions: None,
+            rail: None,
+            left_collapsed: false,
+            traffic_light_inset: false,
             columns: cx.new(|_| ResizableState::default()),
         }
     }
 
     pub fn set_panels(&mut self, side: Side, panels: Vec<Panel>, cx: &mut Context<Self>) {
-        let column = self.column_mut(side);
-        let appears = column.panels.is_empty() != panels.is_empty();
-        column.panels = panels;
-        if appears {
-            self.columns = cx.new(|_| ResizableState::default());
-        }
+        let before = self.shown();
+        self.column_mut(side).panels = panels;
+        self.relayout(before, cx);
+        cx.notify();
+    }
+
+    pub fn set_main(&mut self, main: AnyView, cx: &mut Context<Self>) {
+        self.main = main;
         cx.notify();
     }
 
@@ -178,6 +304,73 @@ impl AppShell {
     ) {
         self.status = (left, right);
         cx.notify();
+    }
+
+    /// Shows a transient message after the left status items, or clears it. The shell keeps it
+    /// until the application replaces or clears it.
+    pub fn set_message(&mut self, message: Option<StatusItem>, cx: &mut Context<Self>) {
+        self.message = message;
+        cx.notify();
+    }
+
+    /// The product mark at the start of the title bar; `None` draws none.
+    pub fn set_product(&mut self, product: Option<ProductMark>, cx: &mut Context<Self>) {
+        self.product = product;
+        cx.notify();
+    }
+
+    /// The breadcrumb after the product mark, outermost first; empty draws none.
+    pub fn set_breadcrumb(&mut self, crumbs: Vec<Crumb>, cx: &mut Context<Self>) {
+        self.crumbs = crumbs;
+        cx.notify();
+    }
+
+    /// The application's controls at the end of the title bar; `None` draws none.
+    pub fn set_actions(&mut self, actions: Option<AnyView>, cx: &mut Context<Self>) {
+        self.actions = actions;
+        cx.notify();
+    }
+
+    /// Leaves `TRAFFIC_LIGHT_INSET` at the start of the title bar for window controls the system
+    /// draws over the window (macOS with a transparent title bar), or starts the title bar at
+    /// `TITLE_BAR_EDGE`, which is the default.
+    pub fn set_traffic_light_inset(&mut self, inset: bool, cx: &mut Context<Self>) {
+        self.traffic_light_inset = inset;
+        cx.notify();
+    }
+
+    /// The view a collapsed left column leaves in a `RAIL_WIDTH` column; `None` hides the
+    /// collapsed column entirely.
+    pub fn set_rail(&mut self, rail: Option<AnyView>, cx: &mut Context<Self>) {
+        self.rail = rail;
+        cx.notify();
+    }
+
+    /// Collapses or shows the left column without emitting an event. It comes back at the width
+    /// it had.
+    pub fn set_left_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        if self.left_collapsed == collapsed {
+            return;
+        }
+        let before = self.shown();
+        self.left_collapsed = collapsed;
+        self.relayout(before, cx);
+        cx.notify();
+    }
+
+    fn shown(&self) -> Shown {
+        Shown {
+            left: !self.left.panels.is_empty() && !self.left_collapsed,
+            right: !self.right.panels.is_empty(),
+        }
+    }
+
+    /// A fresh column state when a side column came or went, so the columns start at the kept
+    /// widths.
+    fn relayout(&mut self, before: Shown, cx: &mut Context<Self>) {
+        if self.shown() != before {
+            self.columns = cx.new(|_| ResizableState::default());
+        }
     }
 
     fn column(&self, side: Side) -> &Column {
@@ -202,71 +395,188 @@ impl AppShell {
         cx.notify();
     }
 
+    fn toggle_left(&mut self, cx: &mut Context<Self>) {
+        let collapsed = !self.left_collapsed;
+        self.set_left_collapsed(collapsed, cx);
+        cx.emit(AppShellEvent::LeftColumnToggled { collapsed });
+    }
+
     /// Keep the widths a divider drag settled on, so a hidden column comes back at them.
-    fn remember_widths(&mut self, sizes: &[Pixels]) {
-        if !self.left.panels.is_empty() {
-            self.left.width = sizes.first().copied().unwrap_or(self.left.width);
+    fn remember_widths(&mut self, shown: Shown, sizes: &[Pixels]) {
+        let (left, right) = side_widths(shown, sizes);
+        if let Some(width) = left {
+            self.left.width = width;
         }
-        if !self.right.panels.is_empty() {
-            self.right.width = sizes.last().copied().unwrap_or(self.right.width);
+        if let Some(width) = right {
+            self.right.width = width;
         }
+    }
+
+    fn render_title_bar(&self, cx: &mut Context<Self>) -> TitleBar {
+        let inset = px(if self.traffic_light_inset {
+            TRAFFIC_LIGHT_INSET
+        } else {
+            TITLE_BAR_EDGE
+        });
+        let toggle = (!self.left.panels.is_empty()).then(|| {
+            let label = if self.left_collapsed {
+                SHOW_SIDEBAR
+            } else {
+                HIDE_SIDEBAR
+            };
+            SidebarToggleButton::new()
+                .collapsed(self.left_collapsed)
+                .accessibility_label(label)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_left(cx)))
+        });
+        let product = self
+            .product
+            .as_ref()
+            .map(|product| product_mark(product, cx));
+        let crumbs = self.render_breadcrumb(cx);
+        TitleBar::new().pl(inset).child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .gap_1()
+                .children(toggle)
+                .children(product)
+                .children(crumbs)
+                .child(div().flex_1().min_w_0())
+                .children(
+                    self.actions
+                        .clone()
+                        .map(|actions| h_flex().flex_shrink_0().h_full().pr_2().child(actions)),
+                ),
+        )
+    }
+
+    /// The steps, each after a chevron; the last is where the window is and cannot be pressed.
+    fn render_breadcrumb(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.crumbs.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        let (muted, foreground, hover, radius) = (
+            theme.muted_foreground,
+            theme.foreground,
+            theme.secondary_hover,
+            theme.radius,
+        );
+        let last = self.crumbs.len() - 1;
+        let steps = self.crumbs.iter().enumerate().map(|(ix, crumb)| {
+            let step = h_flex()
+                .id(("app-shell-crumb", ix))
+                .accessibility_id(SharedString::from(format!("shell.crumb.{}", crumb.id)))
+                .aria_label(crumb.text.clone())
+                .min_w_0()
+                .gap_1p5()
+                .px_1p5()
+                .py_0p5()
+                .rounded(radius)
+                .children(
+                    crumb
+                        .icon
+                        .map(|icon| Icon::new(icon).xsmall().text_color(muted)),
+                )
+                .child(div().truncate().child(crumb.text.clone()));
+            let step = if ix == last {
+                step.role(Role::Label)
+                    .text_color(foreground)
+                    .font_weight(FontWeight::MEDIUM)
+            } else {
+                let id = crumb.id.clone();
+                step.role(Role::Link)
+                    .text_color(muted)
+                    .cursor_pointer()
+                    .hover(move |step| step.bg(hover).text_color(foreground))
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(AppShellEvent::CrumbClicked(id.clone()));
+                    }))
+            };
+            h_flex()
+                .min_w_0()
+                .gap_0p5()
+                .child(Icon::new(IconName::ChevronRight).xsmall().text_color(muted))
+                .child(step)
+        });
+        Some(
+            h_flex()
+                .id("app-shell-breadcrumb")
+                .role(Role::Navigation)
+                .aria_label("Breadcrumb")
+                .min_w_0()
+                .gap_0p5()
+                .text_sm()
+                .children(steps)
+                .into_any_element(),
+        )
     }
 
     fn render_panel(&self, side: Side, ix: usize, cx: &mut Context<Self>) -> Div {
         let panel = &self.column(side).panels[ix];
         let theme = cx.theme();
-        let chevron = if panel.collapsed {
-            IconName::ChevronRight
-        } else {
-            IconName::ChevronDown
-        };
-        let actions = panel.actions.iter().map(|action| {
-            let (panel, id) = (panel.id.clone(), action.id.clone());
-            Button::new(SharedString::from(format!("{panel}-{id}")))
-                .ghost()
-                .xsmall()
-                .icon(action.icon)
-                .tooltip(action.tooltip.clone())
-                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                    cx.emit(AppShellEvent::PanelAction {
-                        panel: panel.clone(),
-                        action: id.clone(),
-                    })
-                }))
+        let folded = panel.folded();
+        let header = (!panel.headless()).then(|| {
+            let chevron = if folded {
+                IconName::ChevronRight
+            } else {
+                IconName::ChevronDown
+            };
+            let actions = panel.actions.iter().map(|action| {
+                let (panel, id) = (panel.id.clone(), action.id.clone());
+                Button::new(SharedString::from(format!("{panel}-{id}")))
+                    .ghost()
+                    .xsmall()
+                    .icon(action.icon)
+                    .tooltip(action.tooltip.clone())
+                    .accessibility_label(action.tooltip.clone())
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(AppShellEvent::PanelAction {
+                            panel: panel.clone(),
+                            action: id.clone(),
+                        })
+                    }))
+            });
+            h_flex()
+                .h(px(HEADER_HEIGHT))
+                .flex_shrink_0()
+                .gap_1()
+                .pl_2()
+                .pr_1()
+                .bg(theme.tab_bar)
+                .when(!folded, |el| el.border_b_1())
+                .border_color(theme.border)
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(
+                    h_flex()
+                        .id(SharedString::from(format!("panel-title-{}", panel.id)))
+                        .role(Role::Button)
+                        .accessibility_id(SharedString::from(format!("shell.panel.{}", panel.id)))
+                        .aria_label(panel.title.clone())
+                        .aria_expanded(!folded)
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .gap_1()
+                        .cursor_pointer()
+                        .child(Icon::new(chevron).xsmall())
+                        .child(div().min_w_0().truncate().child(panel.title.clone()))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.toggle_panel(side, ix, cx)
+                        })),
+                )
+                .children(actions)
         });
-        let header = h_flex()
-            .h(px(HEADER_HEIGHT))
-            .flex_shrink_0()
-            .gap_1()
-            .pl_2()
-            .pr_1()
-            .bg(theme.tab_bar)
-            .when(!panel.collapsed, |el| el.border_b_1())
-            .border_color(theme.border)
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(
-                h_flex()
-                    .id(SharedString::from(format!("panel-title-{}", panel.id)))
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .gap_1()
-                    .cursor_pointer()
-                    .child(Icon::new(chevron).xsmall())
-                    .child(div().min_w_0().truncate().child(panel.title.clone()))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.toggle_panel(side, ix, cx)
-                    })),
-            )
-            .children(actions);
         // The status bar draws the line under a column's last panel.
         let last = ix + 1 == self.column(side).panels.len();
         let element = v_flex()
             .when(!last, |el| el.border_b_1())
             .border_color(theme.border)
-            .child(header);
-        if panel.collapsed {
+            .children(header);
+        if folded {
             element.flex_none()
         } else {
             element
@@ -278,20 +588,20 @@ impl AppShell {
 
     /// A side column: its panels, with a Kit divider between expanded ones.
     fn render_column(&mut self, side: Side, cx: &mut Context<Self>) -> AnyElement {
-        let collapsed: Vec<bool> = self
+        let folded: Vec<bool> = self
             .column(side)
             .panels
             .iter()
-            .map(|p| p.collapsed)
+            .map(Panel::folded)
             .collect();
-        if self.column(side).stack_for != collapsed {
+        if self.column(side).stack_for != folded {
             let column = self.column_mut(side);
             column.stack = cx.new(|_| ResizableState::default());
-            column.stack_for = collapsed.clone();
+            column.stack_for = folded.clone();
         }
-        let groups = stack_members(&collapsed);
+        let groups = stack_members(&folded);
         let body = if groups.len() < 2 {
-            let panels: Vec<Div> = (0..collapsed.len())
+            let panels: Vec<Div> = (0..folded.len())
                 .map(|ix| self.render_panel(side, ix, cx))
                 .collect();
             v_flex().size_full().children(panels).into_any_element()
@@ -328,28 +638,145 @@ impl AppShell {
             .child(self.render_column(side, cx))
     }
 
-    fn status_item(&self, item: &StatusItem, cx: &mut Context<Self>) -> AnyElement {
+    /// The rail a collapsed left column leaves, when the application gave one.
+    fn render_rail(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let rail = self.rail.clone().filter(|_| {
+            self.left_collapsed && !self.left.panels.is_empty()
+        })?;
+        let theme = cx.theme();
+        Some(
+            div()
+                .w(px(RAIL_WIDTH))
+                .h_full()
+                .flex_shrink_0()
+                .bg(theme.sidebar)
+                .border_r_1()
+                .border_color(theme.sidebar_border)
+                .child(rail),
+        )
+    }
+
+    fn status_item(&self, item: &StatusItem, message: bool, cx: &mut Context<Self>) -> AnyElement {
+        let name = if item.text.is_empty() {
+            item.id.clone()
+        } else {
+            item.text.clone()
+        };
         if item.clickable {
             let id = item.id.clone();
-            Button::new(ElementId::from(item.id.clone()))
+            let button = Button::new(ElementId::from(item.id.clone()))
                 .ghost()
                 .xsmall()
+                .accessibility_label(name)
                 .when(!item.text.is_empty(), |button| {
                     button.label(item.text.clone())
-                })
-                .when_some(item.icon, |button, icon| button.icon(icon))
+                });
+            let button = match (item.tone, item.icon) {
+                (StatusTone::Busy, _) => button.icon(Spinner::new()),
+                (tone, Some(icon)) => button.icon(status_icon(icon, tone, cx)),
+                (_, None) => button,
+            };
+            return button
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                     cx.emit(AppShellEvent::StatusItemClicked(id.clone()))
                 }))
-                .into_any_element()
-        } else {
-            h_flex()
-                .gap_1()
-                .when_some(item.icon, |el, icon| el.child(Icon::new(icon).xsmall()))
-                .child(item.text.clone())
-                .into_any_element()
+                .into_any_element();
         }
+        let mark = match (item.tone, item.icon) {
+            (StatusTone::Busy, _) => Some(Spinner::new().xsmall().into_any_element()),
+            (tone, Some(icon)) => Some(status_icon(icon, tone, cx).into_any_element()),
+            (_, None) => None,
+        };
+        h_flex()
+            .id(ElementId::from(item.id.clone()))
+            .role(if message { Role::Status } else { Role::Label })
+            .aria_label(name)
+            .min_w_0()
+            .gap_1()
+            .when(message, |el| el.text_color(cx.theme().foreground))
+            .children(mark)
+            .child(div().truncate().child(item.text.clone()))
+            .into_any_element()
     }
+
+    fn render_status(&self, cx: &mut Context<Self>) -> StatusBar {
+        let (left, right) = &self.status;
+        let bar = left
+            .iter()
+            .chain(self.message.as_ref())
+            .enumerate()
+            .fold(StatusBar::new(), |bar, (ix, item)| {
+                bar.left(self.status_item(item, ix == left.len(), cx))
+            });
+        right.iter().fold(bar, |bar, item| {
+            bar.right(self.status_item(item, false, cx))
+        })
+    }
+}
+
+/// A status item's icon in its tone's colour; `Normal` keeps the status bar's text colour.
+fn status_icon(icon: IconName, tone: StatusTone, cx: &App) -> Icon {
+    let theme = cx.theme();
+    let color = match tone {
+        StatusTone::Normal | StatusTone::Busy => None,
+        StatusTone::Success => Some(theme.success),
+        StatusTone::Warning => Some(theme.warning),
+        StatusTone::Danger => Some(theme.danger),
+    };
+    Icon::new(icon)
+        .xsmall()
+        .when_some(color, |icon, color| icon.text_color(color))
+}
+
+/// The product's icon on the primary fill and its name; pressing it emits
+/// [`AppShellEvent::ProductClicked`].
+fn product_mark(product: &ProductMark, cx: &mut Context<AppShell>) -> AnyElement {
+    let theme = cx.theme();
+    let hover = theme.secondary_hover;
+    h_flex()
+        .id("app-shell-product")
+        .role(Role::Button)
+        .accessibility_id("shell.product")
+        .aria_label(product.name.clone())
+        .flex_shrink_0()
+        .gap_2()
+        .pl_1()
+        .pr_1p5()
+        .py_0p5()
+        .rounded(theme.radius)
+        .cursor_pointer()
+        .hover(move |mark| mark.bg(hover))
+        .child(
+            h_flex()
+                .size(px(MARK_SIZE))
+                .justify_center()
+                .rounded(theme.radius)
+                .bg(theme.primary)
+                .child(
+                    Icon::new(product.icon)
+                        .xsmall()
+                        .text_color(theme.primary_foreground),
+                ),
+        )
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(product.name.clone()),
+        )
+        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(AppShellEvent::ProductClicked)))
+        .into_any_element()
+}
+
+/// The widths a divider drag settled on for the shown side columns: the left column is the
+/// group's first member and the right column its last, the main region between them.
+fn side_widths(shown: Shown, sizes: &[Pixels]) -> (Option<Pixels>, Option<Pixels>) {
+    let left = shown.left.then(|| sizes.first().copied()).flatten();
+    let right = match sizes {
+        [_, .., last] if shown.right => Some(*last),
+        _ => None,
+    };
+    (left, right)
 }
 
 /// The Kit resizable members of a panel stack, as ranges of panel indices: one per expanded panel,
@@ -371,9 +798,9 @@ fn stack_members(collapsed: &[bool]) -> Vec<Range<usize>> {
 impl Render for AppShell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = cx.entity().downgrade();
-        let (has_left, has_right) = (!self.left.panels.is_empty(), !self.right.panels.is_empty());
-        let left = has_left.then(|| self.side_column(Side::Left, cx));
-        let right = has_right.then(|| self.side_column(Side::Right, cx));
+        let shown = self.shown();
+        let left = shown.left.then(|| self.side_column(Side::Left, cx));
+        let right = shown.right.then(|| self.side_column(Side::Right, cx));
         let main = resizable_panel()
             .size(px(MIN_MAIN_WIDTH))
             .size_range(px(MIN_MAIN_WIDTH)..Pixels::MAX)
@@ -385,23 +812,26 @@ impl Render for AppShell {
             .on_resize(move |state, _, cx| {
                 let sizes = state.read(cx).sizes().clone();
                 shell
-                    .update(cx, |this, _| this.remember_widths(&sizes))
+                    .update(cx, |this, _| this.remember_widths(shown, &sizes))
                     .ok();
             });
-        let (left_items, right_items) = self.status.clone();
-        let status = left_items.iter().fold(StatusBar::new(), |bar, item| {
-            bar.left(self.status_item(item, cx))
-        });
-        let status = right_items
-            .iter()
-            .fold(status, |bar, item| bar.right(self.status_item(item, cx)));
+        let title_bar = self.render_title_bar(cx);
+        let rail = self.render_rail(cx);
+        let status = self.render_status(cx);
 
         let theme = cx.theme();
         v_flex()
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(div().flex_1().min_h_0().child(columns))
+            .child(title_bar)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .children(rail)
+                    .child(div().flex_1().min_w_0().h_full().child(columns)),
+            )
             .child(status)
     }
 }
@@ -409,7 +839,8 @@ impl Render for AppShell {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: the glob would bring in GPUI's `test` attribute in place of the built-in one.
-    use super::stack_members;
+    use super::{Shown, side_widths, stack_members};
+    use gpui_kit::px;
 
     #[test]
     fn collapsed_panels_join_the_expanded_panel_before_them() {
@@ -428,5 +859,46 @@ mod tests {
             [] as [std::ops::Range<usize>; 0]
         );
         assert_eq!(stack_members(&[]), [] as [std::ops::Range<usize>; 0]);
+    }
+
+    #[test]
+    fn side_widths_are_the_ends_of_the_group_for_the_shown_columns_only() {
+        let sizes = [px(240.), px(600.), px(300.)];
+        let both = Shown {
+            left: true,
+            right: true,
+        };
+        assert_eq!(side_widths(both, &sizes), (Some(px(240.)), Some(px(300.))));
+        let right_only = Shown {
+            left: false,
+            right: true,
+        };
+        assert_eq!(
+            side_widths(right_only, &[px(600.), px(300.)]),
+            (None, Some(px(300.)))
+        );
+        let left_only = Shown {
+            left: true,
+            right: false,
+        };
+        assert_eq!(
+            side_widths(left_only, &[px(240.), px(600.)]),
+            (Some(px(240.)), None)
+        );
+        let none = Shown {
+            left: false,
+            right: false,
+        };
+        assert_eq!(side_widths(none, &[px(900.)]), (None, None));
+    }
+
+    #[test]
+    fn without_a_main_region_reported_no_width_is_taken() {
+        let both = Shown {
+            left: true,
+            right: true,
+        };
+        assert_eq!(side_widths(both, &[]), (None, None));
+        assert_eq!(side_widths(both, &[px(240.)]), (Some(px(240.)), None));
     }
 }
