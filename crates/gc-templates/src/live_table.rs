@@ -25,6 +25,7 @@
 //!     LiveTableEvent::SortRequested { column, direction } => this.sort(*column, *direction, cx),
 //!     LiveTableEvent::RowSelected { id } => this.show_details(id.clone(), cx),
 //!     LiveTableEvent::SelectionCleared => this.hide_details(cx),
+//!     LiveTableEvent::RowActivated { id } => this.open(id.clone(), cx),
 //! })
 //! .detach();
 //! // New data: swap the source (O(1)); the scroll position and the selection stay.
@@ -130,8 +131,10 @@
 //!
 //! Click a row to select it; Up and Down move the selection, Home and End go to the first and
 //! last row, Page Up and Page Down move by a page, Escape clears the selection. The selection
-//! stops at either end. Click a header to ask for the next sort order; the sorted column shows
-//! an arrow. Drag the edge between two headers to resize the column on its left.
+//! stops at either end. Enter on the selected row, or a double click on a row, activates it
+//! ([`LiveTableEvent::RowActivated`]): the application opens what the row stands for. Click a
+//! header to ask for the next sort order; the sorted column shows an arrow. Drag the edge
+//! between two headers to resize the column on its left.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -148,10 +151,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, Edges, Entity, EventEmitter, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role, ScrollStrategy,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, TextRun,
-    WeakEntity, Window, container_query, div, font, px, rems,
+    AnyElement, App, AppContext as _, Context, Div, Edges, Entity, EventEmitter, Focusable as _,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke,
+    ParentElement as _, Pixels, Render, Role, ScrollStrategy, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TextRun, WeakEntity, Window,
+    container_query, div, font, px, rems,
 };
 
 /// The border of the frame around the table's columns, on either side.
@@ -342,6 +346,8 @@ pub enum LiveTableEvent {
     RowSelected { id: SharedString },
     /// Escape cleared the selection.
     SelectionCleared,
+    /// Enter on the selected row, or a double click on a row: open the row with this id.
+    RowActivated { id: SharedString },
 }
 
 /// Numbers and ages are flush right, so their digits and units line up; text is flush left.
@@ -396,6 +402,16 @@ pub fn newly_selected(
     }
     let id = rows.row_id(row);
     (selected != Some(id.as_ref())).then_some(id)
+}
+
+/// The id a double click on row `row` activates: `None` when the row is out of range.
+pub fn activated_row(row: usize, rows: &dyn RowSource) -> Option<SharedString> {
+    (row < rows.len()).then(|| rows.row_id(row))
+}
+
+/// Whether `keystroke` activates the selected row: Enter without a modifier.
+pub fn activates(keystroke: &Keystroke) -> bool {
+    keystroke.key == "enter" && !keystroke.modifiers.modified()
 }
 
 /// Whether two column lists name the same columns in the same order.
@@ -944,6 +960,13 @@ impl LiveTable {
         });
     }
 
+    /// Give the table the keyboard focus, e.g. when the page that holds it is shown again: the
+    /// keys of `# Keys` reach it at once.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        let handle = self.state.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+    }
+
     fn on_table_event(
         &mut self,
         state: Entity<TableState<Rows>>,
@@ -968,6 +991,12 @@ impl LiveTable {
                     cx.emit(LiveTableEvent::SelectionCleared);
                 }
             }
+            TableEvent::DoubleClickedRow(row) => {
+                let source = state.read(cx).delegate().source.clone();
+                if let Some(id) = activated_row(*row, source.as_ref()) {
+                    cx.emit(LiveTableEvent::RowActivated { id });
+                }
+            }
             TableEvent::ColumnWidthsChanged(widths) => {
                 let reported: Vec<f32> = widths.iter().map(|width| f32::from(*width)).collect();
                 state.update(cx, |state, cx| {
@@ -982,6 +1011,18 @@ impl LiveTable {
             _ => {}
         }
     }
+
+    /// Enter on the selected row activates it; any other key goes on to the Kit's table.
+    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self
+            .selected
+            .clone()
+            .filter(|_| activates(&event.keystroke))
+        {
+            cx.stop_propagation();
+            cx.emit(LiveTableEvent::RowActivated { id });
+        }
+    }
 }
 
 impl Render for LiveTable {
@@ -993,6 +1034,8 @@ impl Render for LiveTable {
             .role(Role::Table)
             .aria_label(self.label.clone())
             .size_full()
+            // Key events reach the table's own element first; Enter is not one of its keys.
+            .on_key_down(cx.listener(Self::on_key_down))
             // The table is built once its width is known, so the frame that draws it fits the
             // columns to that width. Fitting costs a pass over the columns, not over the rows.
             // Never while an edge is dragged: the Kit's table holds that width until release.
@@ -1424,12 +1467,12 @@ mod tests {
     use super::{
         Align, CELL_PADDING_X, ColumnKind, ColumnSpec, LAST_PADDING_RIGHT, Restore, RowSource,
         SKELETON_BAR_MIN, SKELETON_NUMBER_MAX, SKELETON_TEXT_MAX, SortDirection, TextTone, Tone,
-        ToneMarks, align, column_width, content_width, drag_edge, drag_minimum, dragged,
-        fit_widths, mark_toned, may_be_cut, natural_width, newly_selected, next_sort,
-        restore_selection, same_titles, settle_hint, settle_hints, skeleton_bar, text_minimum,
-        title_width, tone_marks,
+        ToneMarks, activated_row, activates, align, column_width, content_width, drag_edge,
+        drag_minimum, dragged, fit_widths, mark_toned, may_be_cut, natural_width, newly_selected,
+        next_sort, restore_selection, same_titles, settle_hint, settle_hints, skeleton_bar,
+        text_minimum, title_width, tone_marks,
     };
-    use gpui_kit::SharedString;
+    use gpui_kit::{Keystroke, SharedString};
 
     /// Rows `0..len` whose id is `id-<n>`; `shift` moves every row down, as a row inserted
     /// above them would.
@@ -1641,6 +1684,19 @@ mod tests {
         assert_eq!(newly_selected(Some("id-1"), 2, &rows), Some("id-2".into()));
         assert_eq!(newly_selected(Some("id-2"), 2, &rows), None);
         assert_eq!(newly_selected(None, 5, &rows), None);
+    }
+
+    #[test]
+    fn enter_alone_activates_and_a_double_click_activates_a_row_in_range() {
+        let key = |text: &str| activates(&Keystroke::parse(text).unwrap());
+        assert!(key("enter"));
+        assert!(!key("shift-enter"));
+        assert!(!key("ctrl-enter"));
+        assert!(!key("space"));
+        assert!(!key("escape"));
+        let rows = Numbered { len: 5, shift: 0 };
+        assert_eq!(activated_row(4, &rows), Some("id-4".into()));
+        assert_eq!(activated_row(5, &rows), None);
     }
 
     #[test]

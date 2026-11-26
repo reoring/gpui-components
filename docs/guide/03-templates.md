@@ -55,7 +55,8 @@ The kind says how a template is mounted:
 Two tables: `data-table-page` holds a few hundred rows itself and searches, sorts, pages and
 multi-selects them. `live-table` reads rows the application owns and replaces, in place, draws
 only those in view (the same frame cost at a hundred thousand rows), and leaves sorting and
-filtering to the application.
+filtering to the application; Enter on the selected row or a double click asks the application
+to open the row (`RowActivated`).
 ### Which sidebar
 
 For a sidebar, pick by what it holds. `nav-list` is a flat list of sections with icons and

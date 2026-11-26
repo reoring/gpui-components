@@ -2,7 +2,9 @@
 //! ascending arrow), with the fourth job selected. The Status column carries a status dot, and
 //! the columns follow the content hints the source reports: Steps and Attempts stay narrow.
 //! Click a header: this example sorts the jobs as asked and hands the table the sorted rows and
-//! columns. The line under the table names the selected job; Escape clears the selection.
+//! columns. The line under the table names the selected job; Escape clears the selection. Enter
+//! on the selected job, or a double click on a job, activates it: the line then also names the
+//! job last opened, where an application would open the job's page.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -219,6 +221,8 @@ fn columns(sort: Sort) -> Vec<ColumnSpec> {
 struct LiveTableDemo {
     table: Entity<LiveTable>,
     selected: Option<SharedString>,
+    /// The job last activated (Enter or a double click).
+    opened: Option<SharedString>,
     _events: Subscription,
 }
 
@@ -250,12 +254,14 @@ impl LiveTableDemo {
                 }
                 LiveTableEvent::RowSelected { id } => this.selected = Some(id.clone()),
                 LiveTableEvent::SelectionCleared => this.selected = None,
+                LiveTableEvent::RowActivated { id } => this.opened = Some(id.clone()),
             }
             cx.notify();
         });
         Self {
             table,
             selected: Some(selected),
+            opened: None,
             _events,
         }
     }
@@ -263,10 +269,14 @@ impl LiveTableDemo {
 
 impl Render for LiveTableDemo {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let caption: SharedString = match self.selected.as_deref().and_then(job_by_id) {
-            Some(job) => format!("Selected: {}", job.name).into(),
-            None => "No job selected".into(),
+        let mut caption = match self.selected.as_deref().and_then(job_by_id) {
+            Some(job) => format!("Selected: {}", job.name),
+            None => "No job selected".to_owned(),
         };
+        if let Some(job) = self.opened.as_deref().and_then(job_by_id) {
+            caption.push_str(&format!(" · Opened: {}", job.name));
+        }
+        let caption = SharedString::from(caption);
         stage(cx).child(
             v_flex()
                 .size_full()
