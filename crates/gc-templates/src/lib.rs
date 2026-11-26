@@ -112,6 +112,9 @@ templates! {
     detail_panel: "detail-panel", "Detail panel", Block, "Table";
     nav_list: "nav-list", "Navigation list", Block, "Shell";
     connection_list: "connection-list", "Connection list", Page, "Table";
+    list_toolbar: "list-toolbar", "List toolbar", Block, "Table";
+    page_header: "page-header", "Page header", Block, "Content";
+    theme_menu: "theme-menu", "Theme menu", Block, "Settings";
 }
 
 #[cfg(test)]
