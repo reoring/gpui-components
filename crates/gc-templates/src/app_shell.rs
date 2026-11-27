@@ -1,28 +1,31 @@
 //! Application shell: the frame of a desktop application — a title bar with a sidebar toggle, a
 //! product mark, a breadcrumb, a search trigger and the application's actions; a resizable left
 //! column of panels with collapsible headers that collapses away or to a navigation rail; a main
-//! region; an optional resizable right column (a detail view); and a status bar with left and
-//! right items and a transient message.
+//! region; an optional resizable right column (a detail view); an optional resizable bottom
+//! region under the main region (logs, terminals); and a status bar with left and right items and
+//! a transient message.
 //!
 //! The shell lays out views the application owns and draws the chrome from plain data. Each panel
 //! is a [`Panel`] descriptor carrying its body as an `AnyView`; the main region, the rail and the
 //! title bar's actions are `AnyView`s; the product mark is a [`ProductMark`], the breadcrumb
 //! [`Crumb`]s, the search trigger a [`SearchTrigger`], the status bar [`StatusItem`]s. The title
 //! bar is the Kit's `TitleBar`, and its first control is the Kit's sidebar toggle: it collapses
-//! the left column and brings it back at the width it had. Columns are the Kit's resizable
-//! panels: drag a divider to resize a column or the panels stacked in it. A panel header's title
-//! collapses the panel to its header; a panel with neither title nor actions has no header (a
-//! navigation list, a detail view that draws its own). A panel body fills the panel below its
-//! header and paints over the column's sidebar fill only where it wants to. For assistive
-//! technologies the left column and the rail are a navigation landmark and the right column a
-//! complementary one, each with a name ([`AppShell::set_column_label`]).
+//! the left column and brings it back at the width it had. Columns and the bottom region are the
+//! Kit's resizable panels: drag a divider to resize a column, the bottom region or the panels
+//! stacked in them. A panel header's title collapses the panel to its header; a panel with
+//! neither title nor actions has no header (a navigation list, a detail view that draws its own).
+//! A panel body fills the panel below its header and paints over its side's fill only where it
+//! wants to. For assistive technologies the left column and the rail are a navigation landmark,
+//! the right column a complementary one and the bottom region a region landmark, each with a name
+//! ([`AppShell::set_column_label`]).
 //!
 //! A side exists only while it has panels. A side whose list is empty (at [`AppShell::new`], or
-//! after [`AppShell::set_panels`] with an empty list) has no column, no divider, no rail and, for
-//! the left side, no sidebar toggle in the title bar: the main region takes the width, as on a
-//! home screen that has nothing to navigate yet. Giving it panels again brings all of that back,
-//! at the width the column had and, for the left side, collapsed or not as it was. This is how
-//! an application hides a side (a View menu, a detail view that closes).
+//! after [`AppShell::set_panels`] with an empty list) has no column or region, no divider, no rail
+//! and, for the left side, no sidebar toggle in the title bar: the main region takes the room, as
+//! on a home screen that has nothing to navigate yet. Giving it panels again brings all of that
+//! back, at the width (the bottom region: the height) it had and, for the left side, collapsed or
+//! not as it was. This is how an application hides a side (a View menu, a detail view that
+//! closes, the last log tab closed). The bottom side starts empty.
 //!
 //! # Use
 //!
@@ -48,6 +51,8 @@
 //! });
 //! // A selection opens a detail view on the right; closing it passes an empty list:
 //! shell.update(cx, |shell, cx| shell.set_panels(Side::Right, vec![detail_panel], cx));
+//! // Streams dock under the main region, between the side columns, the same way:
+//! shell.update(cx, |shell, cx| shell.set_panels(Side::Bottom, vec![logs_panel], cx));
 //! cx.subscribe(&shell, |this, _, event: &AppShellEvent, cx| match event {
 //!     AppShellEvent::PanelAction { panel, action } => this.run(panel, action, cx),
 //!     AppShellEvent::StatusItemClicked(id) => this.status_clicked(id, cx),
@@ -88,23 +93,28 @@
 //!   cut. Pressing it emits [`AppShellEvent::SearchRequested`]; the application opens its
 //!   search or command palette. The key hint is only shown: the application binds the keys.
 //! - Surfaces and type: the bars are the chrome tier (the Kit's `title_bar` and `status_bar`
-//!   fills), the side columns and the rail the side tier (`sidebar`), the main region the
-//!   content tier; they meet at hairlines and none is framed. A panel header sits on its
-//!   column's fill with a hairline under it, its title the `heading` role (`text_sm`, medium,
-//!   muted).
+//!   fills), the side columns and the rail the side tier (`sidebar`), the main region and the
+//!   bottom region the content tier; they meet at hairlines and none is framed. A panel header
+//!   sits on its column's fill with a hairline under it, its title the `heading` role (`text_sm`,
+//!   medium, muted).
+//! - Bottom region: it spans the main region only, between the side columns and above the
+//!   status bar, so a list above it and a detail column beside it stay in view. A headless panel
+//!   fills it (a tab strip over a log view, a terminal); panels with headers stack as in a
+//!   column. It keeps its height when the window resizes; the main region takes the difference.
 //! - Collapsed left column: hidden, or with [`AppShell::set_rail`] a `RAIL_WIDTH` column showing
 //!   the rail view, e.g. the `nav-list` template switched to its compact form on
 //!   [`AppShellEvent::LeftColumnToggled`]. The same entity can be the left panel's body and the
 //!   rail: only one of them is drawn at a time.
-//! - Landmark names: a side column, and the rail for the left column, is named by
-//!   [`AppShell::set_column_label`], else by the title of its only panel, else `LEFT_LABEL` or
-//!   `RIGHT_LABEL`. Name a column for what it holds ("Files", "Mailboxes", "Details").
+//! - Landmark names: a side column, the rail for the left column and the bottom region are named
+//!   by [`AppShell::set_column_label`], else by the title of their only panel, else `LEFT_LABEL`,
+//!   `RIGHT_LABEL` or `BOTTOM_LABEL`. Name a side for what it holds ("Files", "Details", "Logs").
 //! - Status items: short facts. [`StatusTone`] colours the icon; `Busy` replaces it with the
 //!   Kit's spinner. The message ([`AppShell::set_message`]) follows the left items until the
 //!   application clears it; the shell never times it out.
-//! - `LEFT_WIDTH`, `RIGHT_WIDTH`, `MIN_*`: the starting widths and the limits of a drag. The
-//!   shell keeps widths for as long as it lives; to restore them across runs, store the sizes
-//!   `on_resize` reads and [`AppShellEvent::LeftColumnToggled`], and start from them.
+//! - `LEFT_WIDTH`, `RIGHT_WIDTH`, `BOTTOM_HEIGHT`, `MIN_*`: the starting sizes and the limits of
+//!   a drag. The shell keeps the sizes for as long as it lives; to restore them across runs,
+//!   store the sizes `on_resize` reads and [`AppShellEvent::LeftColumnToggled`], and start from
+//!   them.
 //! - `STATUS_BAR_HEIGHT`: the status bar's fixed height (see `# Cost`); it fits a line of the
 //!   status bar's small text or an extra-small Kit button in the default theme.
 //!
@@ -151,6 +161,12 @@ const LEFT_WIDTH: f32 = 240.;
 const RIGHT_WIDTH: f32 = 260.;
 const MIN_COLUMN_WIDTH: f32 = 160.;
 const MIN_MAIN_WIDTH: f32 = 320.;
+/// The bottom region's starting height: a tab row, a tool bar and about ten lines of text.
+const BOTTOM_HEIGHT: f32 = 240.;
+/// The bottom region's lowest: a tab row, a tool bar and a few lines.
+const MIN_BOTTOM_HEIGHT: f32 = 120.;
+/// The main region's lowest while the bottom region is shown.
+const MIN_MAIN_HEIGHT: f32 = 160.;
 const RAIL_WIDTH: f32 = 48.;
 const HEADER_HEIGHT: f32 = 30.;
 /// A collapsed panel: its header and the panel's bottom border.
@@ -170,17 +186,19 @@ const SEARCH_MIN_WIDTH: f32 = 2.;
 const STATUS_BAR_HEIGHT: f32 = 28.5;
 const HIDE_SIDEBAR: &str = "Hide sidebar";
 const SHOW_SIDEBAR: &str = "Show sidebar";
-/// The landmark names of the side columns when the application names neither the column nor its
-/// only panel (see `# Adapt`).
+/// The landmark names of the sides when the application names neither the side nor its only
+/// panel (see `# Adapt`).
 const LEFT_LABEL: &str = "Sidebar";
 const RIGHT_LABEL: &str = "Details";
+const BOTTOM_LABEL: &str = "Bottom panel";
 /// The element ids of the landmarks; the rail and the left column are never drawn together.
 const LEFT_ID: &str = "app-shell-left";
 const RIGHT_ID: &str = "app-shell-right";
+const BOTTOM_ID: &str = "app-shell-bottom";
 const RAIL_ID: &str = "app-shell-rail";
 
-/// One panel of a side column. `id` must be unique in the shell. A panel with an empty `title`
-/// and no `actions` is headless: its body fills the panel and it cannot be collapsed.
+/// One panel of a side. `id` must be unique in the shell. A panel with an empty `title` and no
+/// `actions` is headless: its body fills the panel and it cannot be collapsed.
 pub struct Panel {
     pub id: SharedString,
     pub title: SharedString,
@@ -264,10 +282,15 @@ pub struct SearchTrigger {
     pub keys: Option<SharedString>,
 }
 
+/// Where a group of panels sits around the main region.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
+    /// A column at the start; it collapses, to a rail when there is one.
     Left,
+    /// A column at the end.
     Right,
+    /// A region under the main region, between the columns.
+    Bottom,
 }
 
 pub enum AppShellEvent {
@@ -296,7 +319,8 @@ pub enum AppShellEvent {
 
 struct Column {
     panels: Vec<Panel>,
-    width: Pixels,
+    /// The width of a side column, the height of the bottom region.
+    size: Pixels,
     /// The Kit state of the column's panel stack, and which panels were collapsed when it was
     /// made: another pattern needs a fresh state, the members differ.
     stack: Entity<ResizableState>,
@@ -315,20 +339,28 @@ impl Column {
     }
 }
 
-/// Which side columns take part in the resizable group with the main region.
+/// Which sides take part in the resizable groups with the main region: the side columns in the
+/// group of columns, the bottom region in the main column's group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Shown {
     left: bool,
     right: bool,
+    bottom: bool,
 }
 
 impl Shown {
-    /// The side columns the shell draws: a side while it has panels, the left one only while it
-    /// is not collapsed.
-    fn sides(left_panels: bool, left_collapsed: bool, right_panels: bool) -> Self {
+    /// The sides the shell draws: a side while it has panels, the left one only while it is not
+    /// collapsed.
+    fn sides(
+        left_panels: bool,
+        left_collapsed: bool,
+        right_panels: bool,
+        bottom_panels: bool,
+    ) -> Self {
         Self {
             left: left_panels && !left_collapsed,
             right: right_panels,
+            bottom: bottom_panels,
         }
     }
 }
@@ -336,6 +368,7 @@ impl Shown {
 pub struct AppShell {
     left: Column,
     right: Column,
+    bottom: Column,
     main: AnyView,
     status: (Vec<StatusItem>, Vec<StatusItem>),
     message: Option<StatusItem>,
@@ -349,6 +382,9 @@ pub struct AppShell {
     /// The Kit state of the columns; rebuilt when a side column appears or goes, so the columns
     /// start at the kept widths.
     columns: Entity<ResizableState>,
+    /// The Kit state of the main view and the bottom region; rebuilt when the bottom region
+    /// appears or goes, so it starts at the kept height.
+    rows: Entity<ResizableState>,
     /// The title bar and the status bar as views of their own (see `# Cost`).
     title_bar: Entity<Bar>,
     status_bar: Entity<Bar>,
@@ -376,7 +412,8 @@ impl EventEmitter<AppShellEvent> for AppShell {}
 
 impl AppShell {
     /// An empty `left` or `right` leaves that side out: no column, no divider and, for the left
-    /// side, no sidebar toggle, until [`AppShell::set_panels`] gives it panels.
+    /// side, no sidebar toggle, until [`AppShell::set_panels`] gives it panels. The bottom side
+    /// starts empty.
     pub fn new(left: Vec<Panel>, main: AnyView, right: Vec<Panel>, cx: &mut Context<Self>) -> Self {
         let shell = cx.weak_entity();
         let title_bar = cx.new(|_| Bar {
@@ -387,9 +424,9 @@ impl AppShell {
             shell,
             draw: |shell, cx| shell.render_status(cx).into_any_element(),
         });
-        let mut column = |panels, width| Column {
+        let mut column = |panels, size| Column {
             panels,
-            width: px(width),
+            size: px(size),
             stack: cx.new(|_| ResizableState::default()),
             stack_for: Vec::new(),
             label: None,
@@ -397,6 +434,7 @@ impl AppShell {
         Self {
             left: column(left, LEFT_WIDTH),
             right: column(right, RIGHT_WIDTH),
+            bottom: column(Vec::new(), BOTTOM_HEIGHT),
             main,
             status: (Vec::new(), Vec::new()),
             message: None,
@@ -408,6 +446,7 @@ impl AppShell {
             left_collapsed: false,
             traffic_light_inset: false,
             columns: cx.new(|_| ResizableState::default()),
+            rows: cx.new(|_| ResizableState::default()),
             title_bar,
             status_bar,
         }
@@ -418,9 +457,9 @@ impl AppShell {
         bar.update(cx, |_, cx| cx.notify());
     }
 
-    /// Replaces the panels of a side column; an empty list removes the side (its column, its
+    /// Replaces the panels of a side; an empty list removes the side (its column or region, its
     /// divider, and for the left side the rail and the sidebar toggle), and panels bring it back
-    /// at the width it had.
+    /// at the size it had. Replacing the panels of a shown side keeps the size a drag gave it.
     pub fn set_panels(&mut self, side: Side, panels: Vec<Panel>, cx: &mut Context<Self>) {
         let before = self.shown();
         self.column_mut(side).panels = panels;
@@ -493,7 +532,7 @@ impl AppShell {
         cx.notify();
     }
 
-    /// Names the landmark of a side column (and, for the left one, of the rail) for assistive
+    /// Names the landmark of a side (and, for the left one, of the rail) for assistive
     /// technologies; `None` goes back to the default (see `# Adapt`).
     pub fn set_column_label(
         &mut self,
@@ -505,12 +544,13 @@ impl AppShell {
         cx.notify();
     }
 
-    /// The landmark name of a side column and of the rail for the left one.
+    /// The landmark name of a side and of the rail for the left one.
     fn column_label(&self, side: Side) -> SharedString {
         let column = self.column(side);
         let fallback = match side {
             Side::Left => LEFT_LABEL,
             Side::Right => RIGHT_LABEL,
+            Side::Bottom => BOTTOM_LABEL,
         };
         landmark_label(column.label.as_ref(), column.only_title(), fallback)
     }
@@ -533,14 +573,20 @@ impl AppShell {
             !self.left.panels.is_empty(),
             self.left_collapsed,
             !self.right.panels.is_empty(),
+            !self.bottom.panels.is_empty(),
         )
     }
 
     /// A fresh column state when a side column came or went, so the columns start at the kept
-    /// widths.
+    /// widths; a fresh row state when the bottom region came or went, so it starts at the kept
+    /// height.
     fn relayout(&mut self, before: Shown, cx: &mut Context<Self>) {
-        if self.shown() != before {
+        let (columns, rows) = fresh_states(before, self.shown());
+        if columns {
             self.columns = cx.new(|_| ResizableState::default());
+        }
+        if rows {
+            self.rows = cx.new(|_| ResizableState::default());
         }
     }
 
@@ -548,6 +594,7 @@ impl AppShell {
         match side {
             Side::Left => &self.left,
             Side::Right => &self.right,
+            Side::Bottom => &self.bottom,
         }
     }
 
@@ -555,6 +602,7 @@ impl AppShell {
         match side {
             Side::Left => &mut self.left,
             Side::Right => &mut self.right,
+            Side::Bottom => &mut self.bottom,
         }
     }
 
@@ -576,10 +624,17 @@ impl AppShell {
     fn remember_widths(&mut self, shown: Shown, sizes: &[Pixels]) {
         let (left, right) = side_widths(shown, sizes);
         if let Some(width) = left {
-            self.left.width = width;
+            self.left.size = width;
         }
         if let Some(width) = right {
-            self.right.width = width;
+            self.right.size = width;
+        }
+    }
+
+    /// Keep the height a divider drag settled on, so an emptied bottom region comes back at it.
+    fn remember_height(&mut self, sizes: &[Pixels]) {
+        if let Some(height) = bottom_height(sizes) {
+            self.bottom.size = height;
         }
     }
 
@@ -812,7 +867,7 @@ impl AppShell {
         }
     }
 
-    /// A side column: its panels, with a Kit divider between expanded ones.
+    /// A side column or the bottom region: its panels, with a Kit divider between expanded ones.
     fn render_column(&mut self, side: Side, cx: &mut Context<Self>) -> AnyElement {
         let folded: Vec<bool> = self.column(side).panels.iter().map(Panel::folded).collect();
         if self.column(side).stack_for != folded {
@@ -847,18 +902,26 @@ impl AppShell {
         let id = match side {
             Side::Left => LEFT_ID,
             Side::Right => RIGHT_ID,
+            Side::Bottom => BOTTOM_ID,
+        };
+        let theme = cx.theme();
+        // The columns are the side tier, the bottom region the content tier (see `# Adapt`).
+        let surface = match side {
+            Side::Left | Side::Right => theme.sidebar,
+            Side::Bottom => theme.background,
         };
         landmark(id, side, self.column_label(side))
             .size_full()
-            .bg(cx.theme().sidebar)
+            .bg(surface)
             .child(body)
             .into_any_element()
     }
 
+    /// A side column or the bottom region, kept at its size when the window resizes.
     fn side_column(&mut self, side: Side, cx: &mut Context<Self>) -> ResizablePanel {
         resizable_panel()
-            .size(self.column(side).width)
-            .size_range(px(MIN_COLUMN_WIDTH)..Pixels::MAX)
+            .size(self.column(side).size)
+            .size_range(min_size(side)..Pixels::MAX)
             .fixed()
             .child(self.render_column(side, cx))
     }
@@ -1001,11 +1064,13 @@ fn product_mark(product: &ProductMark, cx: &mut Context<AppShell>) -> AnyElement
 }
 
 /// A landmark of the frame: the left column and the rail are where the person navigates, the
-/// right column complements the main region. `id` keeps the landmark's node stable.
+/// right column complements the main region, and the bottom region is a region of its own. `id`
+/// keeps the landmark's node stable.
 fn landmark(id: &'static str, side: Side, label: SharedString) -> Stateful<Div> {
     let role = match side {
         Side::Left => Role::Navigation,
         Side::Right => Role::Complementary,
+        Side::Bottom => Role::Region,
     };
     div().id(id).role(role).aria_label(label)
 }
@@ -1031,6 +1096,37 @@ fn side_widths(shown: Shown, sizes: &[Pixels]) -> (Option<Pixels>, Option<Pixels
         _ => None,
     };
     (left, right)
+}
+
+/// The height a divider drag settled on for the bottom region: the main column's group is the
+/// main view, then the bottom region while it is shown.
+fn bottom_height(sizes: &[Pixels]) -> Option<Pixels> {
+    match sizes {
+        [_, bottom] => Some(*bottom),
+        _ => None,
+    }
+}
+
+/// Which Kit groups need a fresh state after the sides changed, so their members start at the
+/// kept sizes: the columns when a side column came or went, the main column's rows when the
+/// bottom region did.
+fn fresh_states(before: Shown, after: Shown) -> (bool, bool) {
+    let columns = (before.left, before.right) != (after.left, after.right);
+    (columns, before.bottom != after.bottom)
+}
+
+/// The smallest a drag leaves a side: the width of a column, the height of the bottom region.
+fn min_size(side: Side) -> Pixels {
+    px(match side {
+        Side::Left | Side::Right => MIN_COLUMN_WIDTH,
+        Side::Bottom => MIN_BOTTOM_HEIGHT,
+    })
+}
+
+/// The smallest a drag leaves the main view in its column: `MIN_MAIN_HEIGHT` beside the bottom
+/// region, no limit while the main view is alone.
+fn min_main_height(bottom: bool) -> Pixels {
+    px(if bottom { MIN_MAIN_HEIGHT } else { 0. })
 }
 
 /// The Kit resizable members of a panel stack, as ranges of panel indices: one per expanded panel,
@@ -1068,12 +1164,30 @@ impl Render for AppShell {
         let shown = self.shown();
         let left = shown.left.then(|| self.side_column(Side::Left, cx));
         let right = shown.right.then(|| self.side_column(Side::Right, cx));
-        let main = resizable_panel()
-            .size(px(MIN_MAIN_WIDTH))
-            .size_range(px(MIN_MAIN_WIDTH)..Pixels::MAX)
+        let bottom = shown.bottom.then(|| self.side_column(Side::Bottom, cx));
+        let view = resizable_panel()
+            .size_range(min_main_height(shown.bottom)..Pixels::MAX)
             // The main view alone is drawn uncached: it is what changes, and a view inside a
             // cached one is drawn again whenever that one is.
             .child(div().size_full().min_w_0().child(self.main.clone()));
+        // The main view stays in this group with or without the bottom region, so that the
+        // region coming or going keeps the element state of the views inside the main view.
+        let rows = v_resizable("app-shell-rows")
+            .with_state(&self.rows)
+            .children([view].into_iter().chain(bottom))
+            .on_resize({
+                let shell = shell.clone();
+                move |state, _, cx| {
+                    let sizes = state.read(cx).sizes().clone();
+                    shell
+                        .update(cx, |this, _| this.remember_height(&sizes))
+                        .ok();
+                }
+            });
+        let main = resizable_panel()
+            .size(px(MIN_MAIN_WIDTH))
+            .size_range(px(MIN_MAIN_WIDTH)..Pixels::MAX)
+            .child(div().size_full().min_w_0().child(rows));
         // One `children` call: the group's `children` replaces the panels it was given before.
         let columns = h_resizable("app-shell-columns")
             .with_state(&self.columns)
@@ -1111,31 +1225,88 @@ impl Render for AppShell {
 mod tests {
     // Not `super::*`: the glob would bring in GPUI's `test` attribute in place of the built-in one.
     use super::{
-        LEFT_ID, LEFT_LABEL, RAIL_ID, RIGHT_ID, Shown, Side, key_hint, landmark, landmark_label,
-        side_widths, stack_members,
+        BOTTOM_HEIGHT, BOTTOM_ID, LEFT_ID, LEFT_LABEL, MIN_BOTTOM_HEIGHT, MIN_COLUMN_WIDTH,
+        MIN_MAIN_HEIGHT, RAIL_ID, RIGHT_ID, Shown, Side, bottom_height, fresh_states, key_hint,
+        landmark, landmark_label, min_main_height, min_size, side_widths, stack_members,
     };
     use gpui_kit::{Element as _, Keystroke, Role, SharedString, accesskit, px};
 
+    fn shown(left: bool, right: bool, bottom: bool) -> Shown {
+        Shown {
+            left,
+            right,
+            bottom,
+        }
+    }
+
     #[test]
     fn a_side_without_panels_has_no_column_whether_collapsed_or_not() {
-        let both = Shown {
-            left: true,
-            right: true,
-        };
-        assert_eq!(Shown::sides(true, false, true), both);
+        assert_eq!(
+            Shown::sides(true, false, true, false),
+            shown(true, true, false)
+        );
         // An empty left side: no column, as if it were collapsed, and no toggle brings it back.
-        let right_only = Shown {
-            left: false,
-            right: true,
-        };
-        assert_eq!(Shown::sides(false, false, true), right_only);
-        assert_eq!(Shown::sides(false, true, true), right_only);
-        assert_eq!(Shown::sides(true, true, true), right_only);
-        let none = Shown {
-            left: false,
-            right: false,
-        };
-        assert_eq!(Shown::sides(false, false, false), none);
+        let right_only = shown(false, true, false);
+        assert_eq!(Shown::sides(false, false, true, false), right_only);
+        assert_eq!(Shown::sides(false, true, true, false), right_only);
+        assert_eq!(Shown::sides(true, true, true, false), right_only);
+        assert_eq!(
+            Shown::sides(false, false, false, false),
+            shown(false, false, false)
+        );
+    }
+
+    #[test]
+    fn the_bottom_region_is_shown_while_it_has_panels_whatever_the_columns_do() {
+        assert_eq!(
+            Shown::sides(true, false, true, true),
+            shown(true, true, true)
+        );
+        assert_eq!(
+            Shown::sides(true, true, false, true),
+            shown(false, false, true)
+        );
+        assert_eq!(
+            Shown::sides(false, false, false, true),
+            shown(false, false, true)
+        );
+        assert_eq!(
+            Shown::sides(true, false, true, false),
+            shown(true, true, false)
+        );
+    }
+
+    #[test]
+    fn only_the_group_whose_members_came_or_went_starts_again_at_the_kept_sizes() {
+        let full = shown(true, true, true);
+        // Panels replaced on a shown side: both groups keep the sizes a drag gave them.
+        assert_eq!(fresh_states(full, full), (false, false));
+        // The bottom region emptied, then filled again: only the main column's rows.
+        assert_eq!(fresh_states(full, shown(true, true, false)), (false, true));
+        assert_eq!(fresh_states(shown(true, true, false), full), (false, true));
+        // The left column collapsed, or the detail column closed: only the columns.
+        assert_eq!(fresh_states(full, shown(false, true, true)), (true, false));
+        assert_eq!(fresh_states(full, shown(true, false, true)), (true, false));
+        assert_eq!(fresh_states(full, shown(true, false, false)), (true, true));
+    }
+
+    #[test]
+    fn the_bottom_height_is_the_second_member_of_the_main_column_while_it_is_shown() {
+        assert_eq!(bottom_height(&[px(337.), px(240.)]), Some(px(240.)));
+        // The main view alone, or nothing measured yet: no height to keep.
+        assert_eq!(bottom_height(&[px(577.)]), None);
+        assert_eq!(bottom_height(&[]), None);
+    }
+
+    #[test]
+    fn a_drag_leaves_each_side_and_the_main_view_their_least() {
+        assert_eq!(min_size(Side::Left), px(MIN_COLUMN_WIDTH));
+        assert_eq!(min_size(Side::Right), px(MIN_COLUMN_WIDTH));
+        assert_eq!(min_size(Side::Bottom), px(MIN_BOTTOM_HEIGHT));
+        assert!(px(BOTTOM_HEIGHT) >= min_size(Side::Bottom));
+        // The main view keeps a height only beside the bottom region; alone it fills the column.
+        assert_eq!(min_main_height(true), px(MIN_MAIN_HEIGHT));
+        assert_eq!(min_main_height(false), px(0.));
     }
 
     #[test]
@@ -1156,6 +1327,7 @@ mod tests {
             (LEFT_ID, Side::Left, Role::Navigation, "Files"),
             (RAIL_ID, Side::Left, Role::Navigation, "Files"),
             (RIGHT_ID, Side::Right, Role::Complementary, "Details"),
+            (BOTTOM_ID, Side::Bottom, Role::Region, "Logs"),
         ];
         for (id, side, role, label) in landmarks {
             let element = landmark(id, side, label.into());
@@ -1204,40 +1376,25 @@ mod tests {
     #[test]
     fn side_widths_are_the_ends_of_the_group_for_the_shown_columns_only() {
         let sizes = [px(240.), px(600.), px(300.)];
-        let both = Shown {
-            left: true,
-            right: true,
-        };
+        let both = shown(true, true, false);
         assert_eq!(side_widths(both, &sizes), (Some(px(240.)), Some(px(300.))));
-        let right_only = Shown {
-            left: false,
-            right: true,
-        };
         assert_eq!(
-            side_widths(right_only, &[px(600.), px(300.)]),
+            side_widths(shown(false, true, false), &[px(600.), px(300.)]),
             (None, Some(px(300.)))
         );
-        let left_only = Shown {
-            left: true,
-            right: false,
-        };
         assert_eq!(
-            side_widths(left_only, &[px(240.), px(600.)]),
+            side_widths(shown(true, false, true), &[px(240.), px(600.)]),
             (Some(px(240.)), None)
         );
-        let none = Shown {
-            left: false,
-            right: false,
-        };
-        assert_eq!(side_widths(none, &[px(900.)]), (None, None));
+        assert_eq!(
+            side_widths(shown(false, false, true), &[px(900.)]),
+            (None, None)
+        );
     }
 
     #[test]
     fn without_a_main_region_reported_no_width_is_taken() {
-        let both = Shown {
-            left: true,
-            right: true,
-        };
+        let both = shown(true, true, false);
         assert_eq!(side_widths(both, &[]), (None, None));
         assert_eq!(side_widths(both, &[px(240.)]), (Some(px(240.)), None));
     }
