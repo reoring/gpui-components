@@ -96,7 +96,7 @@ is requested from the primary.
 | `crates/gc-catalog/**`, `crates/gc-cli/**`, `catalog/**` | slice A (deep-worker) | Catalog derivation, generator, the `gpc` binary |
 | `crates/gc-render/**` | slice B (deep-worker) | Off-screen renderer library |
 | `crates/gc-gallery/**` | slice C (designer) | Showcases, registry, `gpc-gallery` windowed viewer |
-| `crates/gc-terminal/**` | designer (§16) | A terminal: an emulator without GPUI and a view. Linked by an application, not copied |
+| `crates/gc-terminal/**` | designer (§17) | A terminal: an emulator without GPUI and a view. Linked by an application, not copied |
 | `crates/gpc-render/**` | primary, at integration | `fn main() -> ExitCode { gc_render::main_with(gc_gallery::all) }` |
 
 `members = ["crates/*"]`, so a new crate needs no root edit. A crate depends on a sibling by
@@ -551,7 +551,173 @@ window's edge, stretched a short column across the spare width, and read like a 
 - The file is 1,697 lines without its tests. Not verified: a drag with a real pointer (the
   showcase resizes through `resize_column`).
 
-## 16. A panel that shows an object, a dock, a log and a terminal (2026-11-27)
+## 16. Q&A thread (2026-11-27)
+
+From the harness app (`reoring/agent-harness`, `design/gate-thread.md`, a draft there): a person
+asks an assistant about something that stays on the page, an answer takes minutes and comes from
+several workers, and the thread sits in a column that holds other things. Its owner looked at
+the first drawing of that in a real window and called it ugly; what was wrong, read there:
+
+- the answer ran on into its evidence, which was three to four times its length;
+- every earlier exchange was drawn whole, so the field to ask again was under all of them;
+- the person's own words were the smallest text, the answer was drawn as a quotation, and a
+  line about how the answer was made stood between the two.
+
+The harness app draws its own thread (its toolkit layer is `gpui-base` without the Kit's
+components, and that drawing is not built yet), so this template is the pattern, written against
+the Kit, and the first drawing of that design. `chat-panel` is not it: a page that scrolls
+itself, flat messages on two edges, a reply that streams, a prompt that turns into Stop.
+
+### 16.1 Model
+
+| Thing | What it is | Invariant |
+|---|---|---|
+| **Exchange** | One ask (text, when) and what came of it. The unit of the thread, with a stable `id` | Element ids and the open state are keyed by `id`, never by position |
+| **Outcome** | `Working` (a line saying where it is, and its steps), `Answered` (an answer), `Unanswered` (why, and its steps) | Exactly one per exchange |
+| **Answer** | Who, when, the text (Markdown), its sources, and how it was made (a summary line and the steps) | The text is what the person asked for: sources and process are under it, closed |
+| **Source** | What the answer rests on: a sentence, optionally a label and the evidence behind it (a path, a quoted line) | The application decides what is a source; the template never cuts one out of the text |
+| **Step** | One worker's part: a mark (waiting, working, done, failed), a name, a line, optionally what it was asked and the line it is on now | A step that opens something says so (`opens`); pressing it is an event |
+| **Reading state** | Which exchanges, sources and processes are open | The newest exchange is open by default; what the person opened or folded stays so across `set_exchanges` while its `id` exists |
+
+Times, counts and every sentence about state are the application's strings (rule 6: no clock).
+
+### 16.2 Contract — `crates/gc-templates/src/qa_thread.rs`
+
+`qa-thread`, "Q&A thread", `Block`, category "AI Chat". It has its own height (its content) and
+does not scroll: the page's column scrolls it.
+
+```rust
+pub struct Exchange { pub id: u64, pub asked: SharedString, pub asked_at: SharedString, pub outcome: Outcome }
+pub enum Outcome {
+    Working { line: SharedString, steps: Vec<Step> },
+    Answered(Answer),
+    Unanswered { reason: SharedString, steps: Vec<Step> },
+}
+pub struct Answer {
+    pub by: SharedString, pub at: SharedString,
+    pub text: SharedString,            // Markdown
+    pub sources: Vec<Source>,
+    pub process: Option<Process>,
+}
+pub struct Process { pub summary: SharedString, pub steps: Vec<Step> }
+pub struct Source { pub label: Option<SharedString>, pub text: SharedString, pub evidence: Option<SharedString> }
+pub struct Step {
+    pub id: SharedString, pub mark: StepMark, pub name: SharedString, pub line: SharedString,
+    pub note: Option<SharedString>,    // what it was asked
+    pub live: Option<SharedString>,    // the line it is on now, one line, replaced in place
+    pub opens: bool,
+}
+pub enum StepMark { Waiting, Working, Done, Failed }
+
+pub enum QaThreadEvent {
+    Asked(SharedString),                               // the field is cleared
+    StepActivated { exchange: u64, step: SharedString },
+    ErrorDismissed,
+}
+
+impl QaThread {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self;
+    pub fn set_exchanges(&mut self, exchanges: Vec<Exchange>, cx: &mut Context<Self>);
+    pub fn set_heading(&mut self, heading: Option<SharedString>, cx: &mut Context<Self>);   // "Asked the reviewer · 4 of 6"
+    pub fn set_inert(&mut self, why: Option<SharedString>, cx: &mut Context<Self>);         // nothing can be asked now, and why
+    pub fn set_error(&mut self, error: Option<SharedString>, cx: &mut Context<Self>);       // a refused ask, under the field, with a dismiss
+    pub fn set_prompt(&mut self, text: SharedString, window: &mut Window, cx: &mut Context<Self>);
+    pub fn set_exchange_open(&mut self, id: u64, open: bool, cx: &mut Context<Self>);
+    pub fn set_sources_open(&mut self, id: u64, open: bool, cx: &mut Context<Self>);
+    pub fn set_process_open(&mut self, id: u64, open: bool, cx: &mut Context<Self>);
+}
+```
+
+Free functions with unit tests (rule 7): which exchange is open by default (the last); whether
+an exchange is open given the default and the person's choices; the reading state kept by
+`set_exchanges` (choices for ids that are gone are dropped, a new newest exchange takes the
+default without closing what was opened); the word a folded exchange ends with; the sources'
+line (`1 source`, `9 sources`); the one line of an ask in a folded row; what the field submits.
+
+### 16.3 Drawing
+
+Top to bottom, in the theme's UI face; the mono face for times, the steps' lines and evidence.
+
+- The heading, when set: caption size, muted.
+- **A folded exchange**: one row, a button. Chevron, `asked_at` (mono, muted), the ask on one
+  line cut with an ellipsis, the outcome's word at the trailing edge (muted). Pressed, it opens
+  in place.
+- **An open exchange**:
+  - the ask: a block on the muted fill with the theme's radius and no border, `You <asked_at>`
+    above the text at caption size; pressing its head folds the exchange. It is the only filled
+    block of the thread: where an exchange begins is one mark, found while scrolling.
+  - `Answered`: `<by> <at>` at caption size, muted; the text as Markdown (`TextView`,
+    selectable) on the page's ground at the column's full width, with no rule beside it and no
+    bubble. Under it two disclosures at caption size, muted, closed to start: the sources' line
+    (absent without sources), and the process's summary (absent without a process). Sources
+    open: a row each, the label (mono, muted) and the sentence, and under it the evidence in the
+    mono face on the muted fill, wrapped. Process open: the steps.
+  - `Working`: the line, muted, then the steps, open.
+  - `Unanswered`: the reason in the warning colour, then the steps, open; a failed step's name
+    and line in the danger colour.
+- **A step**: its mark (a spinner while working; static under reduced motion as the Kit's is),
+  its name in a fixed column, its line, wrapped; under it, muted and at caption size, the note
+  and the live line (one line, cut). A step that `opens` is a button with a hover fill.
+- **The field**: a Kit `Textarea` of one to six lines; under it a row with the key that asks
+  (or, when `set_inert` gave one, the sentence saying why nothing can be asked) and Send at
+  its end. The error under that, in the danger colour, with a dismiss.
+
+Keys: in the field Enter breaks the line and the platform's secondary Enter (Cmd+Enter on
+macOS, Ctrl+Enter elsewhere) asks; an ask can take minutes and may be counted, so it is never
+sent by the key that ends a line. Every fold and disclosure is a focusable button (Enter and
+Space), with its expanded state declared for assistive technology; the heading is a heading.
+
+### 16.4 Showcases
+
+Fixture: a reviewer asked about a configuration change (English; no clock, the times are
+strings).
+
+| id | Shows |
+|---|---|
+| `qa-thread` | Three earlier exchanges folded (one of them without an answer), the newest answered, its two disclosures closed, the field ready |
+| `qa-thread-working` | The newest being answered: a step done, one working with its live line, one waiting; the field inert with its sentence |
+| `qa-thread-sources` | The newest answered with its sources and its process open; an earlier exchange without an answer opened above it (the warning line, a failed step) |
+
+### 16.5 Result
+
+One designer wrote the template, its registration lines and the three showcases in the
+worktree `x/qa-thread`; the primary wrote this section and the guide. Built as §16.2 names it,
+with these differences:
+
+- Send is under the field, not beside it: at 480 px a sentence does not fit beside a button
+  that is beside the field (`chat-panel`'s footer has the same shape).
+- The warning and danger colours, where they colour text, have 45 % of the text colour mixed
+  in (`TONE_INK`): the Kit's plain warning on a light page measured about 2:1. Marks keep the
+  pure colours.
+- A dismissed error is hidden by the thread itself, then `ErrorDismissed` is emitted.
+- `submission(text, inert)` takes the inert flag, so "nothing is asked while inert" is a unit
+  test. The public types derive `Clone`, `Debug` and `PartialEq`; the three `set_*_open`
+  methods ignore an id that is not in the thread.
+
+Verified by the primary on the integrated worktree: `scripts/cargo.sh test -p gc-templates
+--features views` (166 pass, 9 of them `qa_thread`'s), `scripts/check-templates.sh` (exit 0;
+the copy is byte-identical to the template), `rustfmt --edition 2024 --check` on the four
+files, `scripts/cargo.sh build -p gpc-render` without a warning, `gpc-render --list` naming the
+three showcases, and `qa-thread-sources` drawn again (byte-identical to the designer's PNG).
+The designer drew each showcase in light and dark, and `qa-thread` in `sorbet` (a 14 px
+radius) and `terminal` (square, mono), and looked at all eight PNGs; the primary looked at
+three (`qa-thread` light, `qa-thread-working` light, `qa-thread-sources` dark).
+
+Not verified: anything behind a key or a press (a first-frame PNG shows none of it): the
+secondary Enter asking and the plain one breaking the line, on macOS in particular; Tab, Enter
+and Space on the folds, disclosures and steps; `StepActivated`; the reading state across
+`set_exchanges` in a running window (unit-tested only); the declared roles read by an
+accessibility client. Known: the Kit inserts the line break before it reports the key, so a
+secondary Enter that asks nothing (a blank field, an inert thread) leaves a line break in the
+field.
+
+Found while building: worktrees that share one `target/` through a symlink compile each
+other's `gc-templates` into `gc-gallery` (the two workspaces' crates have the same names and
+versions), so a build can fail on another branch's template or leave another branch's
+`gpc-render` in `target/debug`. Touching the worktree's own sources right before a build works
+around it; a build that must be trusted needs a `target/` of its own.
+
+## 17. A panel that shows an object, a dock, a log and a terminal (2026-11-27)
 
 Taillamp's record §21 and §22: its side panel repeated the selected row, and it had nowhere to
 show a log or a shell. The rule of that pass is this repository's: a part is looked for here

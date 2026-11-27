@@ -1,4 +1,4 @@
-//! A terminal in two halves (docs/DESIGN.md §16).
+//! A terminal in two halves (docs/DESIGN.md §17).
 //!
 //! - The emulator ([`Emulator`]): bytes in, a finished [`Screen`] out. It knows no GPUI and is
 //!   `Send`, so an application feeds it off the UI thread.

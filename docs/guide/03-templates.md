@@ -38,6 +38,7 @@ shows. [Getting Started](getting-started#add-a-template) walks through a complet
 | `kanban-board` | page | Dashboard |
 | `sign-in-page` | page | Sign-in |
 | `chat-panel` | page | AI Chat |
+| `qa-thread` | block | AI Chat |
 | `welcome-page` | page | Content |
 | `notification-center` | page | Content |
 | `page-header` | block | Content |
@@ -70,6 +71,16 @@ rail; it draws only the rows in view, so hundreds of items stay fast. The Kit's 
 stateless menu with nested sub-menus, a header and a footer, without filter or keyboard cursor:
 pick it for a short, fixed menu. `file-tree` is for a hierarchy of any depth whose rows are
 selected before they are opened.
+
+### Which conversation
+
+`chat-panel` is a page of its own: a transcript that scrolls itself, messages on two edges, a
+reply that streams in, a prompt whose Send turns into Stop. `qa-thread` is a block inside a
+column that holds other things, for questions whose answers take minutes and come with what
+they rest on: the unit is an exchange (an ask and what came of it), only the newest is open
+and earlier ones are a row each, the answer runs the column's full width with its sources and
+the steps that made it folded under it, and while an answer is being made the steps are what
+is shown.
 
 ## What a template gives you
 
@@ -152,3 +163,6 @@ domain dropped; it copies them back from here, so its later improvements (column
 follow the font, the primary column, square frames) are made here first. In a second round it
 returned its list toolbar (`list-toolbar`), page header (`page-header`), property sheet
 (`property-sheet`), theme menu (`theme-menu`) and read-only code view (`code-view`).
+The harness app, a native window over an agent engine, returned the thread in which a person
+asks about a standing question (`qa-thread`); it was written here from that application's
+design before the application drew it.
