@@ -69,8 +69,8 @@
 //!   tokens in a dark theme and the base tokens in a light one (a light theme's `*_light` is a
 //!   pale tint that does not read on its surface). Black, white and bright white are the text
 //!   colour, bright black the muted text colour.
-//! - [`parse_sgr`]: which escapes count (colour and bold; everything else is dropped) and how
-//!   a tab expands (`TAB_WIDTH`).
+//! - [`parse_sgr`]: which escapes count (colour and bold; everything else is dropped);
+//!   [`expand_tabs`]: how a tab draws (`TAB_WIDTH`).
 //! - `INSET` (the bar's and the lines' horizontal padding), `LINE_HEIGHT`, `BAR_HEIGHT`,
 //!   `LIST_END` (the room under the last line, clear of the horizontal scrollbar), the tone
 //!   mark, the mark fills, and the wording in the constants; [`lines_caption`].
@@ -311,12 +311,11 @@ pub struct SgrLine {
 /// (`ESC [ … m`) set the foreground (30–37, 90–97, and 38;5;n for n under 16; other 256-colour
 /// and true-colour foregrounds draw in the text colour), bold (1, ended by 22) and reset (0,
 /// 39 for the colour); every other attribute is ignored. Every other escape sequence (cursor
-/// movement, OSC titles and links, character sets) and every other control character is
-/// dropped; a tab becomes spaces up to the next multiple of `TAB_WIDTH` characters.
+/// movement, OSC titles and links, character sets) and every other control character but the
+/// tab is dropped. A tab stays one character; [`expand_tabs`] widens it when the line is drawn.
 pub fn parse_sgr(line: &str) -> SgrLine {
     let mut out = SgrLine::default();
     let mut style = SgrStyle::default();
-    let mut column = 0;
     let mut chars = line.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
@@ -328,29 +327,53 @@ pub fn parse_sgr(line: &str) -> SgrLine {
             },
             '\u{9b}' => csi(&mut chars, &mut style),
             '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}' => skip_string(&mut chars),
-            '\t' => {
-                let spaces = TAB_WIDTH - column % TAB_WIDTH;
-                for _ in 0..spaces {
-                    push_char(&mut out, ' ', style);
-                }
-                column += spaces;
-            }
-            c if c.is_control() => {}
-            c => {
-                push_char(&mut out, c, style);
-                column += 1;
-            }
+            c if c.is_control() && c != '\t' => {}
+            c => push_char(&mut out, c, style),
         }
     }
     out
 }
 
-/// The text of a line as [`LogView`] draws it: [`parse_sgr`] without its runs. Marks count
-/// characters of this.
+/// The text of a line without its escapes, as Copy puts it on the clipboard: [`parse_sgr`]
+/// without its runs, tabs kept. Marks count characters of this.
 pub fn strip_escapes(line: &str) -> String {
     parse_sgr(line).text
 }
 
+/// The text as drawn: each tab becomes spaces up to the next multiple of `TAB_WIDTH`
+/// characters, and `spans` (bytes of `text`) move with it; a span over a tab covers its spaces.
+pub fn expand_tabs(text: &str, spans: Vec<Span>) -> (String, Vec<Span>) {
+    if !text.contains('\t') {
+        return (text.to_owned(), spans);
+    }
+    // Where each byte offset of `text` that starts a character (and its end) lands in the
+    // drawn text.
+    let mut moved = vec![0; text.len() + 1];
+    let mut drawn = String::with_capacity(text.len() + TAB_WIDTH);
+    let mut column = 0;
+    for (at, c) in text.char_indices() {
+        moved[at] = drawn.len();
+        if c == '\t' {
+            let spaces = TAB_WIDTH - column % TAB_WIDTH;
+            drawn.extend(std::iter::repeat_n(' ', spaces));
+            column += spaces;
+        } else {
+            drawn.push(c);
+            column += 1;
+        }
+    }
+    moved[text.len()] = drawn.len();
+    let spans = spans
+        .into_iter()
+        .map(|span| Span {
+            range: moved[span.range.start]..moved[span.range.end],
+            ..span
+        })
+        .collect();
+    (drawn, spans)
+}
+
+/// Appends `c` in `style` to the line, extending its last run when the style continues.
 fn push_char(line: &mut SgrLine, c: char, style: SgrStyle) {
     let start = line.text.len();
     line.text.push(c);
@@ -406,7 +429,7 @@ fn skip_string(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
 
 /// Skips the rest of an escape with intermediates (`ESC ( B`): intermediates, then one final.
 fn skip_intermediates(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-    while let Some(c) = chars.next() {
+    for c in chars.by_ref() {
         if !matches!(c, ' '..='/') {
             return;
         }
@@ -740,11 +763,12 @@ fn frame_lines(source: &dyn LogSource, range: Range<usize>, marks: &Marks) -> Ve
             let line = source.line(index);
             let parsed = parse_sgr(&line.text);
             let spans = styled_spans(&parsed, &marks.on_line(index));
+            let (text, spans) = expand_tabs(&parsed.text, spans);
             FrameLine {
                 index,
                 time: line.time,
-                chars: parsed.text.chars().count(),
-                text: parsed.text.into(),
+                chars: text.chars().count(),
+                text: text.into(),
                 tone: line.tone,
                 spans,
             }
@@ -1435,8 +1459,8 @@ mod tests {
 
     use super::{
         AnsiColor, FollowStep, KeyCommand, LineSelection, LogLine, LogMark, LogSource, MarkKind,
-        Marks, SgrRun, SgrStyle, Span, Tone, at_end, click_selection, copy_text, follow_step,
-        frame_lines, key_command, lines_caption, offset_after_drop, parse_sgr,
+        Marks, SgrRun, SgrStyle, Span, Tone, at_end, click_selection, copy_text, expand_tabs,
+        follow_step, frame_lines, key_command, lines_caption, offset_after_drop, parse_sgr,
         selection_after_drop, strip_escapes, styled_spans,
     };
 
@@ -1539,12 +1563,50 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_expands_to_the_next_stop_and_multibyte_text_keeps_its_bytes() {
-        assert_eq!(strip_escapes("a\tb\tc"), "a   b   c");
-        assert_eq!(strip_escapes("\tx"), "    x");
+    fn a_tab_stays_one_character_and_multibyte_text_keeps_its_bytes() {
+        assert_eq!(strip_escapes("a\t\u{1b}[31mb\u{1b}[0m"), "a\tb");
         let line = parse_sgr("é\u{1b}[31mü\u{1b}[0m");
         assert_eq!(line.text, "éü");
         assert_eq!(line.runs[0].range, 2..4);
+    }
+
+    #[test]
+    fn a_mark_after_a_tab_draws_on_its_character_and_copy_keeps_the_tab() {
+        // `b` is character 2 of `a\tb`; drawn, the tab is three spaces and `b` is byte 4.
+        let line = parse_sgr("a\tb");
+        let spans = styled_spans(&line, &[(2..3, MarkKind::Current)]);
+        let (drawn, spans) = expand_tabs(&line.text, spans);
+        assert_eq!(drawn, "a   b");
+        assert_eq!(&drawn[spans[0].range.clone()], "b");
+        // A span over the tab covers all its spaces; a tab at a stop is a whole stop.
+        let (drawn, spans) = expand_tabs(
+            "\tx",
+            vec![Span {
+                range: 0..1,
+                style: red(),
+                mark: None,
+            }],
+        );
+        assert_eq!(drawn, "    x");
+        assert_eq!(spans[0].range, 0..4);
+        let source = Tabbed;
+        assert_eq!(copy_text(&source, 0..1, false), "a\tb");
+    }
+
+    /// One line with a tab.
+    struct Tabbed;
+
+    impl LogSource for Tabbed {
+        fn len(&self) -> usize {
+            1
+        }
+
+        fn line(&self, _: usize) -> LogLine {
+            LogLine {
+                text: "a\t\u{1b}[1mb\u{1b}[0m".into(),
+                ..LogLine::default()
+            }
+        }
     }
 
     #[test]

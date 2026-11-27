@@ -24,6 +24,7 @@ pub fn all() -> Vec<Showcase> {
         showcases::tab_strip::showcase(),
         showcases::find_bar::showcase(),
         showcases::find_bar_empty::showcase(),
+        showcases::find_bar_searching::showcase(),
         showcases::command_palette::showcase(),
         showcases::command_palette_query::showcase(),
         showcases::confirm_dialog::showcase(),
