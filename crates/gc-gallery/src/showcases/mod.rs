@@ -4,6 +4,7 @@ pub mod alert_dialog_confirm;
 pub mod alert_variants;
 pub mod app_shell;
 pub mod app_shell_detail;
+pub mod app_shell_dock;
 pub mod app_shell_home;
 pub mod app_shell_rail;
 pub mod app_shell_search;

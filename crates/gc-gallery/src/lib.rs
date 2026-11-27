@@ -20,6 +20,7 @@ pub fn all() -> Vec<Showcase> {
         showcases::app_shell_detail::showcase(),
         showcases::app_shell_search::showcase(),
         showcases::app_shell_home::showcase(),
+        showcases::app_shell_dock::showcase(),
         showcases::tab_strip::showcase(),
         showcases::find_bar::showcase(),
         showcases::find_bar_empty::showcase(),
