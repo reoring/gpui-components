@@ -720,7 +720,15 @@ fn group_view(
     let body = match &group.body {
         Body::Fields(fields) => fields_list(scope, g, fields, cx),
         Body::Items(items) => items_list(g, items, cx),
-        Body::Chips(chips) => chip_list(scope, g, &group.title, chips, focus, window, cx),
+        Body::Chips(chips) => {
+            let group_chips = GroupChips {
+                panel: scope.panel,
+                group: g,
+                title: &group.title,
+                focus,
+            };
+            chip_list(&group_chips, chips, window, cx)
+        }
     };
     v_flex()
         .id(SharedString::from(format!("detail-group-{g}")))
@@ -998,13 +1006,19 @@ fn item_row(at: (usize, usize), item: &Item, room: bool, cx: &App) -> AnyElement
         .into_any_element()
 }
 
-/// The chips of a group, wrapping; `focus` holds one handle per chip.
+/// What the chips of one group share: the panel to tell, the group's index and title (the label
+/// a chip reports with its text), and one focus handle per chip.
+struct GroupChips<'a> {
+    panel: &'a WeakEntity<DetailPanel>,
+    group: usize,
+    title: &'a SharedString,
+    focus: &'a [FocusHandle],
+}
+
+/// The chips of a group, wrapping.
 fn chip_list(
-    scope: &Scope<'_>,
-    g: usize,
-    title: &SharedString,
+    group: &GroupChips<'_>,
     chips: &[SharedString],
-    focus: &[FocusHandle],
     window: &Window,
     cx: &App,
 ) -> AnyElement {
@@ -1013,10 +1027,12 @@ fn chip_list(
         .flex_wrap()
         .gap_1p5()
         .py(rems(LINE_PAD))
-        .children(chips.iter().enumerate().map(|(c, text)| {
-            let chip_id = SharedString::from(format!("detail-chip-{g}-{c}"));
-            chip(scope, chip_id, title, text, focus.get(c), window, cx)
-        }))
+        .children(
+            chips
+                .iter()
+                .enumerate()
+                .map(|(c, text)| chip(group, c, text, window, cx)),
+        )
         .into_any_element()
 }
 
@@ -1032,25 +1048,25 @@ fn copy_chip(
     emit(panel, DetailPanelEvent::Copied { label, value }, cx);
 }
 
-/// A chip that copies `text` when pressed: a Kit `Tag` in the mono font, showing its start
-/// ([`chip_preview`]) when it is long; the tooltip names all of it.
+/// Chip `c` of `group`, which copies `text` when pressed: a Kit `Tag` in the mono font, showing
+/// its start ([`chip_preview`]) when it is long; the tooltip names all of it.
 fn chip(
-    scope: &Scope<'_>,
-    id: SharedString,
-    label: &SharedString,
+    group: &GroupChips<'_>,
+    c: usize,
     text: &SharedString,
-    focus: Option<&FocusHandle>,
     window: &Window,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
+    let id = SharedString::from(format!("detail-chip-{}-{c}", group.group));
+    let focus = group.focus.get(c);
     let action = SharedString::from(format!("{COPY} {text}"));
     let tooltip = action.clone();
     let focused = focus.is_some_and(|focus| focus.is_focused(window));
     let preview = chip_preview(text);
     let cut = preview.is_some();
-    let (click_panel, key_panel) = (scope.panel.clone(), scope.panel.clone());
-    let (click_label, key_label) = (label.clone(), label.clone());
+    let (click_panel, key_panel) = (group.panel.clone(), group.panel.clone());
+    let (click_label, key_label) = (group.title.clone(), group.title.clone());
     let (click_value, key_value) = (text.clone(), text.clone());
     div()
         .id(id)
