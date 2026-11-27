@@ -8,12 +8,13 @@
 //! in the count's colour, and end in a muted note of when the last one was. Select a row: the
 //! panel says once what the row says (kind, namespace and age in its header, the status line,
 //! then the other cells, the restart count read as the table reads it), with an Open button;
-//! close the panel and the selection goes.
+//! Open and a copy button say on the line under the panel what was heard. Close the panel and
+//! the selection goes.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gc_showcase::gpui_kit::component::{ActiveTheme as _, h_flex};
+use gc_showcase::gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gc_showcase::gpui_kit::{
     AnyView, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
     SharedString, Styled as _, Subscription, Window, div, px,
@@ -242,6 +243,8 @@ struct PodsBesidePanel {
     pods: Rc<Pods>,
     panel: Entity<DetailPanel>,
     open: bool,
+    /// What the panel last reported, on the line under it.
+    last: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -260,11 +263,26 @@ impl Render for PodsBesidePanel {
                     .child(self.table.clone()),
             )
             .child(
-                div()
+                v_flex()
                     .w(px(PANEL_WIDTH))
                     .h_full()
                     .flex_shrink_0()
-                    .children(self.open.then(|| self.panel.clone())),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .children(self.open.then(|| self.panel.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .h_6()
+                            .px_4()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .truncate()
+                            .children(self.last.clone()),
+                    ),
             )
     }
 }
@@ -296,9 +314,13 @@ fn build(window: &mut Window, cx: &mut App) -> AnyView {
                                 this.panel
                                     .update(cx, |panel, cx| panel.set_detail(detail(pod), cx));
                                 this.open = true;
+                                this.last = None;
                             }
                         }
-                        LiveTableEvent::SelectionCleared => this.open = false,
+                        LiveTableEvent::SelectionCleared => {
+                            this.open = false;
+                            this.last = None;
+                        }
                         LiveTableEvent::SortRequested { .. }
                         | LiveTableEvent::RowActivated { .. } => {}
                     }
@@ -308,11 +330,24 @@ fn build(window: &mut Window, cx: &mut App) -> AnyView {
             cx.subscribe(
                 &panel,
                 |this: &mut PodsBesidePanel, _, event: &DetailPanelEvent, cx| {
-                    if matches!(event, DetailPanelEvent::CloseRequested) {
-                        this.open = false;
-                        this.table.update(cx, |table, cx| table.select(None, cx));
-                        cx.notify();
-                    }
+                    this.last = match event {
+                        DetailPanelEvent::CloseRequested => {
+                            this.open = false;
+                            this.table.update(cx, |table, cx| table.select(None, cx));
+                            None
+                        }
+                        DetailPanelEvent::Action(id) => Some(format!("Action {id}").into()),
+                        DetailPanelEvent::Copied { label, value } => {
+                            Some(format!("Copied {label}: {value}").into())
+                        }
+                        DetailPanelEvent::LinkActivated { group, field } => {
+                            Some(format!("Link {group}.{field}").into())
+                        }
+                        DetailPanelEvent::MoreActivated { group } => {
+                            Some(format!("More {group}").into())
+                        }
+                    };
+                    cx.notify();
                 },
             ),
         ];
@@ -321,6 +356,7 @@ fn build(window: &mut Window, cx: &mut App) -> AnyView {
             pods,
             panel,
             open: true,
+            last: None,
             _subscriptions: subscriptions,
         }
     })
