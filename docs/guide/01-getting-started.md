@@ -278,8 +278,8 @@ code, suggestions?}` with exit code 1, or 2 when the arguments were not understo
 |---|---|---|
 | Components catalogued | 173 | 160 elements and 13 views of GPUI Kit 0.8.0, derived from rustdoc |
 | Components with a showcase | 65 | Variants and states, live in the viewer |
-| Showcases | 137 | Each renders off screen in light and dark |
-| Templates | 31 | Each builds against `gpui-kit` alone |
+| Showcases | 140 | Each renders off screen in light and dark |
+| Templates | 32 | Each builds against `gpui-kit` alone |
 | Themes | 6 | Each passes the contrast check in both variants |
 
 Templates by kind:
@@ -290,7 +290,7 @@ Templates by kind:
 - **Overlays:** `command-palette`, `confirm-dialog`, `form-dialog`, `about-dialog`
 - **Blocks:** `tab-strip`, `nav-list`, `find-bar`, `file-tree`, `icon-picker`,
   `empty-and-error-states`, `detail-panel`, `list-toolbar`, `page-header`, `property-sheet`,
-  `theme-menu`, `code-view`
+  `theme-menu`, `code-view`, `qa-thread`
 
 ## Known limits
 

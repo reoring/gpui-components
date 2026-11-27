@@ -94,6 +94,7 @@ templates! {
     confirm_dialog: "confirm-dialog", "Confirm dialog", Overlay, "Overlay";
     form_dialog: "form-dialog", "Form dialog", Overlay, "Form";
     chat_panel: "chat-panel", "Chat panel", Page, "AI Chat";
+    qa_thread: "qa-thread", "Q&A thread", Block, "AI Chat";
     welcome_page: "welcome-page", "Welcome page", Page, "Content";
     data_table_page: "data-table-page", "Data table page", Page, "Table";
     file_tree: "file-tree", "File tree", Block, "Tools";
