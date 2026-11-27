@@ -96,6 +96,7 @@ is requested from the primary.
 | `crates/gc-catalog/**`, `crates/gc-cli/**`, `catalog/**` | slice A (deep-worker) | Catalog derivation, generator, the `gpc` binary |
 | `crates/gc-render/**` | slice B (deep-worker) | Off-screen renderer library |
 | `crates/gc-gallery/**` | slice C (designer) | Showcases, registry, `gpc-gallery` windowed viewer |
+| `crates/gc-terminal/**` | designer (§16) | A terminal: an emulator without GPUI and a view. Linked by an application, not copied |
 | `crates/gpc-render/**` | primary, at integration | `fn main() -> ExitCode { gc_render::main_with(gc_gallery::all) }` |
 
 `members = ["crates/*"]`, so a new crate needs no root edit. A crate depends on a sibling by
@@ -110,6 +111,7 @@ gpc (gc-cli) ──> gc-catalog ──> gc-contract
 gpc-render ──> gc-render ──> gc-showcase ──> gc-contract, gpui-kit
            └─> gc-gallery ─> gc-showcase
                           └─> gc-templates [views] ──> gpui-kit
+                          └─> gc-terminal ──> gpui-kit, vt100
 gpc-gallery (bin of gc-gallery)
 ```
 
@@ -548,3 +550,47 @@ window's edge, stretched a short column across the spare width, and read like a 
   between the insets; hover and selection fills run edge to edge.
 - The file is 1,697 lines without its tests. Not verified: a drag with a real pointer (the
   showcase resizes through `resize_column`).
+
+## 16. A panel that shows an object, a dock, a log and a terminal (2026-11-27)
+
+Taillamp's record §21 and §22: its side panel repeated the selected row, and it had nowhere to
+show a log or a shell. The rule of that pass is this repository's: a part is looked for here
+first (`gpc search`, `gpc component`, `gpc template`); what the Kit has is used, not drawn
+again; what is missing and needs `gpui_kit` alone is a template or new vocabulary of one; what
+needs another crate cannot be a template (rule 1) and is a crate an application links.
+
+- `detail-panel`: `Group { title, count, body, more }` replaces `FieldGroup`; `Body` is `Fields`
+  (the Kit's `DescriptionList`, as `property-sheet`), `Items` (a toned title, an aside, a note
+  at the far end, a text cut after three lines: the one part the template draws itself) or
+  `Chips` (Kit `Tag`s that copy themselves). `Field` gains `note` and `mark` with `live-table`'s
+  meaning and `link` (a Kit link button, which takes the keyboard; the Kit's `Link` does not).
+  `Detail` gains `commands` (worded buttons under the status line; a disabled one says why in
+  its tooltip), `notice` (a Kit `Alert`) and `pending` (a Kit `Skeleton`). Sizes are rems: the
+  label column 7.5 rem, a one-line field row 2 rem.
+- `app-shell`: `Side::Bottom`, a region under the main region between the columns, in a Kit
+  `v_resizable` with the main view; the rule of the other sides (no panels, no region), and
+  the dragged height comes back when the side is filled again. The main view is always in
+  that group, so opening the region does not move the main view's element state. The five
+  earlier showcases render the same bytes.
+- `log-view` (new, block): the lines of a log the application owns and replaces, on GPUI's
+  `uniform_list`: a frame reads the lines in view and no others (a test counts them on a
+  100,000-line source). Follow with `Jump to latest`, a time column, SGR colour for the lines
+  in view (a pure parser; the sixteen colours are theme tokens), line selection and copy,
+  marks for what the application found, a bar (source select, Follow, Time, Previous, Copy,
+  find) and a notice. Lines do not wrap: one height is what makes the list virtual.
+- `find-bar`: a second way to use it, for an application that searches itself (a text too
+  large to hand over): the query goes out, what was found comes in, and next and previous are
+  requests. What existing consumers do is unchanged.
+- `gc-terminal` (new crate, the first part that is linked rather than copied): an emulator on
+  `vt100` 0.18 that knows no GPUI and is `Send` (`feed`, `resize`, `scroll`, `screen() ->
+  Arc<Screen>`, pure `key_bytes` and `paste_bytes`), and `TerminalView`, which draws a screen
+  it is given on a cell grid and reports input, its size in cells, scroll requests and copies.
+  An application feeds the emulator off the UI thread and hands over finished screens. Box
+  drawing and block characters are rectangles, so lines join. It builds for wasm32. Not done:
+  mouse reporting, answers to device queries, input-method composition.
+- Templates are also checked under the lints of the application that copies them (Taillamp's
+  profile: six arguments, 120 lines and complexity 25 per function, Clippy's defaults denied):
+  a copy may not be changed, so a lint it fails is fixed here.
+- Not verified: none of the new showcases was exercised in a browser as §12 did (a click, a
+  drag, the wheel, typing in the terminal); they were drawn in the Taillamp theme, light and
+  dark, and in two other themes, and looked at.
