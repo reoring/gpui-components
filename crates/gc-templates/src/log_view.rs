@@ -1728,7 +1728,7 @@ mod tests {
             LogLine {
                 text: format!("\u{1b}[32mline\u{1b}[0m {index}").into(),
                 time: SharedString::from(format!("12:00:{:02}", index % 60)),
-                tone: if index % 10 == 0 {
+                tone: if index.is_multiple_of(10) {
                     Tone::Warning
                 } else {
                     Tone::Neutral

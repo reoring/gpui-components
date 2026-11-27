@@ -107,17 +107,12 @@ pub fn ask_unsaved_changes(
         ),
         (UnsavedChoice::Save, SAVE.into(), ButtonVariant::Primary),
     ];
-    let enter = Some(UnsavedChoice::Save);
-    let escape = UnsavedChoice::Cancel;
-    open_choice(
-        question,
-        buttons.into(),
-        enter,
-        escape,
-        window,
-        cx,
-        on_choice,
-    )
+    let answers = Answers {
+        buttons: buttons.into(),
+        enter: Some(UnsavedChoice::Save),
+        escape: UnsavedChoice::Cancel,
+    };
+    open_choice(question, answers, window, cx, on_choice)
 }
 
 /// Ask Cancel / `confirm` (a danger button) before a destructive action; Enter only activates the
@@ -133,42 +128,40 @@ pub fn confirm_destructive(
         (ConfirmChoice::Cancel, CANCEL.into(), ButtonVariant::Default),
         (ConfirmChoice::Confirm, confirm, ButtonVariant::Danger),
     ];
-    let escape = ConfirmChoice::Cancel;
-    open_choice(
-        question,
-        buttons.into(),
-        None,
-        escape,
-        window,
-        cx,
-        on_choice,
-    )
+    let answers = Answers {
+        buttons: buttons.into(),
+        enter: None,
+        escape: ConfirmChoice::Cancel,
+    };
+    open_choice(question, answers, window, cx, on_choice)
 }
 
 /// Tell the user something with a single OK button (an About box, a finished task). `false` (and
 /// no dialog) while another dialog is open.
 pub fn show_notice(question: Question, window: &mut Window, cx: &mut App) -> bool {
-    let buttons = [((), OK.into(), ButtonVariant::Primary)];
-    open_choice(
-        question,
-        buttons.into(),
-        Some(()),
-        (),
-        window,
-        cx,
-        |_, _, _| {},
-    )
+    let answers = Answers {
+        buttons: [((), OK.into(), ButtonVariant::Primary)].into(),
+        enter: Some(()),
+        escape: (),
+    };
+    open_choice(question, answers, window, cx, |_, _, _| {})
 }
 
-/// Open a dialog asking `question` with `buttons` (choice, label, variant) in footer order. Enter
-/// gives the focused button's choice, else `enter` (`None`: Enter does nothing); Escape and the
-/// close button give `escape`. Every answer closes the dialog, focuses what had the focus before
-/// it opened, then calls `on_choice`.
-fn open_choice<C: Copy + PartialEq + 'static>(
-    question: Question,
+/// The answers of one dialog: `buttons` (choice, label, variant) in footer order; what Enter
+/// gives when no button has the focus (`None`: Enter does nothing); what Escape and the close
+/// button give.
+struct Answers<C> {
     buttons: Rc<[(C, SharedString, ButtonVariant)]>,
     enter: Option<C>,
     escape: C,
+}
+
+/// Open a dialog asking `question` with `answers`. Enter gives the focused button's choice, else
+/// `answers.enter`; Escape and the close button give `answers.escape`. Every answer closes the
+/// dialog, focuses what had the focus before it opened, then calls `on_choice`.
+fn open_choice<C: Copy + PartialEq + 'static>(
+    question: Question,
+    answers: Answers<C>,
     window: &mut Window,
     cx: &mut App,
     on_choice: impl Fn(C, &mut Window, &mut App) + 'static,
@@ -176,6 +169,11 @@ fn open_choice<C: Copy + PartialEq + 'static>(
     if window.has_active_dialog(cx) {
         return false;
     }
+    let Answers {
+        buttons,
+        enter,
+        escape,
+    } = answers;
     let restore_focus = window.focused(cx);
     let answer = Rc::new(move |choice: C, window: &mut Window, cx: &mut App| {
         if let Some(handle) = &restore_focus {
