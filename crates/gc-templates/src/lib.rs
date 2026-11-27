@@ -116,6 +116,7 @@ templates! {
     page_header: "page-header", "Page header", Block, "Content";
     theme_menu: "theme-menu", "Theme menu", Block, "Settings";
     property_sheet: "property-sheet", "Property sheet", Block, "Content";
+    log_view: "log-view", "Log view", Block, "Tools";
     code_view: "code-view", "Code view", Block, "Tools";
 }
 
