@@ -6,12 +6,13 @@
 //! back last. Status cells carry a tone: a dot and the word, the text in the body colour except
 //! a failing pod's (danger) and a finished one's (muted). Restarts carry theirs without a dot,
 //! in the count's colour, and end in a muted note of when the last one was. Select a row: the
-//! panel shows the pod, with an Open action; close the panel and the selection goes.
+//! panel says once what the row says (kind, namespace and age in its header, the status line,
+//! then the other cells, the restart count read as the table reads it), with an Open button;
+//! close the panel and the selection goes.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gc_showcase::gpui_kit::assets::IconName;
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, h_flex};
 use gc_showcase::gpui_kit::{
     AnyView, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
@@ -19,7 +20,7 @@ use gc_showcase::gpui_kit::{
 };
 use gc_showcase::{Showcase, Subject};
 use gc_templates::detail_panel::{
-    self, Detail, DetailAction, DetailPanel, DetailPanelEvent, DetailStatus, Field, FieldGroup,
+    self, Body, Detail, DetailAction, DetailPanel, DetailPanelEvent, DetailStatus, Field, Group,
 };
 use gc_templates::live_table::{
     ColumnKind, ColumnSpec, EmptyState, LiveTable, LiveTableEvent, RowSource, Tone, ToneMark,
@@ -200,15 +201,10 @@ fn panel_tone(tone: Tone) -> detail_panel::Tone {
 }
 
 fn detail(pod: &Pod) -> Detail {
-    let field = |label: &'static str, value: &'static str| Field {
-        label: label.into(),
-        value: value.into(),
-        tone: detail_panel::Tone::Neutral,
-        mono: false,
-    };
+    let (restarts, note) = split(pod.5);
     Detail {
         title: pod.1.into(),
-        subtitle: format!("Pod · {}", pod.0).into(),
+        subtitle: format!("Pod · {} · {}", pod.0, pod.6).into(),
         status: Some(DetailStatus {
             text: pod.3.into(),
             tone: panel_tone(pod.4),
@@ -216,17 +212,28 @@ fn detail(pod: &Pod) -> Detail {
         actions: vec![DetailAction {
             id: "open".into(),
             label: "Open".into(),
-            icon: Some(IconName::ExternalLink),
+            icon: None,
+            disabled: None,
         }],
-        groups: vec![FieldGroup {
-            title: "Overview".into(),
-            fields: vec![
-                field("Namespace", pod.0),
-                field("Ready", pod.2),
-                field("Restarts", pod.5),
-                field("Age", pod.6),
-            ],
+        groups: vec![Group {
+            body: Body::Fields(vec![
+                Field {
+                    label: "Ready".into(),
+                    value: pod.2.into(),
+                    ..Field::default()
+                },
+                Field {
+                    label: "Restarts".into(),
+                    value: restarts.into(),
+                    note: note.into(),
+                    tone: panel_tone(restarts_tone(pod)),
+                    mark: detail_panel::ToneMark::Text,
+                    ..Field::default()
+                },
+            ]),
+            ..Group::default()
         }],
+        ..Detail::default()
     }
 }
 
