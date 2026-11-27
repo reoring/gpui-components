@@ -7,7 +7,7 @@
 //! says which happened.
 
 use gc_showcase::gpui_kit::assets::IconName;
-use gc_showcase::gpui_kit::component::button::{Button, ButtonVariants as _};
+use gc_showcase::gpui_kit::component::button::Button;
 use gc_showcase::gpui_kit::component::list::ListItem;
 use gc_showcase::gpui_kit::component::tab::{Tab, TabBar};
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
@@ -284,28 +284,18 @@ struct Logs;
 impl Render for Logs {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let close = |id: &'static str| {
-            Button::new(id)
-                .ghost()
-                .xsmall()
-                .icon(IconName::Close)
-                .tooltip("Close tab")
-                .accessibility_label("Close tab")
-        };
         let tabs = TabBar::new("log-tabs")
             .small()
             .selected_index(0)
             .child(
                 Tab::new()
                     .label("api logs")
-                    .prefix(div().pl_2().child(Icon::new(IconName::ScrollText).xsmall()))
-                    .suffix(div().pr_1().child(close("close-api"))),
+                    .prefix(div().pl_2().child(Icon::new(IconName::ScrollText).xsmall())),
             )
             .child(
                 Tab::new()
                     .label("worker logs")
-                    .prefix(div().pl_2().child(Icon::new(IconName::ScrollText).xsmall()))
-                    .suffix(div().pr_1().child(close("close-worker"))),
+                    .prefix(div().pl_2().child(Icon::new(IconName::ScrollText).xsmall())),
             );
         let lines = LOG_LINES.iter().map(|(time, text, warning)| {
             h_flex()
