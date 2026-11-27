@@ -15,6 +15,7 @@ use gc_showcase::gpui_kit::{
 use gc_showcase::{Showcase, Subject, stage};
 use gc_templates::live_table::{
     ColumnKind, ColumnSpec, EmptyState, LiveTable, LiveTableEvent, RowSource, SortDirection, Tone,
+    ToneMark,
 };
 
 /// Queue, name, steps, status, its tone, attempts and age in minutes of each job.
@@ -268,6 +269,8 @@ fn columns(sort: Sort) -> Vec<ColumnSpec> {
             .map(|(_, direction)| direction),
         width,
         primary: title == "Name",
+        quiet: title == "Queue",
+        mark: ToneMark::Dot,
     };
     vec![
         column(0, "Queue", ColumnKind::Text, None),

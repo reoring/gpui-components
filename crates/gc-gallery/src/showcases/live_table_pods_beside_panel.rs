@@ -1,11 +1,12 @@
 //! The `live-table` template beside the `detail-panel` block, at the widths a 1,280 px window
 //! leaves them next to a navigation column: the table 632 px, its frame included, the panel
-//! 380 px. Pods of a cluster in six columns without widths (Namespace, Name as the primary
-//! column, Ready, Status, Restarts as a number and Age), with content hints for all but Restarts
-//! and Age. Every header stays whole, Namespace included; Name gives width back last. Status
-//! cells carry a tone: a dot and the word, the text in the body colour except a failing pod's
-//! (danger) and a finished one's (muted). Select a row: the panel shows the pod, with an Open
-//! action; close the panel and the selection goes.
+//! 380 px. Pods of a cluster in six columns without widths (Name as the primary column,
+//! Namespace as a quiet one, Ready, Status, Restarts as a short count with a note and Age), with
+//! content hints for all but Age. Every header stays whole, Namespace included; Name gives width
+//! back last. Status cells carry a tone: a dot and the word, the text in the body colour except
+//! a failing pod's (danger) and a finished one's (muted). Restarts carry theirs without a dot,
+//! in the count's colour, and end in a muted note of when the last one was. Select a row: the
+//! panel shows the pod, with an Open action; close the panel and the selection goes.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -21,10 +22,12 @@ use gc_templates::detail_panel::{
     self, Detail, DetailAction, DetailPanel, DetailPanelEvent, DetailStatus, Field, FieldGroup,
 };
 use gc_templates::live_table::{
-    ColumnKind, ColumnSpec, EmptyState, LiveTable, LiveTableEvent, RowSource, Tone,
+    ColumnKind, ColumnSpec, EmptyState, LiveTable, LiveTableEvent, RowSource, Tone, ToneMark,
+    cell_chars,
 };
 
-/// Namespace, name, ready containers, status, its tone, restarts and age of each pod.
+/// Namespace, name, ready containers, status, its tone, restarts (with when the last one was)
+/// and age of each pod.
 type Pod = (
     &'static str,
     &'static str,
@@ -36,7 +39,7 @@ type Pod = (
 );
 
 #[rustfmt::skip]
-const PODS: [Pod; 14] = [
+pub(crate) const PODS: [Pod; 14] = [
     ("kube-system", "coredns-5d78c9869d-8xk2p", "1/1", "Running", Tone::Success, "0", "41d"),
     ("kube-system", "coredns-5d78c9869d-q7m4z", "1/1", "Running", Tone::Success, "0", "41d"),
     ("kube-system", "etcd-control-plane-1", "1/1", "Running", Tone::Success, "2 (9d ago)", "41d"),
@@ -52,44 +55,67 @@ const PODS: [Pod; 14] = [
     ("default", "web-frontend-7c9d8f6b5-9mq4t", "0/1", "ContainerCreating", Tone::Warning, "0", "8s"),
     ("default", "report-generator-28417920-hz6vd", "0/1", "Completed", Tone::Muted, "0", "5h"),
 ];
-const COLUMNS: usize = 6;
-/// Restarts and Age give no content hint, as a client that does not measure numbers and ages.
+pub(crate) const COLUMNS: usize = 6;
+const NAME: usize = 0;
+const NAMESPACE: usize = 1;
+const STATUS: usize = 3;
 const RESTARTS: usize = 4;
+/// Age gives no content hint, as a client that does not measure ages.
 const AGE: usize = 5;
+/// Restarts at which a pod's count warns, and at which it needs a person.
+const RESTARTS_WARN: u32 = 1;
+const RESTARTS_FAIL: u32 = 10;
 /// The widths a 1,280 px window leaves the table (its frame included) and the panel.
 const TABLE_WIDTH: f32 = 632.;
 const PANEL_WIDTH: f32 = 380.;
 
-fn text(pod: &Pod, column: usize) -> SharedString {
+/// A cell's whole text: restarts with their note.
+fn text(pod: &Pod, column: usize) -> &'static str {
     match column {
-        0 => pod.0,
-        1 => pod.1,
+        NAME => pod.1,
+        NAMESPACE => pod.0,
         2 => pod.2,
-        3 => pod.3,
+        STATUS => pod.3,
         RESTARTS => pod.5,
         _ => pod.6,
     }
-    .into()
 }
 
-fn id(pod: usize) -> SharedString {
+/// A cell's text and its note: `14 (2m ago)` is the count `14` and the note `(2m ago)`.
+fn split(text: &'static str) -> (&'static str, &'static str) {
+    text.split_once(' ').unwrap_or((text, ""))
+}
+
+/// A pod's restart count as a tone: none plain, a few warning, many danger.
+fn restarts_tone(pod: &Pod) -> Tone {
+    match split(pod.5).0.parse::<u32>().unwrap_or(0) {
+        count if count >= RESTARTS_FAIL => Tone::Danger,
+        count if count >= RESTARTS_WARN => Tone::Warning,
+        _ => Tone::Plain,
+    }
+}
+
+pub(crate) fn id(pod: usize) -> SharedString {
     format!("pod-{pod}").into()
 }
 
 /// The pods in their own order, with an index from id to position and each column's longest
 /// text, measured once.
-struct Pods {
+pub(crate) struct Pods {
     index: HashMap<SharedString, usize>,
     chars: [usize; COLUMNS],
 }
 
 impl Pods {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut chars = [0; COLUMNS];
         for (column, chars) in chars.iter_mut().enumerate() {
             *chars = PODS
                 .iter()
-                .map(|pod| text(pod, column).chars().count())
+                .map(|pod| {
+                    let (text, note) = split(text(pod, column));
+                    cell_chars(text, note)
+                })
                 .max()
                 .unwrap_or(0);
         }
@@ -115,36 +141,49 @@ impl RowSource for Pods {
 
     fn cell(&self, row: usize, column: usize) -> SharedString {
         PODS.get(row)
-            .map(|pod| text(pod, column))
+            .map(|pod| split(text(pod, column)).0.into())
+            .unwrap_or_default()
+    }
+
+    fn note(&self, row: usize, column: usize) -> SharedString {
+        PODS.get(row)
+            .map(|pod| split(text(pod, column)).1.into())
             .unwrap_or_default()
     }
 
     fn tone(&self, row: usize, column: usize) -> Tone {
         match PODS.get(row) {
-            Some(pod) if column == 3 => pod.4,
+            Some(pod) if column == STATUS => pod.4,
+            Some(pod) if column == RESTARTS => restarts_tone(pod),
             _ => Tone::Plain,
         }
     }
 
     fn column_chars(&self, column: usize) -> Option<usize> {
-        (column != RESTARTS && column != AGE).then(|| self.chars[column])
+        (column != AGE).then(|| self.chars[column])
     }
 }
 
-fn columns() -> Vec<ColumnSpec> {
+pub(crate) fn columns() -> Vec<ColumnSpec> {
     let column = |title: &'static str, kind| ColumnSpec {
         title: title.into(),
         kind,
         sort: None,
         width: None,
         primary: title == "Name",
+        quiet: title == "Namespace",
+        mark: if title == "Restarts" {
+            ToneMark::Text
+        } else {
+            ToneMark::Dot
+        },
     };
     vec![
-        column("Namespace", ColumnKind::Text),
         column("Name", ColumnKind::Text),
+        column("Namespace", ColumnKind::Text),
         column("Ready", ColumnKind::Short),
         column("Status", ColumnKind::Short),
-        column("Restarts", ColumnKind::Number),
+        column("Restarts", ColumnKind::Short),
         column("Age", ColumnKind::Age),
     ]
 }

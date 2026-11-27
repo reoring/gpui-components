@@ -9,7 +9,8 @@ use gc_showcase::gpui_kit::{
 };
 use gc_showcase::{Showcase, Subject, stage};
 use gc_templates::live_table::{
-    ColumnKind, ColumnSpec, EmptyState, LiveTable, LiveTableEvent, Notice, RowSource, SortDirection,
+    ColumnKind, ColumnSpec, EmptyState, LiveTable, LiveTableEvent, Notice, RowSource,
+    SortDirection, ToneMark,
 };
 
 /// What the filter left of the list: nothing.
@@ -45,6 +46,8 @@ fn columns(sort: Sort) -> Vec<ColumnSpec> {
             .map(|(_, direction)| direction),
         width,
         primary: title == "Name",
+        quiet: title == "Queue",
+        mark: ToneMark::Dot,
     };
     vec![
         column(0, "Name", ColumnKind::Text, Some(280.)),

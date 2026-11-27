@@ -13,6 +13,7 @@ use gc_showcase::gpui_kit::{
 use gc_showcase::{Showcase, Subject, stage};
 use gc_templates::live_table::{
     ColumnKind, ColumnSpec, EmptyState, LiveTable, LiveTableEvent, RowSource, SortDirection, Tone,
+    ToneMark,
 };
 
 /// Queues and the tasks each one runs, two jobs per task.
@@ -209,6 +210,8 @@ fn columns(sort: Sort) -> Vec<ColumnSpec> {
             .map(|(_, direction)| direction),
         width,
         primary: title == "Name",
+        quiet: title == "Queue",
+        mark: ToneMark::Dot,
     };
     vec![
         column(QUEUE, "Queue", ColumnKind::Text, None),

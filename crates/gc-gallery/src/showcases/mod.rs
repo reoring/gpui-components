@@ -82,6 +82,7 @@ pub mod live_table_long_names;
 pub mod live_table_narrow;
 pub mod live_table_no_match;
 pub mod live_table_pods_beside_panel;
+pub mod live_table_pods_wide;
 pub mod live_table_tones;
 pub mod master_detail;
 pub mod master_detail_empty;
