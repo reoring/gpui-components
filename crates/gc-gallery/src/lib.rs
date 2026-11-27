@@ -86,6 +86,10 @@ pub fn all() -> Vec<Showcase> {
         showcases::property_sheet_minimal::showcase(),
         showcases::code_view::showcase(),
         showcases::code_view_large::showcase(),
+        showcases::terminal::showcase(),
+        showcases::terminal_colors::showcase(),
+        showcases::terminal_fullscreen::showcase(),
+        showcases::terminal_typing::showcase(),
         showcases::select_states::showcase(),
         showcases::combobox_states::showcase(),
         showcases::dropdown_button_variants::showcase(),
@@ -227,6 +231,7 @@ pub fn component_categories() -> Vec<(&'static str, Vec<&'static str>)> {
                 "Avatar",
                 "Icon",
                 "Carousel",
+                "TerminalView",
             ],
         ),
         (
