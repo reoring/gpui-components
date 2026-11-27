@@ -1,13 +1,24 @@
 //! Find bar: a search input docked above a text the application shows, with a match counter,
 //! previous / next buttons and a close button; matching is smart case (a query without capitals
-//! ignores case).
+//! ignores case, [`ignores_case`]).
 //!
-//! The bar owns the query and the current match. The application hands it the text to search
-//! ([`FindBar::set_text`]) and draws the highlights itself from [`FindBar::matches`] and
-//! [`FindBar::current_match`]: byte ranges into that text, non-overlapping and sorted. Matching
-//! is the free function [`find_matches`], usable without the bar.
+//! The bar owns the query. It is used one of two ways:
+//!
+//! - **The bar searches** a text it is given. The application hands it the text
+//!   ([`FindBar::set_text`]) and draws the highlights itself from [`FindBar::matches`] and
+//!   [`FindBar::current_match`]: byte ranges into that text, non-overlapping and sorted. The bar
+//!   counts and steps through its own matches. Matching is the free function [`find_matches`],
+//!   usable without the bar.
+//! - **The application searches** what it holds (a log of fifty thousand lines, off the UI
+//!   thread). It reads the query from [`FindBarEvent::QueryChanged`] or [`FindBar::query`],
+//!   reports what it found with [`FindBar::set_found`], and hears [`FindStep`] when the person
+//!   asks for the next or previous match: it moves its current match itself and reports again.
+//!   The first call of [`FindBar::set_found`] chooses this way, for the life of the bar; make it
+//!   (with `None`) when the bar is created, before the person types.
 //!
 //! # Use
+//!
+//! The bar searches:
 //!
 //! ```ignore
 //! let bar = cx.new(|cx| FindBar::new(window, cx));
@@ -28,20 +39,47 @@
 //! // Highlight every range of `bar.read(cx).matches()`, the current one more strongly.
 //! ```
 //!
+//! The application searches:
+//!
+//! ```ignore
+//! let bar = cx.new(|cx| {
+//!     let mut bar = FindBar::new(window, cx);
+//!     bar.set_found(None, cx); // this way, from the start
+//!     bar
+//! });
+//! cx.subscribe(&bar, |this, _, event: &FindBarEvent, cx| match event {
+//!     // Start matching `query` in the background (an empty query matches nothing); until it
+//!     // reports, the bar says it is searching.
+//!     FindBarEvent::QueryChanged { query, .. } => this.start_search(query.clone(), cx),
+//!     FindBarEvent::Closed => this.close_find(cx),
+//!     FindBarEvent::Stepped(_) => {}
+//! })
+//! .detach();
+//! cx.subscribe(&bar, |this, _, step: &FindStep, cx| this.move_current(*step, cx)).detach();
+//! // Whenever the matching (or the current match) changes:
+//! bar.update(cx, |bar, cx| bar.set_found(Some(Found { current: Some(4), total: 17 }), cx));
+//! ```
+//!
 //! The bar is open while the application renders it; it never hides itself. Kit components need
 //! the window's root to be the Kit's `Root`; `gpui_kit::open_window` sets that up.
 //!
 //! # Adapt
 //!
-//! - Call [`FindBar::set_text`] whenever the searched text changes; `cursor` decides which match
-//!   becomes current when the query changes (the first one at or after it, wrapping).
-//! - [`find_matches`]: replace to change the rule (whole words, regular expressions).
-//! - `PLACEHOLDER` and the tooltips: the application's wording.
+//! - The bar searches: call [`FindBar::set_text`] whenever the searched text changes; `cursor`
+//!   decides which match becomes current when the query changes (the first one at or after it,
+//!   wrapping).
+//! - The application searches: match with the same rule as the bar ([`find_matches`] on each
+//!   line, or [`ignores_case`] for a matcher of its own); report `None` while a search runs and
+//!   [`Found`] when it is done, and again after each step.
+//! - [`find_matches`] and [`ignores_case`]: replace to change the rule (whole words, regular
+//!   expressions).
+//! - `PLACEHOLDER`, `SEARCHING`, `NO_RESULTS` and the tooltips: the application's wording.
 //!
 //! # Keys
 //!
-//! Typing searches as you type. Enter goes to the next match, Shift+Enter to the previous one,
-//! both wrapping. Escape closes. The previous / next buttons give the keyboard back to the input.
+//! Typing searches as you type. Enter goes to the next match, Shift+Enter to the previous one
+//! (the bar searches: both wrapping; the application searches: [`FindStep`], and the application
+//! decides). Escape closes. The previous / next buttons give the keyboard back to the input.
 
 use std::ops::Range;
 
@@ -57,20 +95,52 @@ use gpui_kit::{
 };
 
 const PLACEHOLDER: &str = "Find";
+/// The counter while the application's search runs.
+const SEARCHING: &str = "Searching…";
+const NO_RESULTS: &str = "No results";
 /// Room for the counter, so the buttons do not move as it changes.
 const COUNTER_MIN_WIDTH: f32 = 72.;
 
 pub enum FindBarEvent {
-    /// The query was edited: every match, and the one that became current (the first at or after
-    /// the cursor given to [`FindBar::set_text`]), if any.
+    /// The query was edited (typing, [`FindBar::set_query`]): the query, and, when the bar
+    /// searches, every match and the one that became current (the first at or after the cursor
+    /// given to [`FindBar::set_text`]), if any. When the application searches, `matches` is
+    /// empty and `current` is `None`.
     QueryChanged {
         matches: Vec<Range<usize>>,
         current: Option<Range<usize>>,
+        query: SharedString,
     },
-    /// Enter, Shift+Enter or a button moved to this match.
+    /// The bar searches: Enter, Shift+Enter or a button moved to this match.
     Stepped(Range<usize>),
     /// Escape or the close button: stop rendering the bar and refocus the text.
     Closed,
+}
+
+/// The application searches: Enter, Shift+Enter or a button asked for the next or previous
+/// match. The application moves its current match and reports it with [`FindBar::set_found`].
+/// Emitted only once there is a match to step to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FindStep {
+    Next,
+    Previous,
+}
+
+/// What the application's search found: `total` matches, and the position of the current one
+/// among them (zero based), if one is current.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    pub current: Option<usize>,
+    pub total: usize,
+}
+
+/// Who counts the matches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Counting {
+    /// The bar, over the text it was given.
+    Own,
+    /// The application; `None` while its search runs.
+    Reported(Option<Found>),
 }
 
 pub struct FindBar {
@@ -81,10 +151,12 @@ pub struct FindBar {
     query: SharedString,
     matches: Vec<Range<usize>>,
     current: Option<usize>,
+    counting: Counting,
     _input_events: Subscription,
 }
 
 impl EventEmitter<FindBarEvent> for FindBar {}
+impl EventEmitter<FindStep> for FindBar {}
 
 impl FindBar {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -97,6 +169,7 @@ impl FindBar {
             query: SharedString::default(),
             matches: Vec::new(),
             current: None,
+            counting: Counting::Own,
             _input_events,
         }
     }
@@ -140,22 +213,66 @@ impl FindBar {
         self.current.map(|ix| self.matches[ix].clone())
     }
 
+    /// The query in the input.
+    pub fn query(&self) -> &SharedString {
+        &self.query
+    }
+
+    /// What the application's search found, or `None` while it runs. The first call makes the
+    /// application the one that searches, for the life of the bar: from then on the counter
+    /// shows what was reported and stepping emits [`FindStep`]. A changed query reads as
+    /// searching until the next report.
+    pub fn set_found(&mut self, found: Option<Found>, cx: &mut Context<Self>) {
+        self.counting = Counting::Reported(found);
+        cx.notify();
+    }
+
     fn refresh(&mut self) {
         self.matches = find_matches(&self.text, &self.query);
         self.current = first_at_or_after(&self.matches, self.cursor);
     }
 
     fn search(&mut self, query: SharedString, cx: &mut Context<Self>) {
-        self.query = query;
+        self.query = query.clone();
         self.refresh();
+        if let Counting::Reported(found) = &mut self.counting {
+            *found = None;
+        }
         cx.emit(FindBarEvent::QueryChanged {
             matches: self.matches.clone(),
             current: self.current_match(),
+            query,
         });
         cx.notify();
     }
 
+    /// What the counter counts: the bar's own matches, or the application's report.
+    fn found(&self) -> Option<Found> {
+        match self.counting {
+            Counting::Own => Some(Found {
+                current: self.current,
+                total: self.matches.len(),
+            }),
+            Counting::Reported(found) => found,
+        }
+    }
+
+    fn can_step(&self) -> bool {
+        self.found().is_some_and(|found| found.total > 0)
+    }
+
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if !self.can_step() {
+            return;
+        }
+        if let Counting::Reported(_) = self.counting {
+            cx.emit(if forward {
+                FindStep::Next
+            } else {
+                FindStep::Previous
+            });
+            return;
+        }
         let Some(current) = self.current else {
             return;
         };
@@ -191,25 +308,42 @@ impl FindBar {
     fn close(&mut self, cx: &mut Context<Self>) {
         cx.emit(FindBarEvent::Closed);
     }
+}
 
-    fn counter(&self) -> SharedString {
-        match self.current {
-            _ if self.query.is_empty() => SharedString::default(),
-            None => "No results".into(),
-            Some(ix) => format!("{}/{}", ix + 1, self.matches.len()).into(),
-        }
+/// What the counter says of `found` for `query`: nothing for an empty query, that the search
+/// runs (`None`), that nothing was found, or the current match's place among them (`4/17`, or
+/// `–/17` with none current).
+fn counter_text(query: &str, found: Option<Found>) -> SharedString {
+    match found {
+        _ if query.is_empty() => SharedString::default(),
+        None => SEARCHING.into(),
+        Some(Found { total: 0, .. }) => NO_RESULTS.into(),
+        Some(Found {
+            current: Some(ix),
+            total,
+        }) => format!("{}/{total}", ix + 1).into(),
+        Some(Found {
+            current: None,
+            total,
+        }) => format!("–/{total}").into(),
     }
+}
+
+/// Whether matching `query` ignores case: smart case, it does unless the query has a capital.
+/// [`find_matches`] follows it; an application that matches itself applies it too.
+pub fn ignores_case(query: &str) -> bool {
+    !query.chars().any(char::is_uppercase)
 }
 
 /// Every non-overlapping match of `query` in `text`, as byte ranges in order. Smart case: a query
 /// without capitals matches ignoring case (`hello` finds `Hello`), one with a capital matches
-/// exactly. An empty query matches nothing. A range always covers whole characters of `text`,
-/// even where lowercasing changes a character's length.
+/// exactly ([`ignores_case`]). An empty query matches nothing. A range always covers whole
+/// characters of `text`, even where lowercasing changes a character's length.
 pub fn find_matches(text: &str, query: &str) -> Vec<Range<usize>> {
     if query.is_empty() {
         return Vec::new();
     }
-    if query.chars().any(char::is_uppercase) {
+    if !ignores_case(query) {
         return text
             .match_indices(query)
             .map(|(at, found)| at..at + found.len())
@@ -251,14 +385,16 @@ impl Render for FindBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let none_found = self.current.is_none() && !self.query.is_empty();
+        let found = self.found();
+        let none_found = !self.query.is_empty() && found.is_some_and(|found| found.total == 0);
+        let can_step = self.can_step();
         let step = |id: &'static str, icon: IconName, tooltip: &'static str, forward: bool| {
             Button::new(id)
                 .ghost()
                 .xsmall()
                 .icon(icon)
                 .tooltip(tooltip)
-                .disabled(self.current.is_none())
+                .disabled(!can_step)
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.step(forward, cx);
                     this.input.update(cx, |input, cx| input.focus(window, cx));
@@ -288,7 +424,7 @@ impl Render for FindBar {
                     .min_w(px(COUNTER_MIN_WIDTH))
                     .text_xs()
                     .text_color(if none_found { theme.danger } else { muted })
-                    .child(self.counter()),
+                    .child(counter_text(&self.query, found)),
             )
             .child(step(
                 "find-previous",
@@ -316,7 +452,39 @@ impl Render for FindBar {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: the glob would bring in GPUI's `test` attribute in place of the built-in one.
-    use super::{find_matches, first_at_or_after};
+    use super::{
+        Found, NO_RESULTS, SEARCHING, counter_text, find_matches, first_at_or_after, ignores_case,
+    };
+
+    #[test]
+    fn case_is_ignored_unless_the_query_has_a_capital() {
+        assert!(ignores_case("timeout"));
+        assert!(ignores_case("5000ms"));
+        assert!(ignores_case(""));
+        assert!(!ignores_case("Timeout"));
+        assert!(!ignores_case("ÜNÏ"));
+    }
+
+    #[test]
+    fn the_counter_says_searching_until_a_report_then_the_place_among_the_total() {
+        assert!(counter_text("", None).is_empty());
+        assert!(counter_text("", Some(Found::default())).is_empty());
+        assert_eq!(counter_text("x", None).as_ref(), SEARCHING);
+        assert_eq!(
+            counter_text("x", Some(Found::default())).as_ref(),
+            NO_RESULTS
+        );
+        let fourth = Found {
+            current: Some(3),
+            total: 17,
+        };
+        assert_eq!(counter_text("x", Some(fourth)).as_ref(), "4/17");
+        let none_current = Found {
+            current: None,
+            total: 17,
+        };
+        assert_eq!(counter_text("x", Some(none_current)).as_ref(), "–/17");
+    }
 
     #[test]
     fn a_lowercase_query_ignores_case() {
