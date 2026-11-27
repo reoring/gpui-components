@@ -526,3 +526,25 @@ Taillamp's design record (§19 there) refines its look here first. What changed:
   application enables the Kit feature of its language.
 - Not verified here: the new showcases were drawn (`gpc-render`), not exercised in a browser
   as §12 did for the others.
+
+## 15. A calmer live-table (2026-11-27)
+
+From Taillamp's owner looking at a real window (Taillamp's record §20): the table touched the
+window's edge, stretched a short column across the spare width, and read like a spreadsheet.
+
+- `INSET` (1.25 rem) is the first column's start and the last column's end; an application gives
+  the bar above the table the same padding. The scrollbar draws inside it.
+- Spare width goes to the primary column, up to its content; text the 360 px cap cuts is still
+  given its content; what is left stays empty after the last column. A table without a primary
+  column shares as before.
+- `ColumnSpec::quiet` draws a column in the muted colour (it qualifies the row).
+  `ColumnSpec::mark` is `ToneMark::Dot` or `ToneMark::Text`: with `Text` a toned cell has no
+  dot; a warning or danger colours the text and sets it medium weight. For counts.
+- `RowSource::note` is a muted, caption-size text after a cell's text (`12` and `(48s ago)`),
+  counted in the column's content width (`cell_chars`).
+- No dividers between header titles. The Kit's resize handle always draws one and cannot be
+  styled for one table, so the table draws its own grip (a line on hover and while dragged) and
+  feeds the drag to `drag_edge`; `dragged` is gone. The line under a row is lighter and runs
+  between the insets; hover and selection fills run edge to edge.
+- The file is 1,697 lines without its tests. Not verified: a drag with a real pointer (the
+  showcase resizes through `resize_column`).
