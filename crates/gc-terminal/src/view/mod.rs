@@ -15,20 +15,19 @@ use std::sync::Arc;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     App, Bounds, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Global,
-    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, NoAction, ParentElement as _, Pixels, Point, Render, Role,
-    ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div,
-    font, px,
+    InteractiveElement as _, IntoElement, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, Pixels, Point, Render, Role, ScrollEvent, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, canvas, div, font, px,
 };
 
 pub use palette::Palette;
 
 use crate::emulator::{Key, KeyCode, Screen, key_bytes, paste_bytes};
-use input::ClipboardKey;
+use input::Claim;
 use paint::{CursorLook, Frame, Metrics, Size};
 use selection::{Selection, locate, selected_text, word_at};
 
-/// The key context of the view; [`init`] binds in it.
+/// The key context of the view, for an application's own key predicates (`!Terminal`).
 pub const KEY_CONTEXT: &str = "Terminal";
 /// Line height as a part of the mono font's size, rounded to whole pixels.
 const LINE_HEIGHT: f32 = 1.3;
@@ -53,24 +52,23 @@ pub enum TerminalEvent {
     Copied,
 }
 
-/// Marks that [`init`] ran.
-struct Bound;
+/// The keystrokes a focused view leaves to the window's key bindings ([`leave_to_host`]).
+#[derive(Default)]
+struct HostKeys(Vec<Keystroke>);
 
-impl Global for Bound {}
+impl Global for HostKeys {}
 
-/// Unbinds, inside the view, the keys the Kit's root binds that a terminal needs: Tab and
-/// Shift+Tab (focus movement) and the copy key: Control+C, which is the interrupt off macOS,
-/// and Command+C, which the view handles itself when there is a selection.
-/// [`TerminalView::new`] calls it; calling it again does nothing.
-pub fn init(cx: &mut App) {
-    if cx.has_global::<Bound>() {
-        return;
+/// Leaves `keystrokes` to the window's key bindings while a view has the keyboard: the view
+/// sends nothing for them, so an application keeps a shortcut of its own (a key that hides
+/// the terminal, say). Every other key the terminal sends something for reaches the far end
+/// first. Application-wide; adding a keystroke twice keeps one.
+pub fn leave_to_host(cx: &mut App, keystrokes: impl IntoIterator<Item = Keystroke>) {
+    let keys = &mut cx.default_global::<HostKeys>().0;
+    for keystroke in keystrokes {
+        if !keys.iter().any(|kept| input::same_key(kept, &keystroke)) {
+            keys.push(keystroke);
+        }
     }
-    cx.set_global(Bound);
-    cx.bind_keys(
-        ["tab", "shift-tab", "ctrl-c", "cmd-c"]
-            .map(|keys| KeyBinding::new(keys, NoAction, Some(KEY_CONTEXT))),
-    );
 }
 
 /// A terminal view: give it screens, subscribe to [`TerminalEvent`].
@@ -86,6 +84,8 @@ pub struct TerminalView {
     dragging: bool,
     /// Wheel pixels not yet a whole line.
     wheel: f32,
+    /// Claims the keys the view takes before any key binding of the window sees them.
+    _keys: Subscription,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -98,7 +98,11 @@ impl Focusable for TerminalView {
 
 impl TerminalView {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        init(cx);
+        let view = cx.weak_entity();
+        let _keys = cx.intercept_keystrokes(move |event, window, cx| {
+            view.update(cx, |view, cx| view.intercept(&event.keystroke, window, cx))
+                .ok();
+        });
         Self {
             focus: cx.focus_handle(),
             screen: Arc::new(Screen::blank(FIRST_SIZE.0, FIRST_SIZE.1)),
@@ -108,6 +112,7 @@ impl TerminalView {
             selection: None,
             dragging: false,
             wheel: 0.,
+            _keys,
         }
     }
 
@@ -226,25 +231,29 @@ impl TerminalView {
         ))
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        match input::clipboard_key(&event.keystroke, cfg!(target_os = "macos")) {
-            Some(ClipboardKey::Copy) if self.copy(cx) => {
-                cx.stop_propagation();
-                return;
-            }
-            Some(ClipboardKey::Paste) => {
-                self.paste(cx);
-                cx.stop_propagation();
-                return;
-            }
-            _ => {}
-        }
-        let modes = self.screen.modes;
-        let Some(bytes) = input::key_of(&event.keystroke).and_then(|key| key_bytes(&key, modes))
-        else {
+    /// Every keystroke of the window comes here before key bindings see it. While the view has
+    /// the keyboard it takes each one [`input::claim`] gives it, so no binding of the host
+    /// (focus movement, copy, a shortcut) gets it; the rest go on as usual. A keystroke that
+    /// continues a multi-stroke binding the host started is the host's.
+    fn intercept(&mut self, keystroke: &Keystroke, window: &Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) || window.has_pending_keystrokes() {
             return;
-        };
-        self.send(bytes, cx);
+        }
+        let selected = self
+            .selection
+            .is_some_and(|selection| !selection.is_empty());
+        let host = cx
+            .try_global::<HostKeys>()
+            .map_or(&[][..], |keys| &keys.0[..]);
+        let mac = cfg!(target_os = "macos");
+        match input::claim(keystroke, self.screen.modes, selected, mac, host) {
+            Claim::Pass => return,
+            Claim::Copy => {
+                self.copy(cx);
+            }
+            Claim::Paste => self.paste(cx),
+            Claim::Send(bytes) => self.send(bytes, cx),
+        }
         cx.stop_propagation();
     }
 
@@ -360,7 +369,6 @@ impl Render for TerminalView {
             .overflow_hidden()
             .bg(theme.background)
             .cursor(CursorStyle::IBeam)
-            .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))

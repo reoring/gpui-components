@@ -31,9 +31,9 @@
 //! view.update(cx, |view, cx| view.set_screen(screen, cx));
 //! ```
 //!
-//! The host window is a GPUI Kit window (`gpui_kit::init`, a theme). [`TerminalView::new`]
-//! calls [`init`], which unbinds inside the view the keys the Kit's root takes (Tab,
-//! Shift+Tab, and Control+C and Command+C as copy).
+//! The host window is a GPUI Kit window (`gpui_kit::init`, a theme). Nothing else is
+//! registered: the view claims its keys through a keystroke interceptor it holds. Its key
+//! context is [`KEY_CONTEXT`].
 //!
 //! Colours: `Default` is the theme's foreground on its background; the sixteen ANSI colours
 //! are theme tokens chosen per mode: the six colours and their bright variants read as text on
@@ -58,12 +58,15 @@
 //!
 //! - The view takes the keyboard when clicked or [`TerminalView::focus`]ed. While it has it,
 //!   every key that sends something goes to [`TerminalEvent::Input`] (through [`key_bytes`]
-//!   in the screen's modes) and stops there; Command (macOS) and Super keys send nothing and
-//!   reach the application's shortcuts. Keys an application binds in a context around the
-//!   view reach their actions first.
-//! - Copy: Command+C on macOS, Control+Shift+C elsewhere, when there is a selection (without
-//!   one the key goes to the far end). Paste: Command+V, Control+Shift+V; the clipboard's
-//!   text goes through [`paste_bytes`].
+//!   in the screen's modes) and stops there, before any key binding of the window sees it:
+//!   Tab, Shift+Tab, Control+C and an application's own shortcuts reach the far end, not the
+//!   host. Command (macOS) and Super keys send nothing, so they go on to the host's bindings.
+//! - An application keeps a shortcut of its own with [`leave_to_host`]: those keystrokes go
+//!   to the window's bindings and send nothing. So does a keystroke that continues a
+//!   multi-stroke binding the host started.
+//! - Copy: Command+C on macOS, Control+Shift+C elsewhere, when there is a selection; without
+//!   one Control+Shift+C sends `^C` as xterm does and Command+C goes on to the host. Paste:
+//!   Command+V, Control+Shift+V; the clipboard's text goes through [`paste_bytes`].
 //! - A key typed while the view is moved back into the scrollback first asks to return to
 //!   the live screen ([`TerminalEvent::ScrollRequested`] with a negative count).
 //! - Pointer: drag selects a stream of cells, a double click a word. The wheel scrolls the
@@ -76,4 +79,4 @@ pub use emulator::{
     CellRef, Color, Cursor, Emulator, Key, KeyCode, KeyModifiers, Line, Modes, MouseMode, Run,
     Screen, Style, key_bytes, line_text, paste_bytes,
 };
-pub use view::{KEY_CONTEXT, Palette, TerminalEvent, TerminalView, init};
+pub use view::{KEY_CONTEXT, Palette, TerminalEvent, TerminalView, leave_to_host};

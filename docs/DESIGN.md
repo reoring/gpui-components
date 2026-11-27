@@ -1490,3 +1490,22 @@ Each template's manual (module docs) says the same in more detail.
   marked text across a `show` is untested. No screen reader was used. Nothing was tried on the
   web. An application that answers an edit later than from its callback was not tried. Until it
   does, the dialog confirms the review it has, as its manual says.
+
+## 25. A terminal that takes its keys first, and the keys it leaves (2026-12-05)
+
+§17's view took the keyboard through key bindings: `init` bound `NoAction` in the view's key
+context for the keys the Kit's root takes (Tab, Shift+Tab, Control+C, Command+C), and every
+other binding of the window still came first. An application had to unbind each of its own
+keys inside the terminal, and a binding the Kit adds later would take a key from the shell.
+
+- `TerminalView` holds a keystroke interceptor (GPUI's `intercept_keystrokes`, which runs
+  before the keymap). While the view has the keyboard, every key a terminal sends something
+  for is sent and stops there; Command and Super keys send nothing and go on. `init` is gone.
+- `leave_to_host(cx, keystrokes)`: application-wide keystrokes the view sends nothing for, so
+  they reach the window's bindings (Taillamp's dock toggle, Control+J off macOS). A keystroke
+  that continues a multi-stroke binding the host started is the host's too.
+- `KEY_CONTEXT` stays on the view, for an application's own predicates (`!Terminal`).
+- Copy without a selection: Control+Shift+C sends `^C`, as xterm does; Command+C goes on.
+- What a consumer changes: drop `init`, the `NoAction` bindings in `Terminal`, and pass the
+  keys it keeps to `leave_to_host`, resolved for the host OS.
+- Not verified: no real keyboard was used; the pure `claim` has the tests.

@@ -3,11 +3,54 @@
 
 use gpui_kit::Keystroke;
 
-use crate::emulator::{Key, KeyCode, KeyModifiers};
+use crate::emulator::{Key, KeyCode, KeyModifiers, Modes, key_bytes};
+
+/// What the view does with a keystroke while it has the keyboard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Claim {
+    /// Put the selection on the clipboard.
+    Copy,
+    /// Send the clipboard's text as a paste.
+    Paste,
+    /// Send these bytes to the far end.
+    Send(Vec<u8>),
+    /// Not the terminal's: the window's key bindings get it.
+    Pass,
+}
+
+/// What the view does with `keystroke` in `modes`, with or without a selection (`selected`),
+/// on macOS (`mac`) or elsewhere: a key the application left to the host (`host`) passes; the
+/// clipboard keys copy (only with a selection) and paste; every other key a terminal sends
+/// something for is sent; the rest pass.
+pub fn claim(
+    keystroke: &Keystroke,
+    modes: Modes,
+    selected: bool,
+    mac: bool,
+    host: &[Keystroke],
+) -> Claim {
+    if host.iter().any(|kept| same_key(kept, keystroke)) {
+        return Claim::Pass;
+    }
+    match clipboard_key(keystroke, mac) {
+        Some(ClipboardKey::Copy) if selected => return Claim::Copy,
+        Some(ClipboardKey::Paste) => return Claim::Paste,
+        _ => {}
+    }
+    key_of(keystroke)
+        .and_then(|key| key_bytes(&key, modes))
+        .map_or(Claim::Pass, Claim::Send)
+}
+
+/// Whether `a` and `b` are the same key with the same modifiers; what either would type
+/// (`key_char`) does not count.
+pub fn same_key(a: &Keystroke, b: &Keystroke) -> bool {
+    a.modifiers == b.modifiers && a.key.eq_ignore_ascii_case(&b.key)
+}
 
 /// What the platform's clipboard keys ask of the view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ClipboardKey {
+enum ClipboardKey {
     Copy,
     Paste,
 }
@@ -15,7 +58,7 @@ pub enum ClipboardKey {
 /// The clipboard key `keystroke` is, on macOS (`mac`) or elsewhere: Command+C and Command+V on
 /// macOS; Control+Shift+C and Control+Shift+V elsewhere, because Control+C and Control+V
 /// belong to the program in the terminal.
-pub fn clipboard_key(keystroke: &Keystroke, mac: bool) -> Option<ClipboardKey> {
+fn clipboard_key(keystroke: &Keystroke, mac: bool) -> Option<ClipboardKey> {
     let m = &keystroke.modifiers;
     let chord = if mac {
         m.platform && !m.control && !m.alt && !m.shift
@@ -107,7 +150,7 @@ pub fn wheel_lines(pending: f32, delta: f32, line_height: f32) -> (i32, f32) {
 mod tests {
     use gpui_kit::{Keystroke, Modifiers};
 
-    use super::{ClipboardKey, clipboard_key, key_of, wheel_lines};
+    use super::{Claim, claim, key_of, wheel_lines};
     use crate::emulator::{Key, KeyCode, KeyModifiers, Modes, key_bytes};
 
     fn keystroke(key: &str, key_char: Option<&str>, modifiers: Modifiers) -> Keystroke {
@@ -180,24 +223,65 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_keys_follow_the_platform() {
-        let control_shift = Modifiers {
+    fn the_focused_view_claims_every_key_that_sends_something() {
+        let modes = Modes::default();
+        let take =
+            |keystroke: &Keystroke, selected, mac| claim(keystroke, modes, selected, mac, &[]);
+        let tab = keystroke("tab", None, Modifiers::none());
+        assert_eq!(take(&tab, false, false), Claim::Send(b"\t".to_vec()));
+        let back_tab = keystroke("tab", None, Modifiers::shift());
+        assert_eq!(
+            take(&back_tab, false, true),
+            Claim::Send(b"\x1b[Z".to_vec())
+        );
+        let interrupt = keystroke("c", None, Modifiers::control());
+        assert_eq!(take(&interrupt, true, false), Claim::Send(vec![0x03]));
+        let shortcut = keystroke("k", None, Modifiers::control());
+        assert_eq!(take(&shortcut, false, false), Claim::Send(vec![0x0b]));
+        let command = keystroke("w", None, Modifiers::command());
+        assert_eq!(take(&command, false, true), Claim::Pass);
+        assert_eq!(
+            take(&keystroke("shift", None, Modifiers::shift()), false, false),
+            Claim::Pass
+        );
+    }
+
+    #[test]
+    fn a_key_left_to_the_host_passes_whatever_it_would_send() {
+        let modes = Modes::default();
+        let host = [keystroke("j", None, Modifiers::control())];
+        let dock = keystroke("j", Some("j"), Modifiers::control());
+        assert_eq!(claim(&dock, modes, false, false, &host), Claim::Pass);
+        assert_eq!(claim(&dock, modes, false, false, &[]), Claim::Send(vec![0x0a]));
+        let other = keystroke("k", None, Modifiers::control());
+        assert_eq!(claim(&other, modes, false, false, &host), Claim::Send(vec![0x0b]));
+        let shifted = keystroke("j", None, control_shift());
+        assert_ne!(claim(&shifted, modes, false, false, &host), Claim::Pass);
+    }
+
+    fn control_shift() -> Modifiers {
+        Modifiers {
             control: true,
             shift: true,
             ..Modifiers::none()
-        };
+        }
+    }
+
+    #[test]
+    fn clipboard_keys_follow_the_platform_and_the_selection() {
+        let modes = Modes::default();
+        let control_shift = control_shift();
         let copy = keystroke("c", None, control_shift);
-        assert_eq!(clipboard_key(&copy, false), Some(ClipboardKey::Copy));
-        assert_eq!(clipboard_key(&copy, true), None);
-        let paste = keystroke("v", None, Modifiers::command());
-        assert_eq!(clipboard_key(&paste, true), Some(ClipboardKey::Paste));
-        assert_eq!(clipboard_key(&paste, false), None);
-        let interrupt = keystroke("c", None, Modifiers::control());
-        assert_eq!(
-            clipboard_key(&interrupt, false),
-            None,
-            "Control+C is the program's"
-        );
+        assert_eq!(claim(&copy, modes, true, false, &[]), Claim::Copy);
+        assert_eq!(claim(&copy, modes, false, false, &[]), Claim::Send(vec![0x03]));
+        let command_copy = keystroke("c", None, Modifiers::command());
+        assert_eq!(claim(&command_copy, modes, true, true, &[]), Claim::Copy);
+        assert_eq!(claim(&command_copy, modes, false, true, &[]), Claim::Pass);
+        let paste = keystroke("v", None, control_shift);
+        assert_eq!(claim(&paste, modes, false, false, &[]), Claim::Paste);
+        assert_eq!(claim(&paste, modes, false, true, &[]), Claim::Send(vec![0x16]));
+        let command_paste = keystroke("v", None, Modifiers::command());
+        assert_eq!(claim(&command_paste, modes, false, true, &[]), Claim::Paste);
     }
 
     #[test]
