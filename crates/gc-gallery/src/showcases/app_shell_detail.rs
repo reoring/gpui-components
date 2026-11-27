@@ -1,21 +1,25 @@
 //! The `app-shell` template with a detail view: a mail client whose left column is one headless
-//! panel holding the `nav-list` template, whose right column is one headless panel with a message
-//! the application draws with its own header and close button, and whose status bar carries a
+//! panel holding the `nav-list` template, whose right column is one headless panel holding the
+//! `detail-panel` template filled from the selected message, and whose status bar carries a
 //! transient message after the left items. Selecting a message opens the detail view; closing it
-//! passes the right column an empty list.
+//! (its close button, or Escape) passes the right column an empty list. What the panel reports
+//! (Archive, Reply, Forward, the sender's link, Open the message, a copy, a label chip)
+//! replaces the status bar's message.
 
 use gc_showcase::gpui_kit::assets::IconName;
-use gc_showcase::gpui_kit::component::button::{Button, ButtonVariants as _};
-use gc_showcase::gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gc_showcase::gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gc_showcase::gpui_kit::prelude::FluentBuilder as _;
 use gc_showcase::gpui_kit::{
     AnyView, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, rems,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
 };
 use gc_showcase::{Showcase, Subject, stage};
 use gc_templates::app_shell::{
     AppShell, AppShellEvent, Crumb, Panel, ProductMark, Side, StatusItem, StatusTone,
+};
+use gc_templates::detail_panel::{
+    Body, Detail, DetailAction, DetailPanel, DetailPanelEvent, Field, Group, Item,
 };
 use gc_templates::nav_list::{NavItem, NavList, NavListEvent, NavOptions, NavSection};
 
@@ -120,79 +124,96 @@ impl Render for Messages {
     }
 }
 
-/// The detail view: one message, with its own header and close button.
-struct MessageDetail {
-    message: usize,
+/// The detail view: the `detail-panel` template filled from one message.
+fn detail(message: usize) -> Detail {
+    let (from, subject, when) = MESSAGES[message];
+    Detail {
+        title: subject.into(),
+        subtitle: format!("Message · Inbox · {when}").into(),
+        actions: vec![DetailAction {
+            id: "archive".into(),
+            label: "Archive".into(),
+            icon: Some(IconName::Archive),
+            disabled: None,
+        }],
+        commands: vec![
+            DetailAction {
+                id: "reply".into(),
+                label: "Reply".into(),
+                icon: None,
+                disabled: None,
+            },
+            DetailAction {
+                id: "forward".into(),
+                label: "Forward".into(),
+                icon: None,
+                disabled: None,
+            },
+        ],
+        groups: vec![
+            Group {
+                body: Body::Fields(vec![
+                    Field {
+                        label: "From".into(),
+                        value: from.into(),
+                        link: true,
+                        ..Field::default()
+                    },
+                    Field {
+                        label: "To".into(),
+                        value: "you".into(),
+                        ..Field::default()
+                    },
+                ]),
+                ..Group::default()
+            },
+            Group {
+                title: "Thread".into(),
+                count: Some(1),
+                body: Body::Items(vec![Item {
+                    title: from.into(),
+                    note: when.into(),
+                    text: "Thanks for the draft. I left comments on the second section; the \
+                           numbers in the table still use last quarter's baseline. Can we go \
+                           over them before Thursday?"
+                        .into(),
+                    ..Item::default()
+                }]),
+                more: Some("Open the message".into()),
+            },
+            Group {
+                title: "Labels".into(),
+                count: Some(2),
+                body: Body::Chips(vec!["work".into(), "planning".into()]),
+                more: None,
+            },
+        ],
+        ..Detail::default()
+    }
 }
 
-struct CloseDetail;
-
-impl EventEmitter<CloseDetail> for MessageDetail {}
-
-impl Render for MessageDetail {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (from, subject, when) = MESSAGES[self.message];
-        v_flex()
-            .size_full()
-            .bg(theme.background)
-            .child(
-                h_flex()
-                    .justify_between()
-                    .gap_2()
-                    .px_4()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(subject),
-                    )
-                    .child(
-                        Button::new("close-detail")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Close)
-                            .tooltip("Close")
-                            .accessibility_label("Close")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(CloseDetail))),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .gap_3()
-                    .p_4()
-                    .text_sm()
-                    .child(
-                        div()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("From {from} · {when}")),
-                    )
-                    .child(div().line_height(rems(1.6)).child(
-                        "Thanks for the draft. I left comments on the second section; the \
-                         numbers in the table still use last quarter's baseline. Can we go \
-                         over them before Thursday?",
-                    )),
-            )
+/// What the status bar's message says the detail panel reported.
+fn heard(event: &DetailPanelEvent) -> SharedString {
+    match event {
+        DetailPanelEvent::CloseRequested => "Closed".into(),
+        DetailPanelEvent::Action(id) => format!("Action {id}").into(),
+        DetailPanelEvent::Copied { label, value } => format!("Copied {label}: {value}").into(),
+        DetailPanelEvent::LinkActivated { .. } => "Open the sender".into(),
+        DetailPanelEvent::MoreActivated { .. } => "Open the message".into(),
     }
 }
 
 struct DetailDemo {
     shell: Entity<AppShell>,
     nav: Entity<NavList>,
-    detail: Entity<MessageDetail>,
+    detail: Entity<DetailPanel>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl DetailDemo {
     fn open(&mut self, message: usize, cx: &mut Context<Self>) {
-        self.detail.update(cx, |detail, cx| {
-            detail.message = message;
-            cx.notify();
-        });
+        self.detail
+            .update(cx, |panel, cx| panel.set_detail(detail(message), cx));
         let body: AnyView = self.detail.clone().into();
         self.shell.update(cx, |shell, cx| {
             shell.set_panels(Side::Right, vec![headless("message", body)], cx)
@@ -264,7 +285,7 @@ fn build(window: &mut Window, cx: &mut App) -> AnyView {
         };
         let nav = cx.new(|cx| NavList::new(sections(), options, window, cx));
         let messages = cx.new(|_| Messages { selected: Some(1) });
-        let detail = cx.new(|_| MessageDetail { message: 1 });
+        let detail = cx.new(|cx| DetailPanel::new(detail(1), cx));
         let shell = cx.new(|cx| {
             let mut shell = AppShell::new(
                 vec![headless("mailboxes", nav.clone().into())],
@@ -306,11 +327,24 @@ fn build(window: &mut Window, cx: &mut App) -> AnyView {
                 &messages,
                 |this: &mut DetailDemo, _, event: &MessageSelected, cx| this.open(event.0, cx),
             ),
-            cx.subscribe(&detail, |this: &mut DetailDemo, _, _: &CloseDetail, cx| {
-                this.shell.update(cx, |shell, cx| {
-                    shell.set_panels(Side::Right, Vec::new(), cx)
-                });
-            }),
+            cx.subscribe(
+                &detail,
+                |this: &mut DetailDemo, _, event: &DetailPanelEvent, cx| {
+                    this.shell.update(cx, |shell, cx| {
+                        if matches!(event, DetailPanelEvent::CloseRequested) {
+                            shell.set_panels(Side::Right, Vec::new(), cx);
+                        }
+                        let message = StatusItem {
+                            id: "heard".into(),
+                            text: heard(event),
+                            icon: None,
+                            tone: StatusTone::Normal,
+                            clickable: false,
+                        };
+                        shell.set_message(Some(message), cx);
+                    });
+                },
+            ),
             cx.subscribe(
                 &nav,
                 |this: &mut DetailDemo, _, event: &NavListEvent, cx| {
