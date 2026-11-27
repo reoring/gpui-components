@@ -1,0 +1,12 @@
+[package]
+name = "gc-terminal"
+description = "A terminal: an emulator that knows no GPUI and a view that draws the screen it is given. Linked by an application, not copied: it needs a terminal-emulation crate, which a template may not."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+# The emulation: a parser and a screen, no pty. MIT.
+vt100 = "0.18"

@@ -15,6 +15,7 @@ gc-showcase = { path = "crates/gc-showcase" }
 gc-docs = { path = "crates/gc-docs" }
 gc-gallery = { path = "crates/gc-gallery" }
 gc-templates = { path = "crates/gc-templates" }
+gc-terminal = { path = "crates/gc-terminal" }
 gc-themes = { path = "crates/gc-themes" }
 gc-viewer = { path = "crates/gc-viewer" }
 
