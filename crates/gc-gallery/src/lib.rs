@@ -60,6 +60,7 @@ pub fn all() -> Vec<Showcase> {
         showcases::live_table_long_names::showcase(),
         showcases::live_table_beside_panel::showcase(),
         showcases::live_table_pods_beside_panel::showcase(),
+        showcases::live_table_pods_wide::showcase(),
         showcases::live_table_narrow::showcase(),
         showcases::live_table_dragged::showcase(),
         showcases::live_table_loading::showcase(),
