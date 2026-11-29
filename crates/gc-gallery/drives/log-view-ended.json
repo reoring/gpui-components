@@ -1,0 +1,17 @@
+[
+  {
+    "do": "press",
+    "target": {
+      "name": "Previous",
+      "role": "switch"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Previous",
+      "role": "switch"
+    },
+    "toggled": "true"
+  }
+]

@@ -1,0 +1,48 @@
+[
+  {
+    "do": "press",
+    "target": {
+      "name": "No shortcut",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "No shortcut",
+      "role": "button"
+    },
+    "toggled": "true"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "All",
+      "role": "button"
+    },
+    "toggled": "false"
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "With shortcut",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "With shortcut",
+      "role": "button"
+    },
+    "toggled": "true"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "No shortcut",
+      "role": "button"
+    },
+    "toggled": "false"
+  }
+]

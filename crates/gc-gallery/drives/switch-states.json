@@ -1,0 +1,40 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "name": "Wi-Fi",
+      "role": "switch"
+    },
+    "toggled": "true"
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Wi-Fi",
+      "role": "switch"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Wi-Fi",
+      "role": "switch"
+    },
+    "toggled": "false"
+  },
+  {
+    "do": "click",
+    "target": {
+      "name": "Bluetooth",
+      "role": "switch"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Bluetooth",
+      "role": "switch"
+    },
+    "toggled": "true"
+  }
+]

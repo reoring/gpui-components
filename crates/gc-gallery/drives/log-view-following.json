@@ -1,0 +1,25 @@
+[
+  {
+    "do": "press",
+    "target": {
+      "name": "Jump to latest",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Follow",
+      "role": "switch"
+    },
+    "toggled": "true"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Jump to latest",
+      "role": "button"
+    },
+    "absent": true
+  }
+]

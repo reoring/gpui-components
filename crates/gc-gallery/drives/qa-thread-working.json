@@ -1,0 +1,40 @@
+[
+  {
+    "do": "press",
+    "target": {
+      "name": "10:02 Which services read request_timeout from gateway.toml?, Answered",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "You 10:02",
+      "role": "button"
+    },
+    "expanded": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "You 10:38",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Code tracer, working: Reading the export client to see how it calls the gateway",
+      "role": "button"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Send",
+      "role": "button"
+    },
+    "disabled": true
+  }
+]

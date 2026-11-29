@@ -1,0 +1,67 @@
+[
+  {
+    "do": "focus",
+    "target": {
+      "name": "Off",
+      "role": "checkBox"
+    }
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Off",
+      "role": "checkBox"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Off",
+      "role": "checkBox"
+    },
+    "absent": true
+  },
+  {
+    "do": "key",
+    "keys": "space"
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Team",
+      "role": "radioButton"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Off",
+      "role": "checkBox"
+    },
+    "toggled": "false"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "On",
+      "role": "checkBox"
+    },
+    "toggled": "true"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Team",
+      "role": "radioButton"
+    },
+    "selected": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Pro",
+      "role": "radioButton"
+    },
+    "selected": false
+  }
+]

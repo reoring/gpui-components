@@ -1,0 +1,64 @@
+[
+  {
+    "do": "setValue",
+    "target": {
+      "name": "Type a command…",
+      "role": "textInput"
+    },
+    "value": "save"
+  },
+  {
+    "do": "wait",
+    "ms": 300
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "New Window",
+      "role": "listBoxOption"
+    },
+    "absent": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Save",
+      "role": "listBoxOption"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Type a command…",
+      "role": "textInput"
+    },
+    "absent": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Command palette",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "New Window",
+      "role": "listBoxOption"
+    },
+    "selected": true
+  },
+  {
+    "do": "key",
+    "keys": "escape"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Type a command…",
+      "role": "textInput"
+    },
+    "absent": true
+  }
+]

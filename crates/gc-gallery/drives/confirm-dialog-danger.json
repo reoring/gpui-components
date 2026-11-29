@@ -1,0 +1,36 @@
+[
+  {
+    "do": "key",
+    "keys": "escape"
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Delete document",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Delete",
+      "role": "button"
+    },
+    "absent": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Delete",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Delete",
+      "role": "button"
+    },
+    "absent": true
+  }
+]

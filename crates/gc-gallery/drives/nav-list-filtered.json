@@ -1,0 +1,37 @@
+[
+  {
+    "do": "press",
+    "target": {
+      "name": "Clear",
+      "role": "button"
+    }
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "nav.item.folders.travel"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Filter",
+      "role": "textInput"
+    },
+    "value": ""
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "nav.item.folders.travel"
+    },
+    "selected": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "nav.item.mailboxes.inbox"
+    },
+    "selected": false
+  }
+]

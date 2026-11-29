@@ -1,0 +1,60 @@
+[
+  {
+    "do": "press",
+    "target": {
+      "name": "Source",
+      "role": "comboBox"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Source",
+      "role": "comboBox"
+    },
+    "expanded": true
+  },
+  {
+    "do": "key",
+    "keys": "down enter"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Source",
+      "role": "comboBox"
+    },
+    "value": "worker",
+    "expanded": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Follow",
+      "role": "switch"
+    }
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Time",
+      "role": "switch"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Follow",
+      "role": "switch"
+    },
+    "toggled": "false"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Time",
+      "role": "switch"
+    },
+    "toggled": "false"
+  }
+]

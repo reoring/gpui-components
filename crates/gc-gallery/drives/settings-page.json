@@ -1,0 +1,107 @@
+[
+  {
+    "do": "setValue",
+    "target": {
+      "name": "Display name",
+      "role": "textInput"
+    },
+    "value": "Grace Hopper"
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Weekly digest",
+      "role": "switch"
+    }
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Dark",
+      "role": "radioButton"
+    }
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Save",
+      "role": "button"
+    }
+  },
+  {
+    "do": "setValue",
+    "target": {
+      "name": "Display name",
+      "role": "textInput"
+    },
+    "value": "Unsaved name"
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Weekly digest",
+      "role": "switch"
+    }
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Cancel",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Display name",
+      "role": "textInput"
+    },
+    "value": "Grace Hopper"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Weekly digest",
+      "role": "switch"
+    },
+    "toggled": "false"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Dark",
+      "role": "radioButton"
+    },
+    "selected": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Privacy",
+      "role": "treeItem"
+    }
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Two-factor authentication",
+      "role": "switch"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Privacy",
+      "role": "treeItem"
+    },
+    "selected": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Two-factor authentication",
+      "role": "switch"
+    },
+    "toggled": "false"
+  }
+]

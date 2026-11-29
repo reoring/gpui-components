@@ -1,0 +1,40 @@
+[
+  {
+    "do": "press",
+    "target": {
+      "name": "Dark",
+      "role": "button"
+    }
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Vim mode",
+      "role": "switch"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Dark",
+      "role": "button"
+    },
+    "toggled": "true"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "System",
+      "role": "button"
+    },
+    "toggled": "false"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Vim mode",
+      "role": "switch"
+    },
+    "toggled": "false"
+  }
+]

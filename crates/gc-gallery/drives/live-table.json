@@ -1,0 +1,22 @@
+[
+  {
+    "do": "press",
+    "target": {
+      "id": "live-table.row.job-32"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "live-table.row.job-32"
+    },
+    "selected": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "live-table.row.job-24"
+    },
+    "selected": false
+  }
+]

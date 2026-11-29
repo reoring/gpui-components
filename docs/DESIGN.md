@@ -1113,3 +1113,25 @@ and the two error paths. What it found that the design did not say:
 - `ref`s are AccessKit node ids, hashes of GPUI's element path. They are the same from one run
   of a showcase to the next only as long as GPUI allocates entity ids in the same order; step
   files name nodes by `id` or `name`.
+
+### 19.9 What the first sweep found (2026-11-29, D5)
+
+`scripts/check-drive.sh` now also takes a snapshot of every showcase (154, none fails) and
+replays the 31 step files of `crates/gc-gallery/drives/`. The guide is `docs/guide/05-drive.md`.
+The sweep lists 220 issues in 37 showcases (187 `unnamed`, 33 `inert`); they are reported, not
+a failure. Flows that could not be written, by owner:
+
+- **Contract**: `expect` has no predicate for `numeric`, so a slider's `increment` (40 → 41 in
+  `numeric.value`) cannot be asserted. To add: `numeric` in `Expected`.
+- **Kit**: the options of an open `Select` are `listItem` nodes without names; several popup
+  triggers (the theme menu, `More options`) offer only `focus`; a tab's close button has a
+  description and no name; table headers appear twice under one name.
+- **Templates and showcases**: `shortcuts-page`'s rows and `welcome-page`'s provider cards are
+  clickable `div`s without a role; `log-view` gives one `log` node without its lines;
+  `qa-thread`'s source groups give their summary, not the evidence; showcases report what an
+  event did as plain text outside the tree.
+- **Not explained**: `app-shell`'s title-bar and status-bar controls carry `aria_label`s in the
+  source and are absent from the tree. Those bars are cached views; whether a cached view
+  keeps its nodes is not established.
+- **By design**: rows a virtual list does not draw (`live-table-100k` gives 17), and a `press`
+  on a node scrolled out of the window when the control has only a pointer handler.

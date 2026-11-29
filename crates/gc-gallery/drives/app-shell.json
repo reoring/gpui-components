@@ -1,0 +1,41 @@
+[
+  {
+    "do": "press",
+    "target": {
+      "id": "shell.panel.files"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "shell.panel.files"
+    },
+    "expanded": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "shell.panel.outline"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "shell.panel.outline"
+    },
+    "expanded": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "shell.panel.details"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "shell.panel.details"
+    },
+    "expanded": false
+  }
+]

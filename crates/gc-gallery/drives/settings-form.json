@@ -1,0 +1,40 @@
+[
+  {
+    "do": "press",
+    "target": {
+      "name": "Relative line numbers",
+      "role": "switch"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Relative line numbers",
+      "role": "switch"
+    },
+    "toggled": "true"
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Reset All",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Relative line numbers",
+      "role": "switch"
+    },
+    "toggled": "false"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Vim mode",
+      "role": "switch"
+    },
+    "toggled": "false"
+  }
+]

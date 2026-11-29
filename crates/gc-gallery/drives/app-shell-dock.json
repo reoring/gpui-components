@@ -1,0 +1,25 @@
+[
+  {
+    "do": "press",
+    "target": {
+      "name": "Close logs",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Logs",
+      "role": "region"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Close logs",
+      "role": "button"
+    },
+    "absent": true
+  }
+]

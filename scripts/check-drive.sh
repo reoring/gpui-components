@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Drive, end to end (docs/DESIGN.md §19): the off-screen host, and a running application over the
-# socket transport. Needs target/debug/{gpc-snapshot,gpc-act,gpc-gallery}; build them first:
+# socket transport, every showcase's accessibility tree, and the replayable gallery flows.
+# Needs target/debug/{gpc-snapshot,gpc-act,gpc-gallery,gpc-render}; build them first:
 #   scripts/cargo.sh build -p gpc-drive -j 16 && scripts/cargo.sh build -p gc-gallery -j 16
+#   scripts/cargo.sh build -p gpc-render -j 16
 # The application half opens a real window, so it needs a display; without one it runs under
 # xvfb-run and is skipped when that is missing.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 bin=${CARGO_TARGET_DIR:-target}/debug
-for tool in gpc-snapshot gpc-act gpc-gallery; do
+for tool in gpc-snapshot gpc-act gpc-gallery gpc-render; do
     [[ -x $bin/$tool ]] || { printf 'check-drive.sh: missing %s\n' "$bin/$tool" >&2; exit 1; }
 done
 command -v jq >/dev/null || { printf 'check-drive.sh: missing tool: jq\n' >&2; exit 1; }
@@ -38,6 +40,59 @@ status=0
 denied=$("$bin/gpc-act" switch-states --json --step "{\"do\":\"expect\",\"target\":$wifi,\"toggled\":\"mixed\"}") || status=$?
 [[ $status == 1 ]] || fail "a failed expectation exits 1, got $status"
 expect 'a failed expectation' '.code == "ERR_EXPECTATION_FAILED" and (.error | startswith("step 0: "))' "$denied"
+
+printf '== showcase snapshots\n'
+mkdir -p out/drive/snapshots out/drive/acts
+"$bin/gpc-render" --list --json >out/drive/catalog.json
+jq -er '.data.showcases[].id' out/drive/catalog.json >out/drive/showcases.txt
+printf 'showcase\tcode\tref\trole\tname\tmessage\n' >out/drive/issues.tsv
+snapshot_count=0
+snapshot_failures=0
+while IFS= read -r id; do
+    result="out/drive/snapshots/$id.json"
+    if "$bin/gpc-snapshot" "$id" --json >"$result"; then
+        jq -r --arg showcase "$id" '
+            .data as $snapshot |
+            ($snapshot.root | [.. | objects | select(has("ref"))] |
+                map({key: .ref, value: .}) | from_entries) as $nodes |
+            $snapshot.issues[]? |
+            [$showcase, .code, .ref, $nodes[.ref].role // "",
+                $nodes[.ref].name // "", .message] | @tsv
+        ' "$result" >>out/drive/issues.tsv
+    else
+        printf 'snapshot FAILED: %s: %s\n' "$id" "$(cat "$result")" >&2
+        snapshot_failures=$((snapshot_failures + 1))
+    fi
+    snapshot_count=$((snapshot_count + 1))
+done <out/drive/showcases.txt
+printf 'Snapshots: %s; failures: %s\n' "$snapshot_count" "$snapshot_failures"
+printf 'Issues by code (count, code):\n'
+awk -F '\t' 'NR > 1 { count[$2]++ } END { for (code in count) printf "%d\t%s\n", count[code], code }' out/drive/issues.tsv | sort -k2
+printf 'Issues by showcase (count, showcase):\n'
+awk -F '\t' 'NR > 1 { count[$1]++ } END { for (id in count) printf "%d\t%s\n", count[id], id }' out/drive/issues.tsv | sort -k2
+printf 'Issue details: out/drive/issues.tsv\n'
+[[ $snapshot_failures == 0 ]] || fail "$snapshot_failures showcase snapshots failed"
+
+printf '== replayable flows\n'
+flow_count=0
+flow_failures=0
+for steps_file in crates/gc-gallery/drives/*.json; do
+    [[ -f $steps_file ]] || fail 'no gallery drive step files'
+    id=${steps_file##*/}
+    id=${id%.json}
+    # A replay must prove its resulting state, not merely deliver input.
+    jq -e 'type == "array" and length > 1 and .[-1].do == "expect"' "$steps_file" >/dev/null ||
+        fail "$steps_file must be a step array ending in expect"
+    if "$bin/gpc-act" "$id" --steps "$steps_file" --json >"out/drive/acts/$id.json"; then
+        printf 'PASS %s\n' "$id"
+    else
+        printf 'flow FAILED: %s: %s\n' "$id" "$(cat "out/drive/acts/$id.json")" >&2
+        flow_failures=$((flow_failures + 1))
+    fi
+    flow_count=$((flow_count + 1))
+done
+printf 'Flows: %s; failures: %s\n' "$flow_count" "$flow_failures"
+[[ $flow_failures == 0 ]] || fail "$flow_failures gallery drive flows failed"
 
 printf '== running application\n'
 if [[ -z ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]] && ! command -v xvfb-run >/dev/null; then

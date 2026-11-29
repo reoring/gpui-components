@@ -1,0 +1,55 @@
+[
+  {
+    "do": "press",
+    "target": {
+      "name": "3 sources",
+      "role": "button"
+    }
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "How this was answered · 3 workers · 2 min 40 s",
+      "role": "button"
+    }
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "You 10:09",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "3 sources",
+      "role": "button"
+    },
+    "expanded": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "The worker pool is fixed at 32, and a request waits for a free worker.",
+      "role": "group"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "How this was answered · 3 workers · 2 min 40 s",
+      "role": "button"
+    },
+    "expanded": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Billing tests, failed: Stopped after 10 min: the billing test suite did not start",
+      "role": "button"
+    },
+    "absent": true
+  }
+]

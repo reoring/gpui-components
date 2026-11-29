@@ -1,0 +1,22 @@
+[
+  {
+    "do": "press",
+    "target": {
+      "id": "nav.item.labels.finance"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "nav.item.labels.finance"
+    },
+    "selected": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "nav.item.mailboxes.inbox"
+    },
+    "selected": false
+  }
+]

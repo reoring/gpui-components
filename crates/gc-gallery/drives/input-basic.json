@@ -1,0 +1,37 @@
+[
+  {
+    "do": "focus",
+    "target": {
+      "name": "Search components",
+      "role": "textInput"
+    }
+  },
+  {
+    "do": "type",
+    "text": "button"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Search components",
+      "role": "textInput"
+    },
+    "value": "button"
+  },
+  {
+    "do": "setValue",
+    "target": {
+      "name": "Width",
+      "role": "textInput"
+    },
+    "value": "1280"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Width",
+      "role": "textInput"
+    },
+    "value": "1280"
+  }
+]

@@ -12,12 +12,15 @@ coding agents share. Every command prints short text for a person and typed JSON
 | `gpc theme [id]` | Every theme, one theme's details, or a copy of it |
 | `gpc search <query>` | Components, showcases, templates and themes at once |
 | `gpc render <id>` | A PNG of a showcase, drawn without a display |
+| `gpc snapshot <id>` | The controls and text of a showcase, or an opted-in application |
+| `gpc act <id>` | The result of operating those controls and checking expectations |
 | `gpc viewer` | The library site in a native window |
 | `gpc gallery <id>` | One showcase in its own window |
 | `gpc manifest` | Every command, option, response type and error code |
 
-`render`, `viewer` and `gallery` need GPUI, so each is its own executable (`gpc-render`,
-`gpc-viewer`, `gpc-gallery`) next to `gpc`; see [External commands](cli#external-commands).
+`render`, `snapshot`, `act`, `viewer` and `gallery` need GPUI, so each is its own executable
+next to `gpc`; see [External commands](cli#external-commands). [Drive](drive) explains
+`snapshot`, `act`, their step files and the `--app` form for running applications.
 
 ## component
 
@@ -126,6 +129,8 @@ A failure, also on stdout when `--json` was given:
 | `theme.list`, `theme.detail`, `theme.write` | `theme` |
 | `search` | `search` |
 | `render.list`, `render` | `render` |
+| `snapshot`, `surface.list` | `snapshot` |
+| `act` | `act` |
 | `manifest` | `manifest` |
 
 Exit codes are the same everywhere: 0 when the command answered, 1 when it failed, 2 when the
@@ -153,6 +158,9 @@ Codes are append-only: one is never removed, and its meaning never changes.
 | `ERR_DISPLAY_UNAVAILABLE` | A windowed command was run without a display |
 | `ERR_EXTERNAL_COMMAND` | A `gpc-<name>` executable did not answer in the expected shape |
 | `ERR_UNKNOWN` | A failure without a more specific code |
+
+Drive's target, action, policy and expectation errors are listed with recovery advice in
+[Drive](drive#errors).
 
 ## External commands
 

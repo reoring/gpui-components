@@ -1,0 +1,80 @@
+[
+  {
+    "do": "press",
+    "target": {
+      "id": "nav.item.mailboxes.starred"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "nav.item.mailboxes.starred"
+    },
+    "selected": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "nav.section.folders"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "nav.section.folders"
+    },
+    "expanded": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "nav.item.folders.travel"
+    },
+    "absent": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "nav.section.folders"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "nav.item.folders.travel"
+    },
+    "absent": false
+  },
+  {
+    "do": "setValue",
+    "target": {
+      "name": "Filter",
+      "role": "textInput"
+    },
+    "value": "travel"
+  },
+  {
+    "do": "wait",
+    "ms": 300
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "nav.item.folders.travel"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "nav.item.folders.travel"
+    },
+    "selected": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "nav.item.mailboxes.inbox"
+    },
+    "absent": true
+  }
+]

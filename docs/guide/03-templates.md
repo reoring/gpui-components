@@ -119,6 +119,10 @@ gpc gallery chat-panel             # opens one in a window
 
 The site's Templates page shows the same showcases live.
 
+[Drive](drive#step-files) checks a showcase's interaction without a display. Its step files
+live in `crates/gc-gallery/drives/`; each ends with expectations about what changed. The
+snapshot sweep also reports accessibility issues, including unnamed and inert controls.
+
 ## The rules a template obeys
 
 1. **One file, `gpui_kit` only.** It imports `std` and `gpui_kit` and nothing else.

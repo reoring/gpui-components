@@ -1,0 +1,28 @@
+[
+  {
+    "do": "press",
+    "target": {
+      "id": "shell.panel.projects"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "shell.panel.projects"
+    },
+    "expanded": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "shell.panel.projects"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "shell.panel.projects"
+    },
+    "expanded": true
+  }
+]

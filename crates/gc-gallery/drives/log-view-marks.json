@@ -1,0 +1,21 @@
+[
+  {
+    "do": "focus",
+    "target": {
+      "name": "Find",
+      "role": "textInput"
+    }
+  },
+  {
+    "do": "key",
+    "keys": "escape"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Find",
+      "role": "textInput"
+    },
+    "absent": true
+  }
+]

@@ -1,0 +1,41 @@
+[
+  {
+    "do": "key",
+    "keys": "escape"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Save",
+      "role": "button"
+    },
+    "absent": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Close document",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Save",
+      "role": "button"
+    },
+    "absent": false
+  },
+  {
+    "do": "key",
+    "keys": "escape"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Save",
+      "role": "button"
+    },
+    "absent": true
+  }
+]

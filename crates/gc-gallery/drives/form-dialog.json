@@ -1,0 +1,52 @@
+[
+  {
+    "do": "setValue",
+    "target": {
+      "name": "name@example.com",
+      "role": "textInput"
+    },
+    "value": "ada@example.com"
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Send invite",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "name@example.com",
+      "role": "textInput"
+    },
+    "absent": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Invite people",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "name@example.com",
+      "role": "textInput"
+    },
+    "value": "grace@example.com"
+  },
+  {
+    "do": "key",
+    "keys": "escape"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "name@example.com",
+      "role": "textInput"
+    },
+    "absent": true
+  }
+]

@@ -1,0 +1,29 @@
+[
+  {
+    "do": "setValue",
+    "target": {
+      "name": "Port",
+      "role": "textInput"
+    },
+    "value": "8080"
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Increment",
+      "role": "button",
+      "within": {
+        "name": "Port",
+        "role": "spinButton"
+      }
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Port",
+      "role": "textInput"
+    },
+    "value": "8081"
+  }
+]

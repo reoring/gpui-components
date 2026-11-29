@@ -1,0 +1,59 @@
+[
+  {
+    "do": "press",
+    "target": {
+      "name": "Close details",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Show details",
+      "role": "button"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Close details",
+      "role": "button"
+    },
+    "absent": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Show details",
+      "role": "button"
+    }
+  },
+  {
+    "do": "focus",
+    "target": {
+      "name": "invoice-export-6d8c9f7b5d-q8m7r",
+      "role": "group"
+    }
+  },
+  {
+    "do": "key",
+    "keys": "escape"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Show details",
+      "role": "button"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Close details",
+      "role": "button"
+    },
+    "absent": true
+  }
+]

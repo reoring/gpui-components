@@ -1,0 +1,37 @@
+[
+  {
+    "do": "focus",
+    "target": {
+      "name": "Find",
+      "role": "textInput"
+    }
+  },
+  {
+    "do": "setValue",
+    "target": {
+      "name": "Find",
+      "role": "textInput"
+    },
+    "value": "window"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Find",
+      "role": "textInput"
+    },
+    "value": "window"
+  },
+  {
+    "do": "key",
+    "keys": "escape"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Find",
+      "role": "textInput"
+    },
+    "absent": true
+  }
+]

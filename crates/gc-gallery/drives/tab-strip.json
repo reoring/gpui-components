@@ -1,0 +1,25 @@
+[
+  {
+    "do": "press",
+    "target": {
+      "name": "README.md",
+      "role": "tab"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "README.md",
+      "role": "tab"
+    },
+    "selected": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "app.rs",
+      "role": "tab"
+    },
+    "selected": false
+  }
+]

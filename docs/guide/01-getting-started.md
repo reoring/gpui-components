@@ -42,6 +42,8 @@ explains what it does and how to build on the Mac build host instead.
 | `gpc-render` | Draws a showcase into a PNG off screen. `gpc render …` runs it. |
 | `gpc-viewer` | The library site as a native window. `gpc viewer` runs it. |
 | `gpc-gallery` | Opens one showcase in a window. `gpc gallery <id>` runs it. |
+| `gpc-snapshot` | Reads a showcase or opted-in application's accessibility tree. |
+| `gpc-act` | Operates that tree and checks the resulting state. |
 
 `gpc <name>` runs the executable `gpc-<name>` that sits next to `gpc`, the way `git` does, so
 `gpc render` works as soon as `gpc-render` is built.
@@ -228,6 +230,10 @@ gpc render dashboard-page --pack-file themes/mine.json  # in your own theme file
 Images are drawn at twice the showcase's logical size, and two runs give the same file. `gpc
 render` draws the showcases of this library; it does not draw the views of your application.
 
+[Drive](drive) goes beyond the first frame: read the controls with `gpc snapshot`, then use
+`gpc act` with steps and expectations to check an interaction. Both executables come from the
+`gpc-drive` package and sit beside `gpc`.
+
 ## Browse the library
 
 The viewer is the library as a site, built with GPUI itself: Components, Templates and Themes,
@@ -292,10 +298,10 @@ Templates by kind:
 
 ## Known limits
 
-- **Interaction was verified by hand, once.** Every control of every showcase was exercised in a
-  headless WebKit browser, and the defects found were fixed. Nothing replays those checks: only
-  the pure logic has unit tests. Chrome, Firefox, a real input method and the native window were
-  not exercised.
+- **Interaction has two kinds of evidence.** The earlier headless WebKit pass exercised every
+  control then present. [Drive](drive#step-files) now replays native flows against the controls
+  their accessibility trees expose, and snapshots every showcase. Missing controls and actions
+  remain findings; this does not cover Chrome, Firefox or a real input method.
 - **The catalog has holes.** State types such as `InputState`, builder parts such as
   `SettingItem`, trait implementations and enum variants are not all reachable through
   `gpc component`; for those, read the Kit source.
@@ -320,6 +326,7 @@ Templates by kind:
 - [CLI](cli): every command, the JSON responses and the error codes.
 - [Templates](templates): what a template gives you, the rules it obeys, how to add one.
 - [Themes](themes): loading, fonts, making your own, the contrast check.
+- [Drive](drive): reading and operating controls, replayable checks, and opted-in applications.
 - `docs/DESIGN.md` in the repository: the domain model, the contracts between crates, and what
   each phase found.
 - `docs/BUILD.md` in the repository: which build command to use for which job, with measured

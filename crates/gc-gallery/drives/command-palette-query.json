@@ -1,0 +1,37 @@
+[
+  {
+    "do": "setValue",
+    "target": {
+      "name": "Type a command…",
+      "role": "textInput"
+    },
+    "value": "save as"
+  },
+  {
+    "do": "wait",
+    "ms": 300
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Save",
+      "role": "listBoxOption"
+    },
+    "absent": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Save As…",
+      "role": "listBoxOption"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Type a command…",
+      "role": "textInput"
+    },
+    "absent": true
+  }
+]

@@ -1,0 +1,25 @@
+[
+  {
+    "do": "press",
+    "target": {
+      "name": "Search",
+      "role": "tab"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Search",
+      "role": "tab"
+    },
+    "selected": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Files",
+      "role": "tab"
+    },
+    "selected": false
+  }
+]

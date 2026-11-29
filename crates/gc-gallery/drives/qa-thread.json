@@ -1,0 +1,87 @@
+[
+  {
+    "do": "press",
+    "target": {
+      "name": "3 sources",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "3 sources",
+      "role": "button"
+    },
+    "expanded": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "The worker pool is fixed at 32, and a request waits for a free worker.",
+      "role": "group"
+    },
+    "absent": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "3 sources",
+      "role": "button"
+    }
+  },
+  {
+    "do": "setValue",
+    "target": {
+      "name": "Question",
+      "role": "multilineTextInput"
+    },
+    "value": "Can the retry budget be 150 seconds?"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Send",
+      "role": "button"
+    },
+    "disabled": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Send",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Can the retry budget be 150 seconds?",
+      "role": "group"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "You 10:40",
+      "role": "button"
+    },
+    "expanded": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Question",
+      "role": "multilineTextInput"
+    },
+    "value": ""
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Send",
+      "role": "button"
+    },
+    "disabled": true
+  }
+]
