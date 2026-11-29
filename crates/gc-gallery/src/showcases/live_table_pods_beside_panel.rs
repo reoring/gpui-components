@@ -300,7 +300,8 @@ fn build(window: &mut Window, cx: &mut App) -> AnyView {
                         }
                         LiveTableEvent::SelectionCleared => this.open = false,
                         LiveTableEvent::SortRequested { .. }
-                        | LiveTableEvent::RowActivated { .. } => {}
+                        | LiveTableEvent::RowActivated { .. }
+                        | LiveTableEvent::LinkActivated { .. } => {}
                     }
                     cx.notify();
                 },

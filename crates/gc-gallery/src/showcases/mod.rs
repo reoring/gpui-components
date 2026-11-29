@@ -82,6 +82,7 @@ pub mod live_table_beside_panel;
 pub mod live_table_dragged;
 pub mod live_table_empty;
 pub mod live_table_every_queue;
+pub mod live_table_links;
 pub mod live_table_loading;
 pub mod live_table_long_names;
 pub mod live_table_narrow;
