@@ -16,6 +16,15 @@
 //! worked out once, when the sections are set, not per frame: a frame lays out at most
 //! `CHIP_CHARS` characters of a collapsed chip and `CLAMP_CHARS` of a collapsed entry.
 //!
+//! A [`Body::Rows`] longer than `WINDOW_FROM` rows (a pod's thousand containers) is drawn whole
+//! once, which measures where each row sits; later frames draw only its rows within a viewport's
+//! height above or below the viewport, between spacers as tall as the rows they stand for, so
+//! the sheet looks and scrolls the same while a frame lays out about three viewports of rows.
+//! The body is drawn whole again when it changes, when its width changes, or when a drawn row
+//! no longer sits where it was measured (another font, a row that wraps differently). A frame
+//! decides its rows from where the body sat in the frame before: a jump of more than a viewport
+//! (dragging the scrollbar) shows the rows it lands on one frame later.
+//!
 //! # Use
 //!
 //! ```ignore
@@ -62,15 +71,20 @@
 //!   [`Tone::Critical`] (danger) and [`Tone::Muted`] (muted).
 //! - `WIDE_AT`: where the sheet goes to two columns. [`left_column_len`] keeps the order of the
 //!   sections and balances the columns by [`section_weight`].
+//! - `WINDOW_FROM`: the longest Rows body drawn whole on every frame.
 //! - The copy (`SHOW_MORE`, `SHOW_LESS`, `COPY`, `LABEL`) is in constants.
 //!
 //! # Keys
 //!
 //! Copy buttons and Show more are Kit buttons, and chips take the focus too: Tab moves through
 //! them, Enter or Space presses them (a chip copies itself). Links follow the pointer, as the
-//! Kit's `Link` does.
+//! Kit's `Link` does. The copy buttons of a long Rows body's rows outside its window are not
+//! drawn, so Tab moves past them.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::ops::Range;
+use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
@@ -83,10 +97,10 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, ElementExt as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Div, EventEmitter, FocusHandle, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role,
-    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _, WeakEntity,
-    Window, div, relative, rems,
+    AnyElement, App, Bounds, ClipboardItem, Context, Div, EventEmitter, FocusHandle, FontWeight,
+    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render,
+    Role, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _, WeakEntity,
+    Window, div, px, relative, rems,
 };
 
 /// Above this width, in pixels, the sheet puts its sections in two columns.
@@ -405,6 +419,63 @@ fn prepare(section: &Section, mut focus: Vec<FocusHandle>, cx: &mut App) -> Prep
     }
 }
 
+/// A Rows body longer than this many rows is drawn in a window once it has been measured.
+const WINDOW_FROM: usize = 64;
+/// How far, in pixels, a drawn row may sit from where it was measured and still count as there.
+const SAME_PLACE: f32 = 0.01;
+
+/// Where the rows of one long Rows body were drawn, from which a frame works out the rows near
+/// the viewport.
+struct RowsWindow {
+    /// Per row: its top and its bottom below the first row's top, as measured.
+    tops: Vec<f32>,
+    ends: Vec<f32>,
+    /// Every row has been drawn since the body, or its width, last changed.
+    measured: bool,
+    /// The body's width, and the window's y of its first row's top, in the last frame.
+    width: f32,
+    top: f32,
+    /// The window's width and the rem size the measure was taken at.
+    size: (f32, f32),
+    /// The rows the last frame drew.
+    drawn: Range<usize>,
+    /// Per row drawn this frame: the window's y of its label's top, and the taller of its label
+    /// and its value.
+    frame: Vec<(f32, f32)>,
+}
+
+impl RowsWindow {
+    fn new(rows: usize) -> Self {
+        Self {
+            tops: vec![0.; rows],
+            ends: vec![0.; rows],
+            measured: false,
+            width: 0.,
+            top: 0.,
+            size: (0., 0.),
+            drawn: 0..0,
+            frame: vec![(0., 0.); rows],
+        }
+    }
+}
+
+/// What the frames lay out that the next frame needs, written while they prepaint.
+#[derive(Default)]
+struct Layout {
+    /// The sheet's bounds: its viewport.
+    viewport: Option<Bounds<Pixels>>,
+    /// Per section: its window when its body is Rows longer than `WINDOW_FROM` rows.
+    windows: Vec<Option<RowsWindow>>,
+}
+
+/// The rows that reach into `from..to`, offsets below the first row's top, given each row's top
+/// and bottom there.
+fn rows_in(tops: &[f32], ends: &[f32], from: f32, to: f32) -> Range<usize> {
+    let first = ends.partition_point(|end| *end <= from);
+    let last = tops.partition_point(|top| *top < to);
+    first..last.max(first)
+}
+
 /// The sheet. See the module documentation.
 pub struct PropertySheet {
     sections: Vec<Section>,
@@ -418,6 +489,7 @@ pub struct PropertySheet {
     entries_open: HashSet<(usize, SharedString)>,
     /// The sheet was wider than `WIDE_AT` when it was last laid out.
     wide: bool,
+    layout: Rc<RefCell<Layout>>,
 }
 
 impl EventEmitter<PropertySheetEvent> for PropertySheet {}
@@ -432,6 +504,7 @@ impl PropertySheet {
             chips_open: HashSet::new(),
             entries_open: HashSet::new(),
             wide: false,
+            layout: Rc::default(),
         };
         sheet.prepare(sections, cx);
         sheet
@@ -471,6 +544,24 @@ impl PropertySheet {
             .collect();
         let weights: Vec<usize> = sections.iter().map(section_weight).collect();
         self.left = left_column_len(&weights);
+        // A long Rows body keeps its measure while it stays the same.
+        let mut layout = self.layout.borrow_mut();
+        let mut old = std::mem::take(&mut layout.windows).into_iter();
+        layout.windows = sections
+            .iter()
+            .enumerate()
+            .map(|(i, section)| {
+                let kept = old.next().flatten();
+                match &section.body {
+                    Body::Rows(rows) if rows.len() > WINDOW_FROM => Some(
+                        kept.filter(|_| self.sections.get(i) == Some(section))
+                            .unwrap_or_else(|| RowsWindow::new(rows.len())),
+                    ),
+                    _ => None,
+                }
+            })
+            .collect();
+        drop(layout);
         self.sections = sections;
     }
 
@@ -499,7 +590,7 @@ impl PropertySheet {
     ) -> AnyElement {
         let theme = cx.theme();
         let body = match &section.body {
-            Body::Rows(rows) => rows_list(part, rows, cx),
+            Body::Rows(rows) => self.rows_body(part, rows, window, cx),
             Body::Chips(chips) => {
                 let open = self.chips_open.contains(&part.section);
                 chip_list(part, chips, open, window, cx)
@@ -527,6 +618,73 @@ impl PropertySheet {
                     .border_color(theme.border),
             )
             .child(body)
+            .into_any_element()
+    }
+
+    /// A Rows body: whole, or once a long one is measured, its rows near the viewport between
+    /// spacers that stand for the others.
+    fn rows_body(&self, part: &Part<'_>, rows: &[Row], window: &Window, cx: &App) -> AnyElement {
+        let mut layout = self.layout.borrow_mut();
+        let viewport = layout.viewport;
+        let Some(Some(rows_window)) = layout.windows.get_mut(part.section) else {
+            return rows_list(part, rows, cx);
+        };
+        let size = (window_width(window), f32::from(window.rem_size()));
+        let range = match viewport {
+            Some(viewport) if rows_window.measured && rows_window.size == size => {
+                let height = f32::from(viewport.size.height);
+                let from = f32::from(viewport.origin.y) - rows_window.top;
+                rows_in(
+                    &rows_window.tops,
+                    &rows_window.ends,
+                    from - height,
+                    from + 2. * height,
+                )
+            }
+            _ => {
+                rows_window.measured = false;
+                0..rows.len()
+            }
+        };
+        rows_window.size = size;
+        rows_window.drawn = range.clone();
+        if let Some(frame) = rows_window.frame.get_mut(range.clone()) {
+            frame.fill((0., 0.));
+        }
+        let total = rows_window.ends.last().copied().unwrap_or_default();
+        let (above, below) = match (range.is_empty(), range.end.checked_sub(1)) {
+            (false, Some(last)) => (
+                rows_window
+                    .tops
+                    .get(range.start)
+                    .copied()
+                    .unwrap_or_default(),
+                total - rows_window.ends.get(last).copied().unwrap_or(total),
+            ),
+            _ => (total, 0.),
+        };
+        drop(layout);
+        let recorder = Recorder {
+            layout: &self.layout,
+            section: part.section,
+        };
+        let drawn = rows.get(range.clone()).unwrap_or_default();
+        let items = drawn
+            .iter()
+            .zip(range.clone())
+            .map(|(row, r)| row_item(part, r, row, Some(&recorder), cx));
+        let (layout, section, sheet) = (Rc::clone(&self.layout), part.section, part.sheet.clone());
+        v_flex()
+            .when(above > 0., |body| body.child(div().h(px(above))))
+            .when(!drawn.is_empty(), |body| {
+                body.child(description_list(items))
+            })
+            .when(below > 0., |body| body.child(div().h(px(below))))
+            .on_prepaint(move |bounds, _, cx| {
+                if settle(&layout, section, bounds) {
+                    sheet.update(cx, |_, cx| cx.notify()).ok();
+                }
+            })
             .into_any_element()
     }
 }
@@ -615,12 +773,8 @@ fn value_text(value: &SharedString, mono: bool, cx: &App) -> Div {
 }
 
 /// A label of the label column; it keeps a gap to its value.
-fn label_cell(label: &SharedString) -> AnyElement {
-    div()
-        .pr_3()
-        .whitespace_normal()
-        .child(label.clone())
-        .into_any_element()
+fn label_cell(label: &SharedString) -> Div {
+    div().pr_3().whitespace_normal().child(label.clone())
 }
 
 /// A `DescriptionList` of one column: labels beside their values.
@@ -634,44 +788,153 @@ fn description_list(items: impl IntoIterator<Item = DescriptionItem>) -> AnyElem
 }
 
 fn rows_list(part: &Part<'_>, rows: &[Row], cx: &App) -> AnyElement {
+    description_list(
+        rows.iter()
+            .enumerate()
+            .map(|(r, row)| row_item(part, r, row, None, cx)),
+    )
+}
+
+/// Where the drawn rows of a long Rows body tell the sheet where they sat.
+struct Recorder<'a> {
+    layout: &'a Rc<RefCell<Layout>>,
+    section: usize,
+}
+
+impl Recorder<'_> {
+    /// Notes, while row `row`'s label (`label`) or value prepaints, its height, and the label's
+    /// top.
+    fn note(
+        &self,
+        row: usize,
+        label: bool,
+    ) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static {
+        let (layout, section) = (Rc::clone(self.layout), self.section);
+        move |bounds, _, _| {
+            let mut layout = layout.borrow_mut();
+            if let Some(Some(rows_window)) = layout.windows.get_mut(section)
+                && let Some(entry) = rows_window.frame.get_mut(row)
+            {
+                if label {
+                    entry.0 = f32::from(bounds.origin.y);
+                }
+                entry.1 = entry.1.max(f32::from(bounds.size.height));
+            }
+        }
+    }
+}
+
+/// Takes in where a long Rows body sat this frame (`bounds`) and where its drawn rows sat:
+/// measures the rows when the frame drew them all, else checks them against the measure.
+/// Returns whether the sheet must draw again: the measure no longer holds, or rows in view were
+/// not drawn.
+fn settle(layout: &RefCell<Layout>, section: usize, bounds: Bounds<Pixels>) -> bool {
+    let mut layout = layout.borrow_mut();
+    let viewport = layout.viewport;
+    let Some(Some(rows_window)) = layout.windows.get_mut(section) else {
+        return false;
+    };
+    let (width, top) = (f32::from(bounds.size.width), f32::from(bounds.origin.y));
+    let drawn = rows_window.drawn.clone();
+    if rows_window.measured {
+        let moved = (width - rows_window.width).abs() > SAME_PLACE
+            || rows_window
+                .frame
+                .get(drawn.clone())
+                .into_iter()
+                .flatten()
+                .zip(rows_window.tops.get(drawn.clone()).unwrap_or_default())
+                .zip(rows_window.ends.get(drawn.clone()).unwrap_or_default())
+                .any(|((&(y, height), &row_top), &end)| {
+                    (y - top - row_top).abs() > SAME_PLACE
+                        || (height - (end - row_top)).abs() > SAME_PLACE
+                });
+        if moved {
+            rows_window.measured = false;
+            return true;
+        }
+    } else if drawn == (0..rows_window.frame.len()) {
+        for ((&(y, height), row_top), end) in rows_window
+            .frame
+            .iter()
+            .zip(&mut rows_window.tops)
+            .zip(&mut rows_window.ends)
+        {
+            *row_top = y - top;
+            *end = y - top + height;
+        }
+        rows_window.measured = true;
+    } else {
+        return true;
+    }
+    rows_window.width = width;
+    rows_window.top = top;
+    let Some(viewport) = viewport else {
+        return false;
+    };
+    let from = f32::from(viewport.origin.y) - top;
+    let to = from + f32::from(viewport.size.height);
+    let needed = rows_in(&rows_window.tops, &rows_window.ends, from, to);
+    !needed.is_empty() && (needed.start < drawn.start || needed.end > drawn.end)
+}
+
+/// The window's width, which a long Rows body's measure holds for.
+fn window_width(window: &Window) -> f32 {
+    f32::from(window.viewport_size().width)
+}
+
+/// One label/value row; `recorder` notes where it sits, for a long Rows body.
+fn row_item(
+    part: &Part<'_>,
+    r: usize,
+    row: &Row,
+    recorder: Option<&Recorder<'_>>,
+    cx: &App,
+) -> DescriptionItem {
     let muted = cx.theme().muted_foreground;
-    description_list(rows.iter().enumerate().map(|(r, row)| {
-        let line = h_flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x_2()
-            .child(row_value(part, r, row, cx))
-            .when(!row.secondary.is_empty(), |value| {
-                value.child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(row.secondary.clone()),
-                )
-            })
-            .when(row.copyable, |value| {
-                let (label, copied) = (row.label.clone(), row.value.clone());
-                value.child(copy_button(
-                    part.id(&format!("row-{r}-copy")),
-                    label,
-                    copied,
-                    part.sheet,
-                ))
-            });
-        let value = v_flex()
-            .min_w_0()
-            .child(line)
-            .when(!row.below.is_empty(), |value| {
-                value.child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .whitespace_normal()
-                        .child(row.below.clone()),
-                )
-            });
-        DescriptionItem::new(label_cell(&row.label)).value(value.into_any_element())
-    }))
+    let line = h_flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x_2()
+        .child(row_value(part, r, row, cx))
+        .when(!row.secondary.is_empty(), |value| {
+            value.child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(row.secondary.clone()),
+            )
+        })
+        .when(row.copyable, |value| {
+            let (label, copied) = (row.label.clone(), row.value.clone());
+            value.child(copy_button(
+                part.id(&format!("row-{r}-copy")),
+                label,
+                copied,
+                part.sheet,
+            ))
+        });
+    let value = v_flex()
+        .min_w_0()
+        .child(line)
+        .when(!row.below.is_empty(), |value| {
+            value.child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .whitespace_normal()
+                    .child(row.below.clone()),
+            )
+        });
+    let label = label_cell(&row.label);
+    let (label, value) = match recorder {
+        Some(recorder) => (
+            label.on_prepaint(recorder.note(r, true)),
+            value.on_prepaint(recorder.note(r, false)),
+        ),
+        None => (label, value),
+    };
+    DescriptionItem::new(label.into_any_element()).value(value.into_any_element())
 }
 
 /// Whether `row`'s value is a link: it says so and has text.
@@ -884,9 +1147,9 @@ fn link_list(part: &Part<'_>, links: &[LinkItem], cx: &App) -> AnyElement {
         .enumerate()
         .map(|(n, link)| (link, link_view(part, n, link, cx)));
     if labelled {
-        description_list(
-            items.map(|(link, view)| DescriptionItem::new(label_cell(&link.label)).value(view)),
-        )
+        description_list(items.map(|(link, view)| {
+            DescriptionItem::new(label_cell(&link.label).into_any_element()).value(view)
+        }))
     } else {
         v_flex()
             .gap_1()
@@ -1030,7 +1293,7 @@ fn column(sections: Vec<AnyElement>) -> Div {
 
 impl Render for PropertySheet {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sheet = cx.weak_entity();
+        let (sheet, layout) = (cx.weak_entity(), Rc::clone(&self.layout));
         let (window, app): (&Window, &App) = (window, cx);
         let mut sections: Vec<AnyElement> = self
             .sections
@@ -1075,6 +1338,7 @@ impl Render for PropertySheet {
                     .overflow_y_scrollbar(),
             )
             .on_prepaint(move |bounds, _, cx| {
+                layout.borrow_mut().viewport = Some(bounds);
                 let wide = is_wide(f32::from(bounds.size.width));
                 sheet
                     .update(cx, |this, cx| {
@@ -1093,7 +1357,7 @@ mod tests {
     use super::{
         Body, CHIP_CHARS, CLAMP_CHARS, COLUMN_MAX_CHARS, COLUMN_MIN_CHARS, Cell, Entry,
         HEADING_LINES, Row, Section, Table, TableRow, Tone, WIDE_AT, chip_preview, column_widths,
-        entry_count, is_wide, left_column_len, opens, preview, section_weight,
+        entry_count, is_wide, left_column_len, opens, preview, rows_in, section_weight,
     };
 
     fn cell(text: &str, tone: Option<Tone>) -> Cell {
@@ -1263,5 +1527,18 @@ mod tests {
         assert!(!is_wide(WIDE_AT));
         assert!(is_wide(WIDE_AT + 1.));
         assert!(!is_wide(420.));
+    }
+
+    #[test]
+    fn the_rows_in_a_span_are_those_that_reach_into_it() {
+        // Rows of 20 pixels with 4 between them.
+        let tops: Vec<f32> = (0..10u8).map(|r| f32::from(r) * 24.).collect();
+        let ends: Vec<f32> = tops.iter().map(|top| top + 20.).collect();
+        assert_eq!(rows_in(&tops, &ends, 0., 24.), 0..1);
+        // The gap after a row reaches none; a pixel into the next row reaches it.
+        assert_eq!(rows_in(&tops, &ends, 20., 49.), 1..3);
+        assert_eq!(rows_in(&tops, &ends, -100., 1000.), 0..10);
+        assert_eq!(rows_in(&tops, &ends, 1000., 2000.), 10..10);
+        assert_eq!(rows_in(&tops, &ends, -200., -100.), 0..0);
     }
 }

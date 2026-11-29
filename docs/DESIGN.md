@@ -1217,3 +1217,39 @@ change is on `taillamp/kit-0.8`, and the two `property_sheet.rs` are identical.
   light and dark, with the built-in theme and with `slate` (Kit 0.8), with `slate` (Kit 0.11).
 - **Not verified.** The links were not pressed with a pointer or through Drive; the event is
   the one `Body::Links` already emits, built from the row's index.
+
+## 22. A property sheet with a thousand rows (2026-11-30)
+
+Taillamp's Overview of a pod with 1,430 containers took 60–80 ms per frame on Kit 0.11
+(about 600 ms on Kit 0.8). The sheet drew every row of the Containers section on every frame.
+Without its Containers section the same page took 1.2 ms.
+`property-sheet` now draws a long Rows body in a window. The API is unchanged.
+
+- **Rule.** A `Body::Rows` longer than `WINDOW_FROM` (64) rows is drawn whole once. Each row's
+  label and value note where they sat while they prepaint (`ElementExt::on_prepaint`), which
+  measures every row. After that a frame draws only the rows within a viewport's height above or
+  below the viewport (`rows_in`, tested). Spacers above and below them are exactly as tall as
+  the rows they replace, so the scroll range, the scrollbar and everything after the body sit
+  where they did. A body shorter than that, and every other body, is drawn as before.
+- **When it draws whole again.** When the section changes (an equal section keeps its measure
+  across `set_sections`), when the window's width or the rem size changes, or when a drawn row
+  is not where it was measured (to within 0.01 px) or the body's width moved, for example when
+  the sheet switches between one and two columns. Each of these costs one frame as long as
+  before.
+- **Lag.** A frame picks its rows from where the body sat in the frame before, because the
+  scroll offset is the Kit `Scrollable`'s own. A wheel step stays inside that margin. A jump
+  of more than a viewport, such as dragging the scrollbar, shows the rows it lands on one
+  frame later: the body asks for that next frame itself.
+- **Keys.** The copy buttons of rows outside the window are not drawn, so Tab moves past them.
+- **Measured** (Taillamp `page-object-yaml-switch`, which switches between Overview and YAML on
+  each frame; 600 frames, release): draw p99 2.4–3.3 ms over five runs, against 72–77 ms before.
+  Scrolling that Overview by 400 px per frame takes about 2.7 ms per frame and never draws the
+  body whole again. With the drawing forced to a window, Taillamp's `page-object-large` golden
+  (light and dark) renders the same bytes.
+- **Unchanged.** `property-sheet`, `property-sheet-minimal` and `property-sheet-values` render
+  the same bytes as before, light and dark, with the built-in theme. None of them has a body
+  long enough to be windowed, so no showcase here draws the window itself.
+- **Not done.** A long Rows body is the only body that is windowed. Links, lines, chips and
+  table rows are still all drawn. A long wrapping text, such as a condition message that names
+  1,430 containers, is shaped and wrapped again each time it comes back into the tree. GPUI's
+  line-layout cache keeps only the previous frame's lines.
