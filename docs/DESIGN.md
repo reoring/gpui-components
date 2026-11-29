@@ -1194,3 +1194,26 @@ differ only in a test closure that Kit 0.11's `Keystroke::parse` (`&'static str`
   a double click on a link, and a press that starts on a link and is released beside it. A
   screen reader was not tried. On Kit 0.8 the showcase was drawn but not driven, because that
   branch has no Drive.
+
+## 21. Property-sheet rows that read as more than text (2026-11-29)
+
+Taillamp shows on an object's page the values its kind reads from the object (a service
+account, a QoS class, a strategy) among the Metadata rows, and a container's ports under its
+image. A row of `property-sheet` could only be text. It now has three more fields; the same
+change is on `taillamp/kit-0.8`, and the two `property_sheet.rs` are identical.
+
+- **API.** `Row::tone: Option<Tone>`, `Row::link: bool` and `Row::below: SharedString`, all
+  empty by default, so existing rows do not change. A toned row is a dot and its word, drawn as
+  a toned cell of `Body::Table` is. A linked row's value is the Kit's `Link` (as `Body::Links`
+  draws one) and a press emits the existing `PropertySheetEvent::LinkActivated { section,
+  index }` with the row's index; a link shows no tone, and an empty value is never a link
+  (`opens`, tested). `below` is a quiet line under the value and the secondary text: the
+  caption size, the muted colour, wrapping. It counts as a line in `section_weight`, so the
+  split into two columns follows it (tested).
+- **Showcase.** `property-sheet-values`: an object's Details with a success and a warning row,
+  three links (two objects, one address) and a plain row, then Containers whose first entry has
+  `Ports 8080, 9090` under its image. The line under the sheet names the row a link opened.
+- **Unchanged.** `property-sheet` and `property-sheet-minimal` render the same bytes as before,
+  light and dark, with the built-in theme and with `slate` (Kit 0.8), with `slate` (Kit 0.11).
+- **Not verified.** The links were not pressed with a pointer or through Drive; the event is
+  the one `Body::Links` already emits, built from the row's index.

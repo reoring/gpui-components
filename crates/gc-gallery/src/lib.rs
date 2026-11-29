@@ -93,6 +93,7 @@ pub fn all() -> Vec<Showcase> {
         showcases::theme_menu::showcase(),
         showcases::property_sheet::showcase(),
         showcases::property_sheet_minimal::showcase(),
+        showcases::property_sheet_values::showcase(),
         showcases::code_view::showcase(),
         showcases::code_view_large::showcase(),
         showcases::log_view::showcase(),

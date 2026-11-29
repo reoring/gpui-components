@@ -7,9 +7,10 @@
 //! [`Tone`]s and flags, already summarised off the UI thread, and hears
 //! [`PropertySheetEvent::LinkActivated`] with the section and index of a link that was pressed,
 //! and [`PropertySheetEvent::Copied`] after a value went to the clipboard. The sheet knows nothing
-//! of what the object is: whether a link opens is its [`LinkItem::openable`], how a cell reads is
-//! its [`Cell::tone`]. Times and ages arrive formatted; the application refreshes them by setting
-//! the sections again ([`PropertySheet::set_sections`] skips equal ones).
+//! of what the object is: whether a link opens is its [`LinkItem::openable`] or [`Row::link`], how
+//! a cell or a row reads is its [`Cell::tone`] or [`Row::tone`]. Times and ages arrive formatted;
+//! the application refreshes them by setting the sections again ([`PropertySheet::set_sections`]
+//! skips equal ones).
 //!
 //! Previews of long chips and entries, the table's column shares and the split into columns are
 //! worked out once, when the sections are set, not per frame: a frame lays out at most
@@ -50,7 +51,8 @@
 //!   object does not have.
 //! - [`Body::Rows`] is a Kit `DescriptionList`, labels in a column `LABEL_WIDTH` rems wide. The
 //!   value sits beside its label, the secondary text and the copy button right after the value,
-//!   never at the far edge of the sheet.
+//!   never at the far edge of the sheet; [`Row::below`] is a quiet line under them. A toned row is
+//!   a dot and its word, as a table cell; a [`Row::link`] value is a link, as in [`Body::Links`].
 //! - [`Body::Chips`] are Kit `Tag`s in the mono font; a chip longer than `CHIP_CHARS` characters
 //!   shows its start until Show more shows them all whole. An entry of [`Body::Entries`] longer
 //!   than `CLAMP_LINES` lines or `CLAMP_CHARS` characters is clamped until its own Show more.
@@ -156,6 +158,14 @@ pub struct Row {
     pub mono: bool,
     /// The value has a copy button.
     pub copyable: bool,
+    /// `Some`: a dot before the value, see [`Tone`]; a link shows none.
+    pub tone: Option<Tone>,
+    /// The value opens something: a link that emits [`PropertySheetEvent::LinkActivated`] with
+    /// the row's index. An empty value is never a link.
+    pub link: bool,
+    /// A quiet line under the value, e.g. further values of what the row names (`Ports 80`);
+    /// empty shows none.
+    pub below: SharedString,
 }
 
 /// One key over its value.
@@ -218,7 +228,8 @@ pub enum Tone {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PropertySheetEvent {
-    /// The openable link at `index` of the [`Body::Links`] of section `section` was pressed.
+    /// The openable link at `index` of the [`Body::Links`], or the linked row at `index` of the
+    /// [`Body::Rows`], of section `section` was pressed.
     LinkActivated { section: usize, index: usize },
     /// `value` went to the clipboard: `label` is the row's label or the entry's key, or the
     /// section's title for a chip or a line.
@@ -284,7 +295,10 @@ pub fn column_widths(table: &Table) -> Vec<f32> {
 pub fn section_weight(section: &Section) -> usize {
     HEADING_LINES
         + match &section.body {
-            Body::Rows(rows) => rows.len(),
+            Body::Rows(rows) => rows
+                .iter()
+                .map(|row| 1 + usize::from(!row.below.is_empty()))
+                .sum(),
             Body::Chips(chips) => chips.len().div_ceil(CHIPS_PER_LINE),
             Body::Entries(entries) => entries.iter().map(entry_lines).sum(),
             Body::Links(links) => links.len(),
@@ -622,11 +636,11 @@ fn description_list(items: impl IntoIterator<Item = DescriptionItem>) -> AnyElem
 fn rows_list(part: &Part<'_>, rows: &[Row], cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     description_list(rows.iter().enumerate().map(|(r, row)| {
-        let value = h_flex()
+        let line = h_flex()
             .flex_wrap()
             .items_center()
             .gap_x_2()
-            .child(value_text(&row.value, row.mono, cx))
+            .child(row_value(part, r, row, cx))
             .when(!row.secondary.is_empty(), |value| {
                 value.child(
                     div()
@@ -644,8 +658,50 @@ fn rows_list(part: &Part<'_>, rows: &[Row], cx: &App) -> AnyElement {
                     part.sheet,
                 ))
             });
+        let value = v_flex()
+            .min_w_0()
+            .child(line)
+            .when(!row.below.is_empty(), |value| {
+                value.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .whitespace_normal()
+                        .child(row.below.clone()),
+                )
+            });
         DescriptionItem::new(label_cell(&row.label)).value(value.into_any_element())
     }))
+}
+
+/// Whether `row`'s value is a link: it says so and has text.
+fn opens(row: &Row) -> bool {
+    row.link && !row.value.is_empty()
+}
+
+/// A row's value: a link when it opens something, else its text after its tone's dot.
+fn row_value(part: &Part<'_>, r: usize, row: &Row, cx: &App) -> AnyElement {
+    if opens(row) {
+        let (sheet, section) = (part.sheet.clone(), part.section);
+        return Link::new(part.id(&format!("row-{r}-link")))
+            .on_click(move |_, _, cx| {
+                let event = PropertySheetEvent::LinkActivated { section, index: r };
+                emit(&sheet, event, cx);
+            })
+            .child(row.value.clone())
+            .into_any_element();
+    }
+    let text = value_text(&row.value, row.mono, cx);
+    let Some(tone) = row.tone else {
+        return text.into_any_element();
+    };
+    let (dot, word) = tone_colors(tone, cx);
+    h_flex()
+        .gap_1p5()
+        .min_w_0()
+        .child(div().size(rems(DOT)).flex_shrink_0().rounded_full().bg(dot))
+        .child(text.text_color(word))
+        .into_any_element()
 }
 
 /// The chips, then Show more when one is long. `open`: they show whole.
@@ -1037,7 +1093,7 @@ mod tests {
     use super::{
         Body, CHIP_CHARS, CLAMP_CHARS, COLUMN_MAX_CHARS, COLUMN_MIN_CHARS, Cell, Entry,
         HEADING_LINES, Row, Section, Table, TableRow, Tone, WIDE_AT, chip_preview, column_widths,
-        entry_count, is_wide, left_column_len, preview, section_weight,
+        entry_count, is_wide, left_column_len, opens, preview, section_weight,
     };
 
     fn cell(text: &str, tone: Option<Tone>) -> Cell {
@@ -1132,6 +1188,16 @@ mod tests {
     fn a_section_weighs_its_heading_and_its_lines() {
         let rows = section(Body::Rows(vec![Row::default(); 4]));
         assert_eq!(section_weight(&rows), HEADING_LINES + 4);
+        let under = Row {
+            below: "Ports 80, 443".into(),
+            ..Row::default()
+        };
+        let rows = section(Body::Rows(vec![under, Row::default()]));
+        assert_eq!(
+            section_weight(&rows),
+            HEADING_LINES + 3,
+            "a line under a value"
+        );
         let chips = section(Body::Chips(vec!["a".into(); 7]));
         assert_eq!(section_weight(&chips), HEADING_LINES + 3);
         let entries = section(Body::Entries(vec![
@@ -1162,6 +1228,18 @@ mod tests {
             ],
         }));
         assert_eq!(section_weight(&table), HEADING_LINES + 1 + 1 + 2);
+    }
+
+    #[test]
+    fn a_row_is_a_link_when_it_says_so_and_has_a_value() {
+        let row = |value: &str, link| Row {
+            value: value.to_owned().into(),
+            link,
+            ..Row::default()
+        };
+        assert!(opens(&row("worker-7f2kq", true)));
+        assert!(!opens(&row("worker-7f2kq", false)));
+        assert!(!opens(&row("", true)), "an empty value is never a link");
     }
 
     #[test]
