@@ -1144,9 +1144,10 @@ change is on `taillamp/kit-0.8` (Kit 0.8.0), which Taillamp copies; the two `liv
 differ only in a test closure that Kit 0.11's `Keystroke::parse` (`&'static str`) forces.
 
 - **API.** `RowSource::link(&self, row: usize, column: usize) -> bool`, `false` by default, so
-  existing sources do not change. It is called for the rows in view, and for the selected row
-  on Right, Left and Enter; it answers a flag and allocates nothing. A cell without text is
-  never a link. `LiveTableEvent::LinkActivated { id: SharedString, column: usize }` names the
+  existing sources do not change. Like every per-cell method it is called for rows in view only
+  (a key reads the selected row's links only while that row is in view); it answers a flag and
+  allocates nothing. A cell without text is never a link.
+  `LiveTableEvent::LinkActivated { id: SharedString, column: usize }` names the
   row and the column. The logic is two free functions with tests: `link_event(row, column,
   rows) -> Option<LiveTableEvent>` (what a click on a link emits) and `walk_link(rows, (row,
   columns), from: Option<usize>, forward: bool) -> Option<usize>` (where Right and Left take a
@@ -1164,10 +1165,12 @@ differ only in a test closure that Kit 0.11's `Keystroke::parse` (`&'static str`
   binds to `SelectNextColumn` and `SelectPrevColumn` (Kit 0.8 also binds Tab and Shift-Tab),
   which did nothing useful in a table without column selection. The table takes both actions
   in the capture phase, before the Kit's table. It lets them through when the walk is on the
-  row and the key would not move it: Left, or a row without links. Right stops on the last
-  link; Left from the first link goes back to the row. Enter activates the walked link
-  (`LinkActivated`) instead of the row. With no walk, or when new rows have removed the walked
-  link, Enter activates the row as before. Moving the selection ends the walk. The walked link
+  row and the key would not move it: Left, a row without links, or a selected row scrolled out
+  of view. Right stops on the last link; Left from the first link goes back to the row. Enter
+  activates the walked link (`LinkActivated`) instead of the row. With no walk, with the row
+  out of view, or when new rows have removed the walked link, Enter activates the row as
+  before. Moving the selection, or columns with other titles (`set_columns`), end the walk, so
+  Enter never asks the source about a column that is gone. The walked link
   carries the Kit's focus ring (`ThemeStyled::focus_ring_style`) on a slot around the text;
   the text clips its own overflow, so the ring cannot go on the text itself.
 - **Showcase.** `live-table-links` shows the pods of `live-table-pods-beside-panel` with a Node
@@ -1176,7 +1179,7 @@ differ only in a test closure that Kit 0.11's `Keystroke::parse` (`&'static str`
   an accessibility `press` on links and checks that the selected row did not change. On both
   branches, in light and dark with Taillamp's theme, the thirteen other `live-table` showcases
   render the same bytes as before.
-- **Size.** Without its tests the file is 1,698 lines; it was 1,697 before. The module
+- **Size.** Without its tests the file is 1,699 lines; it was 1,697 before. The module
   documentation and the item documentation that repeated it were tightened to make room, and
   `Advance::width()` and `Rows::is_last` were folded into their callers.
 - **Verified with Drive** (off screen; input goes through `Window::dispatch_event` and

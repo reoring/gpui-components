@@ -141,13 +141,13 @@
 //!
 //! Click a row to select it; Up, Down, Home, End, Page Up and Page Down move the selection,
 //! which stops at either end; Escape clears it. Enter on the selected row, or a double click on
-//! a row, activates it ([`LiveTableEvent::RowActivated`]). Right and Left walk the selected row's
-//! links ([`walk_link`]), a focus ring on the link walked to, Left from the first back to the
-//! row; Enter then activates the link instead, and moving the selection leaves the walk. (They
-//! are the keys the Kit's table binds to its next and previous column, Tab and Shift-Tab too in
-//! Kit 0.8; in a row without links they go on to it.) Click a header for the next sort order
-//! (the sorted column shows an arrow); drag the edge between two headers to resize the column on
-//! its left, down to its title's width.
+//! a row, activates it ([`LiveTableEvent::RowActivated`]). Right and Left walk the links of the
+//! selected row while it is in view ([`walk_link`]), a focus ring on the link walked to, Left from
+//! the first back to the row; Enter then activates the link instead. Moving the selection or new
+//! column titles end the walk. (Right and Left are the keys the Kit's table binds to its next and
+//! previous column, Tab and Shift-Tab too in Kit 0.8; elsewhere they go on to it.) Click a header
+//! for the next sort order (the sorted column shows an arrow); drag the edge between two headers
+//! to resize the column on its left, down to its title's width.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -331,8 +331,8 @@ pub enum ToneMark {
     Text,
 }
 
-/// The rows of one snapshot, read in place. Every method is called for rows in view only, except
-/// `len`, `index_of` and `column_chars`, and `link` and `cell` for the selected row on a key.
+/// The rows of one snapshot, read in place. Every method is called for rows in view only,
+/// except [`RowSource::len`], [`RowSource::index_of`] and [`RowSource::column_chars`].
 pub trait RowSource {
     fn len(&self) -> usize;
 
@@ -372,8 +372,7 @@ pub trait RowSource {
     }
 }
 
-/// What a cell of this text and note counts for in a content hint: the text, and a space and the
-/// note when there is one (drawn smaller, so the width errs wide by a few pixels).
+/// A cell's count in a content hint: its text, and a space and its note when it has one.
 pub fn cell_chars(text: &str, note: &str) -> usize {
     let note = note.chars().count();
     text.chars().count() + if note > 0 { note + 1 } else { 0 }
@@ -507,6 +506,11 @@ pub fn walk_link(
         (Some(at), false) => links.take_while(|col| *col < at).last(),
         (None, false) => None,
     }
+}
+
+/// The selected row (`selected`) when it is in view: the only row a key reads the links of.
+fn in_view(selected: Option<usize>, visible: &Range<usize>) -> Option<usize> {
+    selected.filter(|row| visible.contains(row))
 }
 
 /// Whether two column lists name the same columns in the same order.
@@ -813,8 +817,7 @@ enum TextTone {
     Alarm,
 }
 
-/// The quietest rendering that keeps a failure unmissable (see [`ToneMark`]); plain text of a
-/// `quiet` column is muted.
+/// The quietest rendering that keeps a failure unmissable ([`ToneMark`]); a `quiet` column mutes.
 fn tone_marks(tone: Tone, mark: ToneMark, quiet: bool) -> ToneMarks {
     let text = match (tone, mark) {
         (Tone::Danger, _) => TextTone::Alarm,
@@ -846,8 +849,7 @@ fn skeleton_bar(kind: ColumnKind, room: f32, row: usize, col: usize) -> f32 {
     length.max(SKELETON_BAR_MIN).min(room.max(0.))
 }
 
-/// Marks in `toned` every column where a cell among `rows` draws a dot, for good: text that kept
-/// the dot's room does not move when toned rows scroll away. Skips marked columns.
+/// Marks for good every column where a cell among `rows` draws a dot; skips marked columns.
 fn mark_toned(
     source: &dyn RowSource,
     columns: &[ColumnSpec],
@@ -982,6 +984,7 @@ impl LiveTable {
             if !same_titles(&rows.columns, &columns) {
                 rows.hints = vec![None; columns.len()];
                 rows.toned = vec![false; columns.len()];
+                rows.walked = None;
             }
             rows.columns = columns;
             rows.take_hints();
@@ -1082,27 +1085,26 @@ impl LiveTable {
             .filter(|_| activates(&event.keystroke))
         {
             let rows = self.state.read(cx).delegate();
-            let walked = rows.selected_row.zip(rows.walked);
+            let walked = in_view(rows.selected_row, &rows.visible).zip(rows.walked);
             let link = walked.and_then(|(row, col)| link_event(row, col, rows.source.as_ref()));
             cx.stop_propagation();
             cx.emit(link.unwrap_or(LiveTableEvent::RowActivated { id }));
         }
     }
 
-    /// Right (`forward`) and Left walk the selected row's links ([`walk_link`]); while the walk
-    /// is on the row and goes nowhere, they go on to the Kit's table.
+    /// Right (`forward`) and Left walk the links of the selected row in view ([`walk_link`]);
+    /// while the walk is on the row and goes nowhere, they go on to the Kit's table.
     fn walk(&mut self, forward: bool, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| {
             let rows = state.delegate_mut();
-            let Some(row) = rows.selected_row else {
-                return;
-            };
-            let links = (row, rows.columns.len());
-            let to = walk_link(rows.source.as_ref(), links, rows.walked, forward);
-            if to.is_some() || rows.walked.is_some() {
-                rows.walked = to;
-                cx.stop_propagation();
-                cx.notify();
+            if let Some(row) = in_view(rows.selected_row, &rows.visible) {
+                let links = (row, rows.columns.len());
+                let to = walk_link(rows.source.as_ref(), links, rows.walked, forward);
+                if to.is_some() || rows.walked.is_some() {
+                    rows.walked = to;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
             }
         });
     }
@@ -1411,14 +1413,13 @@ impl Rows {
     /// A link cell's text (`label`, in the link's or its tone's colour): the rest of the Kit's
     /// `Link` and the `Link` role of its link button. A press goes no further than the event.
     fn link(&self, label: Div, (row, col): (usize, usize), cx: &App) -> Stateful<Div> {
-        let theme = cx.theme();
-        let hover = theme.link_hover;
+        let hover = cx.theme().link_hover;
         let (source, view) = (self.source.clone(), self.view.clone());
         label
             .id(("live-table.link", row * self.columns.len() + col))
             .role(Role::Link)
             .text_decoration_1()
-            .text_decoration_color(theme.link.opacity(LINK_LINE))
+            .text_decoration_color(cx.theme().link.opacity(LINK_LINE))
             .hover(move |link| link.text_color(hover))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1704,9 +1705,9 @@ mod tests {
         Align, ColumnKind, ColumnSpec, LiveTableEvent, Restore, RowSource, SKELETON_BAR_MIN,
         SKELETON_NUMBER_MAX, SKELETON_TEXT_MAX, SortDirection, TextTone, Tone, ToneMark, ToneMarks,
         activated_row, activates, align, cell_chars, column_width, content_width, drag_edge,
-        fit_widths, joined, link_event, mark_toned, may_be_cut, natural_width, newly_selected,
-        next_sort, restore_selection, same_titles, settle_hint, settle_hints, skeleton_bar,
-        text_minimum, title_width, tone_marks, walk_link,
+        fit_widths, in_view, joined, link_event, mark_toned, may_be_cut, natural_width,
+        newly_selected, next_sort, restore_selection, same_titles, settle_hint, settle_hints,
+        skeleton_bar, text_minimum, title_width, tone_marks, walk_link,
     };
     use gpui_kit::{Keystroke, SharedString};
 
@@ -1980,6 +1981,19 @@ mod tests {
         assert_eq!(link_event(1, 3, &Linked), None);
         assert_eq!(link_event(2, 1, &Linked), None);
         assert_eq!(link_event(3, 1, &Linked), None);
+    }
+
+    #[test]
+    fn keys_read_the_links_of_the_selected_row_only_while_it_is_in_view() {
+        let view = 0..20;
+        assert_eq!(in_view(Some(5), &view), Some(5));
+        assert_eq!(
+            in_view(Some(40), &view),
+            None,
+            "scrolled away: its source is not read"
+        );
+        assert_eq!(in_view(Some(20), &view), None);
+        assert_eq!(in_view(None, &view), None);
     }
 
     #[test]
