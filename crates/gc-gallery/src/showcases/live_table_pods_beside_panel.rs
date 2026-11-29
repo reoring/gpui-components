@@ -322,7 +322,8 @@ fn build(window: &mut Window, cx: &mut App) -> AnyView {
                             this.last = None;
                         }
                         LiveTableEvent::SortRequested { .. }
-                        | LiveTableEvent::RowActivated { .. } => {}
+                        | LiveTableEvent::RowActivated { .. }
+                        | LiveTableEvent::LinkActivated { .. } => {}
                     }
                     cx.notify();
                 },

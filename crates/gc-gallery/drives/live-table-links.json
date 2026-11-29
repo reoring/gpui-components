@@ -1,0 +1,43 @@
+[
+  {
+    "do": "click",
+    "target": {
+      "name": "worker-9m4tx",
+      "role": "link",
+      "within": {
+        "id": "live-table.row.pod-5"
+      }
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "live-table.row.pod-5"
+    },
+    "selected": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "live-table.row.pod-6"
+    },
+    "selected": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "monitoring",
+      "role": "link",
+      "within": {
+        "id": "live-table.row.pod-9"
+      }
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "live-table.row.pod-9"
+    },
+    "selected": false
+  }
+]

@@ -1135,3 +1135,59 @@ a failure. Flows that could not be written, by owner:
   keeps its nodes is not established.
 - **By design**: rows a virtual list does not draw (`live-table-100k` gives 17), and a `press`
   on a node scrolled out of the window when the control has only a pointer handler.
+
+## 20. A cell that is a link (2026-11-29)
+
+Taillamp's lists hold values that name other objects (the node a pod runs on, its namespace),
+and a person follows them from the list. A cell of `live-table` can now be a link. The same
+change is on `taillamp/kit-0.8` (Kit 0.8.0), which Taillamp copies; the two `live_table.rs`
+differ only in a test closure that Kit 0.11's `Keystroke::parse` (`&'static str`) forces.
+
+- **API.** `RowSource::link(&self, row: usize, column: usize) -> bool`, `false` by default, so
+  existing sources do not change. It is called for the rows in view, and for the selected row
+  on Right, Left and Enter; it answers a flag and allocates nothing. A cell without text is
+  never a link. `LiveTableEvent::LinkActivated { id: SharedString, column: usize }` names the
+  row and the column. The logic is two free functions with tests: `link_event(row, column,
+  rows) -> Option<LiveTableEvent>` (what a click on a link emits) and `walk_link(rows, (row,
+  columns), from: Option<usize>, forward: bool) -> Option<usize>` (where Right and Left take a
+  walk).
+- **Look.** The cell's text gets the Kit `Link` treatment: `theme.link`, an underline in the
+  link colour at half opacity, `theme.link_hover` on hover, and a hand cursor. A tone's colour,
+  or a quiet column's muted one, replaces the link colour but keeps the underline, so a quiet
+  column's link still reads as a link. The Kit's `Link` element itself is not used: it has no
+  role and no keyboard path. The text carries `Role::Link` and its own text as its name, as
+  the Kit's link button does; a snapshot shows `link "worker-7f2kq" [press]` under each row.
+- **Pointer.** Only the text is the link: it is its own element, as wide as the text. It stops
+  the mouse-down, so the row under it gets no click: no selection, no activation and no double
+  click. A click beside the text is a click on the row.
+- **Keys.** Right and Left walk the selected row's links. They are the keys the Kit's table
+  binds to `SelectNextColumn` and `SelectPrevColumn` (Kit 0.8 also binds Tab and Shift-Tab),
+  which did nothing useful in a table without column selection. The table takes both actions
+  in the capture phase, before the Kit's table. It lets them through when the walk is on the
+  row and the key would not move it: Left, or a row without links. Right stops on the last
+  link; Left from the first link goes back to the row. Enter activates the walked link
+  (`LinkActivated`) instead of the row. With no walk, or when new rows have removed the walked
+  link, Enter activates the row as before. Moving the selection ends the walk. The walked link
+  carries the Kit's focus ring (`ThemeStyled::focus_ring_style`) on a slot around the text;
+  the text clips its own overflow, so the ring cannot go on the text itself.
+- **Showcase.** `live-table-links` shows the pods of `live-table-pods-beside-panel` with a Node
+  column. Node and the quiet Namespace are links, and the line under the table names the link
+  last activated. `crates/gc-gallery/drives/live-table-links.json` replays a pointer click and
+  an accessibility `press` on links and checks that the selected row did not change. On both
+  branches, in light and dark with Taillamp's theme, the thirteen other `live-table` showcases
+  render the same bytes as before.
+- **Size.** Without its tests the file is 1,698 lines; it was 1,697 before. The module
+  documentation and the item documentation that repeated it were tightened to make room, and
+  `Advance::width()` and `Rows::is_last` were folded into their callers.
+- **Verified with Drive** (off screen; input goes through `Window::dispatch_event` and
+  `dispatch_keystroke`):
+  - a click on a link opened it and left the selection where it was;
+  - `right` drew the ring on the first link;
+  - `right right right enter` opened the last link;
+  - `right left enter down` opened no link and moved the selection;
+  - after `right down up` no ring was drawn;
+  - an accessibility `press` opened a link.
+- **Not verified.** Nothing was tested with a real pointer: the hover colour, the hand cursor,
+  a double click on a link, and a press that starts on a link and is released beside it. A
+  screen reader was not tried. On Kit 0.8 the showcase was drawn but not driven, because that
+  branch has no Drive.

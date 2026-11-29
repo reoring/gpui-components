@@ -258,6 +258,8 @@ impl LiveTableDemo {
                 LiveTableEvent::RowSelected { id } => this.selected = Some(id.clone()),
                 LiveTableEvent::SelectionCleared => this.selected = None,
                 LiveTableEvent::RowActivated { id } => this.opened = Some(id.clone()),
+                // The jobs have no link cells.
+                LiveTableEvent::LinkActivated { .. } => {}
             }
             cx.notify();
         });
