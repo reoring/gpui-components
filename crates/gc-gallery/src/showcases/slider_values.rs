@@ -87,6 +87,9 @@ impl Render for SliderValues {
                     Slider::new(state)
                         .vertical()
                         .accessibility_label(name)
+                        // The Kit's slider grows from a zero basis (`flex_1`); in a column of
+                        // content height that leaves a vertical slider no height at all.
+                        .flex_none()
                         .h_24(),
                 )
                 .child(div().text_xs().text_color(muted).child(name))

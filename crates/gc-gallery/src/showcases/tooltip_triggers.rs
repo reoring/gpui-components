@@ -160,7 +160,12 @@ impl Render for TooltipTriggers {
 }
 
 fn build(_: &mut Window, cx: &mut App) -> AnyView {
-    cx.bind_keys([KeyBinding::new("secondary-s", Save, Some(KEY_CONTEXT))]);
+    let save = if cx.platform_info().is_mac() {
+        "cmd-s"
+    } else {
+        "ctrl-s"
+    };
+    cx.bind_keys([KeyBinding::new(save, Save, Some(KEY_CONTEXT))]);
     let previews = vec![
         cx.new(|_| Tooltip::new("Bold")),
         cx.new(|_| Tooltip::new("Save").action(&Save, Some(KEY_CONTEXT))),

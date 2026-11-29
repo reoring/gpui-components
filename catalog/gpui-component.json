@@ -1,5 +1,5 @@
 {
-  "kitVersion": "0.8.0",
+  "kitVersion": "0.11.0",
   "rustdocFormatVersion": 61,
   "components": [
     {
@@ -303,6 +303,11 @@
           "name": "cancel_variant",
           "signature": "pub fn cancel_variant(self, cancel_variant: ButtonVariant) -> Self",
           "summary": "Sets the variant of the Cancel button. Default is `ButtonVariant::default()`."
+        },
+        {
+          "name": "centered",
+          "signature": "pub fn centered(self) -> Self",
+          "summary": "Centers the alert dialog vertically in the window, whatever its height, in place of the [`Self::margin_top`] offset."
         },
         {
           "name": "close_button",
@@ -1721,6 +1726,11 @@
           "summary": "Set the name a screen reader announces, when the visible content is not it."
         },
         {
+          "name": "aria_expanded",
+          "signature": "pub fn aria_expanded(self, expanded: bool) -> Self",
+          "summary": "Expose whether the disclosure controlled by this button is expanded."
+        },
+        {
           "name": "compact",
           "signature": "pub fn compact(self) -> Self",
           "summary": "Set the button to compact mode, then padding will be reduced."
@@ -1809,6 +1819,11 @@
           "name": "tooltip_with_action",
           "signature": "pub fn tooltip_with_action(self, tooltip: impl Into<SharedString>, action: &dyn gpui::Action, context: Option<&str>) -> Self",
           "summary": "Set the tooltip of the button with action to show keybinding."
+        },
+        {
+          "name": "track_focus",
+          "signature": "pub fn track_focus(self, focus_handle: &FocusHandle) -> Self",
+          "summary": "Use a caller-owned focus handle instead of the one the button keeps for itself, so the application can focus the button and restore focus to it."
         }
       ],
       "traits": [
@@ -2814,6 +2829,11 @@
           "summary": "Set the checked state for the checkbox."
         },
         {
+          "name": "indeterminate",
+          "signature": "pub fn indeterminate(self, indeterminate: bool) -> Self",
+          "summary": "Show the mixed state, for example on a checkbox that selects a group whose items are only partly checked. Default is false."
+        },
+        {
           "name": "label",
           "signature": "pub fn label(self, label: impl Into<Text>) -> Self",
           "summary": "Set the label for the checkbox."
@@ -2962,6 +2982,11 @@
           "name": "accessibility_label",
           "signature": "pub fn accessibility_label(self, label: impl Into<SharedString>) -> Self",
           "summary": "Set the name a screen reader announces. Defaults to the localized \"Copy\"."
+        },
+        {
+          "name": "label",
+          "signature": "pub fn label(self, label: impl Into<SharedString>) -> Self",
+          "summary": "Set visible text for the clipboard button."
         },
         {
           "name": "on_copied",
@@ -3251,6 +3276,11 @@
           "summary": "Render an element below a separator at the bottom of the dropdown."
         },
         {
+          "name": "highlight_matches",
+          "signature": "pub fn highlight_matches(self, highlight: bool) -> Self",
+          "summary": "Highlight the part of each row that matches the search query, default is `false`."
+        },
+        {
           "name": "icon",
           "signature": "pub fn icon(self, icon: impl Into<Icon>) -> Self",
           "summary": "Override the trigger chevron icon."
@@ -3417,6 +3447,11 @@
           "name": "header",
           "signature": "pub fn header<F, E>(self, f: F) -> Self where F: Fn(&CommandState, &mut Window, &mut App) -> E + 'static, E: IntoElement",
           "summary": "Render a custom element above the search field and command list."
+        },
+        {
+          "name": "highlight_matches",
+          "signature": "pub fn highlight_matches(self, highlight: bool) -> Self",
+          "summary": "Highlight the part of each item's label that matches the query, default is `false`. Has no effect with `filterable(false)` or on rows built with `child`."
         },
         {
           "name": "item",
@@ -3599,7 +3634,7 @@
       "path": "gpui_kit::component::table::DataTable",
       "kind": "element",
       "summary": "A table element with support for row, column, and cell selection.",
-      "docs": "A table element with support for row, column, and cell selection.\n\n# Features\n\n- **Multiple Selection Modes**: Support for row, column, and cell selection\n- **Cell Selection**: Click to select individual cells, with keyboard navigation\n- **Virtual Scrolling**: Efficient rendering of large datasets\n- **Resizable Columns**: Drag column borders to resize\n- **Movable Columns**: Drag column headers to reorder\n- **Fixed Columns**: Pin columns to the left side\n- **Sortable Columns**: Click column headers to sort\n- **Context Menus**: Right-click support for rows and cells\n\n# Cell Selection Mode\n\nWhen cell selection is enabled via [`TableState::cell_selectable()`]:\n- Click on cells to select them\n- A row header column appears on the left for selecting entire rows\n  (use [`TableState::row_header()`] to hide it)\n- Keyboard navigation (arrow keys, Tab, Home, End, PageUp, PageDown) works at cell level\n- Right-click and double-click events are supported\n\nSee [`TableState`] for more details on cell selection.\n\n# Example\n\n```rust,ignore\nlet table_state = cx.new(|cx| {\n    TableState::new(delegate, cx)\n        .cell_selectable(true)\n        .row_selectable(true)\n});\n\nDataTable::new(&table_state)\n    .stripe(true)\n    .bordered(true)\n```",
+      "docs": "A table element with support for row, column, and cell selection.\n\n# Features\n\n- **Multiple Selection Modes**: Support for row, column, and cell selection\n- **Cell Selection**: Click to select individual cells, with keyboard navigation\n- **Virtual Scrolling**: Efficient rendering of large datasets\n- **Resizable Columns**: Drag column borders to resize\n- **Movable Columns**: Drag column headers to reorder\n- **Fixed Columns**: Pin columns to the left or right side\n- **Sortable Columns**: Click column headers to sort\n- **Context Menus**: Right-click support for rows and cells\n\n# Cell Selection Mode\n\nWhen cell selection is enabled via [`TableState::cell_selectable()`]:\n- Click on cells to select them\n- A row header column appears on the left for selecting entire rows\n  (use [`TableState::row_header()`] to hide it)\n- Keyboard navigation (arrow keys, Tab, Home, End, PageUp, PageDown) works at cell level\n- Right-click and double-click events are supported\n\nSee [`TableState`] for more details on cell selection.\n\n# Example\n\n```rust,ignore\nlet table_state = cx.new(|cx| {\n    TableState::new(delegate, cx)\n        .cell_selectable(true)\n        .row_selectable(true)\n});\n\nDataTable::new(&table_state)\n    .stripe(true)\n    .bordered(true)\n```",
       "constructors": [
         {
           "name": "new",
@@ -3609,6 +3644,11 @@
       ],
       "builders": [
         {
+          "name": "accessibility_label",
+          "signature": "pub fn accessibility_label(self, label: impl Into<SharedString>) -> Self",
+          "summary": "Sets the label exposed to accessibility clients, the table's name."
+        },
+        {
           "name": "bordered",
           "signature": "pub fn bordered(self, bordered: bool) -> Self",
           "summary": "Set to use border style of the table, default to true."
@@ -3616,7 +3656,7 @@
         {
           "name": "fixed_cols_border",
           "signature": "pub fn fixed_cols_border(self, fixed_cols_border: bool) -> Self",
-          "summary": "Set whether to draw the border on the right edge of the fixed columns, default to true."
+          "summary": "Set whether to draw the border on the inner edge of the fixed columns, the right edge of left-fixed columns and the left edge of right-fixed columns, default to true."
         },
         {
           "name": "header_row_height",
@@ -3627,6 +3667,11 @@
           "name": "scroll_bounce",
           "signature": "pub fn scroll_bounce(self, enabled: bool) -> Self",
           "summary": "Bounce the rows at the vertical boundaries, keeping headers and scrollbars fixed. On by default on iOS, Android and macOS, off elsewhere."
+        },
+        {
+          "name": "scrollbar_mode",
+          "signature": "pub fn scrollbar_mode(self, mode: ScrollbarMode) -> Self",
+          "summary": "Set the show mode of both the vertical and horizontal scrollbars."
         },
         {
           "name": "scrollbar_visible",
@@ -3835,7 +3880,7 @@
         },
         {
           "name": "default_time",
-          "signature": "pub fn default_time(self, time: NaiveTime) -> Self",
+          "signature": "pub fn default_time(self, time: civil::Time) -> Self",
           "summary": "Set the time given to a date before the user edits it, default: `00:00`."
         },
         {
@@ -4006,6 +4051,11 @@
           "name": "button_props",
           "signature": "pub fn button_props(self, button_props: DialogButtonProps) -> Self",
           "summary": "Set the button props of the dialog."
+        },
+        {
+          "name": "centered",
+          "signature": "pub fn centered(self) -> Self",
+          "summary": "Centers the dialog vertically in the window, whatever its height, in place of the [`Self::margin_top`] offset."
         },
         {
           "name": "close_button",
@@ -4294,6 +4344,16 @@
           "summary": "Marks changed lines beside the code. Default is [`DiffChangeIndicator::Signs`]."
         },
         {
+          "name": "decorations",
+          "signature": "pub fn decorations(self, decorations: impl IntoIterator<Item = DiffDecoration>) -> Self",
+          "summary": "Supplies line backgrounds that mark source ranges, such as diagnostics or references, without changing the selection."
+        },
+        {
+          "name": "gutter_markers",
+          "signature": "pub fn gutter_markers(self, markers: impl IntoIterator<Item = DiffGutterMarker>) -> Self",
+          "summary": "Supplies markers for the marker lane, shown once both markers and [`Self::render_gutter_marker`] are set."
+        },
+        {
           "name": "header",
           "signature": "pub fn header<F, E>(self, render: F) -> Self where F: Fn(&DiffFile, &mut Window, &mut App) -> E + 'static, E: IntoElement",
           "summary": "Compatibility alias for [`Self::render_header`]."
@@ -4341,7 +4401,7 @@
         {
           "name": "on_line_click",
           "signature": "pub fn on_line_click<F>(self, handler: F) -> Self where F: Fn(&DiffLinePosition, &ClickEvent, &mut Window, &mut App) + 'static",
-          "summary": "Handles a click on a line's code, outside a text-selection drag."
+          "summary": "Handles a click on a line's code, outside a text-selection drag. A click that [`Self::on_text_click`] claims does not reach this handler."
         },
         {
           "name": "on_line_hover",
@@ -4349,9 +4409,24 @@
           "summary": "Reports the line under the pointer, or `None` when the pointer leaves it."
         },
         {
+          "name": "on_text_click",
+          "signature": "pub fn on_text_click<F>(self, handler: F) -> Self where F: Fn(&DiffTextPosition, &ClickEvent, &mut Window, &mut App) -> bool + 'static",
+          "summary": "Handles a click on a character of source text, outside a text-selection drag. The text handler runs first and its return value decides who wins: true claims the click and [`Self::on_line_click`] is not called for it; false lets the click fall through to the line handler. A click that lands on no character goes to the line handler directly."
+        },
+        {
+          "name": "on_text_hover",
+          "signature": "pub fn on_text_hover<F>(self, handler: F) -> Self where F: Fn(Option<&DiffTextPosition>, gpui::Modifiers, &mut Window, &mut App) + 'static",
+          "summary": "Reports the character under the pointer and the held modifiers, or `None` when the pointer is over no source text. Fires as the pointer moves and, while the diff has focus, when a modifier goes down or up with the pointer at rest - so a link can light up on the key alone."
+        },
+        {
           "name": "render_annotation",
           "signature": "pub fn render_annotation<F, E>(self, render: F) -> Self where F: Fn(&DiffAnnotation, &mut Window, &mut App) -> E + 'static, E: IntoElement",
           "summary": "Renders each supplied annotation. Application state and commands stay with the owner."
+        },
+        {
+          "name": "render_gutter_marker",
+          "signature": "pub fn render_gutter_marker<F, E>(self, render: F) -> Self where F: Fn(&DiffGutterMarker, &mut Window, &mut App) -> E + 'static, E: IntoElement",
+          "summary": "Renders each gutter marker within a lane one row high and wide."
         },
         {
           "name": "render_header",
@@ -4379,9 +4454,24 @@
           "summary": "Wraps long lines at the column width instead of scrolling horizontally. Default is false."
         },
         {
+          "name": "span_highlights",
+          "signature": "pub fn span_highlights(self, highlights: impl IntoIterator<Item = DiffSpanHighlight>) -> Self",
+          "summary": "Emphasizes character spans inside lines, such as search matches, over decorations and inline emphasis."
+        },
+        {
+          "name": "split_ratio",
+          "signature": "pub fn split_ratio(self, ratio: f32) -> Self",
+          "summary": "Gives the original column this share of the width in split mode, clamped to 0.1..=0.9. Default is 0.5. Without soft wrap, each column keeps its share and clips its long lines, and the code of both columns scrolls horizontally together."
+        },
+        {
           "name": "syntax_highlight",
           "signature": "pub fn syntax_highlight(self, value: bool) -> Self",
           "summary": "Emphasizes syntax once the state has prepared it. Default is true."
+        },
+        {
+          "name": "text_cursor",
+          "signature": "pub fn text_cursor(self, cursor: gpui::CursorStyle) -> Self",
+          "summary": "The pointer shown over source text, such as a pointing hand while the hovered span is a link."
         }
       ],
       "traits": [],
@@ -4405,10 +4495,24 @@
           ]
         },
         {
+          "name": "DiffDecoration",
+          "path": "gpui_kit::component::diff::DiffDecoration",
+          "kind": "struct",
+          "summary": "A background that marks source lines in place, without changing the selection, copying or layout.",
+          "variants": []
+        },
+        {
           "name": "DiffFile",
           "path": "gpui_kit::component::diff::DiffFile",
           "kind": "struct",
           "summary": "One changed file parsed from a unified or Git diff.",
+          "variants": []
+        },
+        {
+          "name": "DiffGutterMarker",
+          "path": "gpui_kit::component::diff::DiffGutterMarker",
+          "kind": "struct",
+          "summary": "An interactive marker in the lane between the line numbers and the code, such as a comment or diagnostic indicator that opens a details panel.",
           "variants": []
         },
         {
@@ -4449,10 +4553,24 @@
           "variants": []
         },
         {
+          "name": "DiffSpanHighlight",
+          "path": "gpui_kit::component::diff::DiffSpanHighlight",
+          "kind": "struct",
+          "summary": "A painted emphasis on a character span of one source line, such as the matched text of a search hit.",
+          "variants": []
+        },
+        {
           "name": "DiffState",
           "path": "gpui_kit::component::diff::DiffState",
           "kind": "struct",
           "summary": "Retained focus, viewport, context expansion and selection for a [`super::Diff`] showing one or more files of a patch.",
+          "variants": []
+        },
+        {
+          "name": "DiffTextPosition",
+          "path": "gpui_kit::component::diff::DiffTextPosition",
+          "kind": "struct",
+          "summary": "One character of a source line, as the pointer finds it.",
           "variants": []
         }
       ],
@@ -5269,6 +5387,11 @@
           "name": "trigger",
           "signature": "pub fn trigger<T>(self, trigger: T) -> Self where T: IntoElement + 'static",
           "summary": "Set the trigger element of the hover card."
+        },
+        {
+          "name": "trigger_style",
+          "signature": "pub fn trigger_style(self, style: StyleRefinement) -> Self",
+          "summary": "Set the style for the trigger container."
         }
       ],
       "traits": [],
@@ -5443,6 +5566,11 @@
           "name": "id",
           "signature": "pub fn id(self, id: impl Into<ElementId>) -> Self",
           "summary": "Sets the GPUI identity of the input frame. By default it uses the state entity ID."
+        },
+        {
+          "name": "list",
+          "signature": "pub fn list<D: ListDelegate>(self, list: &Entity<ListState<D>>) -> Self",
+          "summary": "Offer a [`List`](crate::list::List) under the field while the user types, as an HTML `<input list>` does. The input still accepts any text: the list only helps type it."
         },
         {
           "name": "mask_toggle",
@@ -6103,7 +6231,7 @@
       "path": "gpui_kit::component::label::Label",
       "kind": "element",
       "summary": "A text label element with optional secondary text, masking, and highlighting capabilities.",
-      "docs": "A text label element with optional secondary text, masking, and highlighting capabilities.",
+      "docs": "A text label element with optional secondary text, masking, and highlighting capabilities.\n\nA label is exposed to assistive technology as a `Label` node whose value is\nits text, so a screen reader can read it. A masked or empty label has no\nnode.",
       "constructors": [
         {
           "name": "new",
@@ -6116,6 +6244,11 @@
           "name": "highlights",
           "signature": "pub fn highlights(self, text: impl Into<HighlightsMatch>) -> Self",
           "summary": "Set for matching text to highlight in the label."
+        },
+        {
+          "name": "id",
+          "signature": "pub fn id(self, id: impl Into<ElementId>) -> Self",
+          "summary": "Set the label's element id, replacing the default taken from where [`Label::new`] was called."
         },
         {
           "name": "masked",
@@ -7314,6 +7447,11 @@
           "summary": "Set the prefix element of the number input."
         },
         {
+          "name": "stepper",
+          "signature": "pub fn stepper(self, stepper: bool) -> Self",
+          "summary": "Set whether the increment and decrement buttons are rendered."
+        },
+        {
           "name": "suffix",
           "signature": "pub fn suffix(self, suffix: impl IntoElement) -> Self",
           "summary": "Set the suffix element of the number input."
@@ -7585,12 +7723,17 @@
         {
           "name": "inner_radius",
           "signature": "pub fn inner_radius(self, inner_radius: f32) -> Self",
-          "summary": "Set the inner radius of the pie chart."
+          "summary": "Set the inner radius of the pie chart, in pixels."
         },
         {
           "name": "inner_radius_fn",
           "signature": "pub fn inner_radius_fn(self, inner_radius_fn: impl Fn(&ArcData<'_, T>) -> f32 + 'static) -> Self",
           "summary": "Set the inner radius of the pie chart based on the arc data."
+        },
+        {
+          "name": "inner_radius_ratio",
+          "signature": "pub fn inner_radius_ratio(self, ratio: f32) -> Self",
+          "summary": "Set the inner radius as a fraction of the ring's outer radius, from `0.` (a pie) to `1.`: `0.6` cuts a donut whose hole is 60% of the ring's radius, whatever size the chart is given."
         },
         {
           "name": "interactive",
@@ -7854,12 +7997,12 @@
         {
           "name": "max_h",
           "signature": "pub fn max_h(self, height: impl Into<Pixels>) -> Self",
-          "summary": "Set max height of the popup menu, default is half of the window height"
+          "summary": "Set max height of the popup menu, default is half of the window height, at most 28.125rem (450px at the default 16px rem)"
         },
         {
           "name": "max_w",
           "signature": "pub fn max_w(self, width: impl Into<Pixels>) -> Self",
-          "summary": "Set max width of the popup menu, default is 500px"
+          "summary": "Set max width of the popup menu, default is 31.25rem (500px at the default 16px rem)"
         },
         {
           "name": "menu",
@@ -7919,7 +8062,7 @@
         {
           "name": "min_w",
           "signature": "pub fn min_w(self, width: impl Into<Pixels>) -> Self",
-          "summary": "Set min width of the popup menu, default is 120px"
+          "summary": "Set min width of the popup menu, default is 8rem"
         },
         {
           "name": "scrollable",
@@ -9725,6 +9868,11 @@
           "summary": "Set a custom closure that renders the empty-state element."
         },
         {
+          "name": "highlight_matches",
+          "signature": "pub fn highlight_matches(self, highlight: bool) -> Self",
+          "summary": "Highlight the part of each row that matches the search query, default is `false`."
+        },
+        {
           "name": "icon",
           "signature": "pub fn icon(self, icon: impl Into<Icon>) -> Self",
           "summary": "Override the trailing icon, replacing the default chevron."
@@ -10182,7 +10330,7 @@
           "name": "SidebarCollapsible",
           "path": "gpui_kit::component::sidebar::SidebarCollapsible",
           "kind": "enum",
-          "summary": "The way a [`Sidebar`] behaves when it is collapsed.",
+          "summary": "",
           "variants": [
             "Icon",
             "Offcanvas",
@@ -10459,6 +10607,16 @@
           "summary": "Reverse the filled (highlighted) side of the track, default: false."
         },
         {
+          "name": "tab_index",
+          "signature": "pub fn tab_index(self, tab_index: isize) -> Self",
+          "summary": "Set the tab index for the slider, default is 0."
+        },
+        {
+          "name": "tab_stop",
+          "signature": "pub fn tab_stop(self, tab_stop: bool) -> Self",
+          "summary": "Set the tab stop for the slider, default is true."
+        },
+        {
           "name": "vertical",
           "signature": "pub fn vertical(self) -> Self",
           "summary": "As a vertical slider."
@@ -10482,7 +10640,7 @@
       "path": "gpui_kit::component::speech::SpeechButton",
       "kind": "element",
       "summary": "The button that starts and stops a [`SpeechState`]'s session.",
-      "docs": "The button that starts and stops a [`SpeechState`]'s session.\n\nShows a microphone at rest and a stop glyph, pressed, while capturing; a\nclick toggles the session. While the final result is pending it shows a\nspinner and ignores clicks.\n\nRenders nothing when the state has no recognizer on this platform, unless\n[`Self::show_when_unsupported`] is set, and renders disabled while the\nrecognizer reports itself unavailable.",
+      "docs": "The button that starts and stops a [`SpeechState`]'s session.\n\nShows a microphone at rest and, pressed, a [`SpeechIndicator`] while\ncapturing: bars that move with the voice, turning into a stop glyph under\nthe pointer or while the button has keyboard focus. A click toggles the\nsession. While the final result is pending it shows a spinner and ignores\nclicks.\n\nRenders nothing when the state has no recognizer on this platform, unless\n[`Self::show_when_unsupported`] is set, and renders disabled while the\nrecognizer reports itself unavailable.",
       "constructors": [
         {
           "name": "new",
@@ -10549,11 +10707,65 @@
       "templates": []
     },
     {
+      "name": "SpeechIndicator",
+      "path": "gpui_kit::component::speech::SpeechIndicator",
+      "kind": "element",
+      "summary": "What a stop button shows while a [`SpeechState`] captures: bars that rise and fall with the voice, so the button reads as listening rather than as a media control, turning into a stop glyph while the pointer is over it.",
+      "docs": "What a stop button shows while a [`SpeechState`] captures: bars that rise\nand fall with the voice, so the button reads as listening rather than as a\nmedia control, turning into a stop glyph while the pointer is over it.\n\nIn silence the bars shrink to dots that breathe gently; with reduced motion\nthey hold still. They take the text color of the button they sit in.\n\n[`SpeechButton`](super::SpeechButton) shows it while capturing. A caller\nwith its own stop button makes it the button's only child and removes the\nbutton's padding, so the indicator fills it; the button stays responsible\nfor its accessible label, which should say that it stops. Keyboard focus\nhas no pointer to reveal the stop glyph, so while the button has it, show\nthe glyph in place of the indicator, as `SpeechButton` does. Size it like\nthe icon it replaces: the stop glyph takes that size.",
+      "constructors": [
+        {
+          "name": "new",
+          "signature": "pub fn new(state: &Entity<SpeechState>) -> Self",
+          "summary": "An indicator for `state`."
+        }
+      ],
+      "builders": [],
+      "traits": [
+        {
+          "name": "Sizable",
+          "path": "gpui_kit::component::Sizable",
+          "methods": [
+            {
+              "name": "large",
+              "signature": "fn large(self) -> Self",
+              "summary": "Set to Size::Large"
+            },
+            {
+              "name": "small",
+              "signature": "fn small(self) -> Self",
+              "summary": "Set to Size::Small"
+            },
+            {
+              "name": "with_size",
+              "signature": "fn with_size(self, size: impl Into<Size>) -> Self",
+              "summary": "Set the ui::Size of this element."
+            },
+            {
+              "name": "xsmall",
+              "signature": "fn xsmall(self) -> Self",
+              "summary": "Set to Size::XSmall"
+            }
+          ]
+        }
+      ],
+      "related": [
+        {
+          "name": "SpeechState",
+          "path": "gpui_kit::component::speech::SpeechState",
+          "kind": "struct",
+          "summary": "The state of a speech input: captures audio from an [`AudioInput`], feeds it to a [`SpeechRecognizer`] and tracks the transcript.",
+          "variants": []
+        }
+      ],
+      "examples": [],
+      "templates": []
+    },
+    {
       "name": "SpeechWaveform",
       "path": "gpui_kit::component::speech::SpeechWaveform",
       "kind": "element",
       "summary": "A live waveform of a [`SpeechState`]'s input levels.",
-      "docs": "A live waveform of a [`SpeechState`]'s input levels.\n\nEach level is a bar that grows up and down from the midline; silence is a\ndot. The newest level enters at the trailing edge and older ones scroll\ntoward the leading edge at a steady pace, redrawn every frame while audio is\ncaptured, so the trail grows from the trailing edge until it fills the\nwidth. Before any audio, nothing is drawn. With reduced motion the bars\nstill show each level but do not scroll between them.\n\nSize the waveform like any element, e.g. `.w_full()` to span a row; it is\n96 px wide by default, and its height follows [`Sizable`].",
+      "docs": "A live waveform of a [`SpeechState`]'s input levels.\n\nEach level is a bar that grows up and down from the midline; silence is a\ndot. The newest level enters at the trailing edge and older ones scroll\ntoward the leading edge at a steady pace, redrawn every frame while audio is\ncaptured, so the trail grows from the trailing edge until it fills the\nwidth. Before any audio, nothing is drawn. With reduced motion the bars\nstill show each level but do not scroll between them.\n\n[`Self::liquid`] draws a water surface instead.\n\nSize the waveform like any element, e.g. `.w_full()` to span a row; it is\n96 px wide by default, and its height follows [`Sizable`].",
       "constructors": [
         {
           "name": "new",
@@ -10561,7 +10773,13 @@
           "summary": "A waveform for `state`."
         }
       ],
-      "builders": [],
+      "builders": [
+        {
+          "name": "liquid",
+          "signature": "pub fn liquid(self) -> Self",
+          "summary": "Draw the input as a water surface rather than bars."
+        }
+      ],
       "traits": [
         {
           "name": "Sizable",
@@ -11780,6 +11998,16 @@
           "name": "children",
           "signature": "pub fn children<E: ChildElement + 'static>(self, children: impl IntoIterator<Item = E>) -> Self",
           "summary": ""
+        },
+        {
+          "name": "hover",
+          "signature": "pub fn hover(self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self",
+          "summary": "Apply the given style to the row while the pointer is over it, such as `.hover(|this| this.bg(cx.theme().table_hover))`."
+        },
+        {
+          "name": "id",
+          "signature": "pub fn id(self, id: impl Into<ElementId>) -> Self",
+          "summary": "Set a stable identity for the row. Without one a row is identified by its position, so element state inside it (an open popover, a tooltip) stays at that position when the rows reorder."
         }
       ],
       "traits": [
@@ -12039,9 +12267,39 @@
       ],
       "builders": [
         {
+          "name": "blockquote_style",
+          "signature": "pub fn blockquote_style(self, style: StyleRefinement) -> Self",
+          "summary": "Refines the blockquote container, including its left border, over the resolved theme or explicit style. Unspecified properties are inherited."
+        },
+        {
           "name": "code_block_actions",
           "signature": "pub fn code_block_actions<F, E>(self, f: F) -> Self where F: Fn(&CodeBlock, &mut Window, &mut App) -> E + Send + Sync + 'static, E: IntoElement",
           "summary": "Renders an element in the corner of every fenced code block."
+        },
+        {
+          "name": "image_source",
+          "signature": "pub fn image_source<F>(self, resolver: F) -> Self where F: Fn(&gpui::SharedUri) -> gpui::ImageSource + Send + Sync + 'static",
+          "summary": "Overrides the source of every document image, including embedded data URLs."
+        },
+        {
+          "name": "inline_code_style",
+          "signature": "pub fn inline_code_style(self, style: StyleRefinement) -> Self",
+          "summary": "Refines inline code typography, background, border, radius, and padding over the resolved theme or explicit style. Other layout properties are ignored. Unspecified properties are inherited."
+        },
+        {
+          "name": "link",
+          "signature": "pub fn link<F>(self, f: F) -> Self where F: Fn(&gpui_kit::base::text::Link, &App) -> Option<gpui_kit::base::text::Link> + Send + Sync + 'static",
+          "summary": "Replaces each link before it is drawn; `None` draws it as plain text. See [`gpui_base::text::TextView::link`]."
+        },
+        {
+          "name": "link_tooltip",
+          "signature": "pub fn link_tooltip<F>(self, builder: F) -> Self where F: Fn(&SharedString, &mut Window, &mut App) -> AnyView + Send + Sync + 'static",
+          "summary": "Shows an application-supplied tooltip beside the pointer over a link. The tooltip is cached until a different destination is shown."
+        },
+        {
+          "name": "list_style",
+          "signature": "pub fn list_style(self, style: StyleRefinement) -> Self",
+          "summary": "Refines bullet and number list markers over the resolved theme or explicit style. The text color also outlines unchecked task-list checkboxes. Unspecified properties are inherited."
         },
         {
           "name": "markdown_block_parser",
@@ -12082,6 +12340,11 @@
           "name": "on_reveal",
           "signature": "pub fn on_reveal<F>(self, f: F) -> Self where F: Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static",
           "summary": "Scrolls a container that ignores scroll requests to the line of `TextViewState::reveal_range`, with the line's window bounds."
+        },
+        {
+          "name": "on_task_toggle",
+          "signature": "pub fn on_task_toggle<F>(self, f: F) -> Self where F: Fn(&TaskToggleEvent, &mut Window, &mut App) + Send + Sync + 'static",
+          "summary": "Makes Markdown task list checkboxes clickable, reporting the clicked item's new checked state and where it and its marker are in the source."
         },
         {
           "name": "plugin",
@@ -12158,6 +12421,13 @@
           "path": "gpui_kit::component::text::TableData",
           "kind": "struct",
           "summary": "Plain snapshot of a rendered Markdown table, passed to the [`crate::text::TextView::table_actions`] hook.",
+          "variants": []
+        },
+        {
+          "name": "TaskToggleEvent",
+          "path": "gpui_kit::component::text::TaskToggleEvent",
+          "kind": "struct",
+          "summary": "A click on the checkbox of a Markdown task list item, passed to the [`TextView::on_task_toggle`] handler.",
           "variants": []
         },
         {
@@ -12573,6 +12843,11 @@
           "name": "segmented",
           "signature": "pub fn segmented(self) -> Self",
           "summary": "Render the group as a connected segmented control."
+        },
+        {
+          "name": "single",
+          "signature": "pub fn single(self) -> Self",
+          "summary": "Let at most one item be checked at a time."
         }
       ],
       "traits": [

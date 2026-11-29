@@ -23,6 +23,6 @@ gc-viewer = { path = "crates/gc-viewer" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 clap = { version = "4", features = ["derive"] }
-# GPUI Kit pins its own GPUI snapshot (`gpui-pre =0.3.9`) and re-exports it as `gpui_kit::*`.
+# GPUI Kit pins its own GPUI snapshot (`gpui-pre =0.3.14`) and re-exports it as `gpui_kit::*`.
 # Never add a separate `gpui` dependency. Same version as /workspace/amethyst.
-gpui-kit = "=0.8.0"
+gpui-kit = "=0.11.0"

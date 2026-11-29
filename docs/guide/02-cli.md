@@ -104,7 +104,7 @@ A success, on stdout with exit code 0:
   "apiVersion": 1,
   "type": "template.detail",
   "data": {},
-  "meta": {"answeredBy": {"cli": "0.1.0", "kit": "0.8.0"}}
+  "meta": {"answeredBy": {"cli": "0.1.0", "kit": "0.11.0"}}
 }
 ```
 

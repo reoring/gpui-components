@@ -17,9 +17,10 @@ struct KbdKeys {
     pressed: Option<Keystroke>,
 }
 
-/// A `Kbd` for a keystroke written in GPUI's keymap syntax, e.g. `secondary-shift-p`.
-fn kbd(source: &str) -> Kbd {
-    Kbd::new(Keystroke::parse(source).expect("a valid keystroke"))
+/// A `Kbd` for a keystroke written in GPUI's keymap syntax, e.g. `secondary-shift-p`;
+/// `secondary` is resolved for the host the application runs on.
+fn kbd(source: &str, cx: &App) -> Kbd {
+    Kbd::new(Keystroke::parse_with_os(source, cx.platform_info().os).expect("a valid keystroke"))
 }
 
 /// One labelled row: the caption in a fixed column, the content after it.
@@ -76,28 +77,28 @@ impl Render for KbdKeys {
                     "Keys",
                     h_flex()
                         .gap_2()
-                        .child(kbd("enter"))
-                        .child(kbd("escape"))
-                        .child(kbd("tab"))
-                        .child(kbd("up"))
-                        .child(kbd("space")),
+                        .child(kbd("enter", cx))
+                        .child(kbd("escape", cx))
+                        .child(kbd("tab", cx))
+                        .child(kbd("up", cx))
+                        .child(kbd("space", cx)),
                     cx,
                 ))
                 .child(row(
                     "Chords",
                     h_flex()
                         .gap_2()
-                        .child(kbd("secondary-k"))
-                        .child(kbd("secondary-shift-p"))
-                        .child(kbd("ctrl-alt-delete")),
+                        .child(kbd("secondary-k", cx))
+                        .child(kbd("secondary-shift-p", cx))
+                        .child(kbd("ctrl-alt-delete", cx)),
                     cx,
                 ))
                 .child(row(
                     "Outline",
                     h_flex()
                         .gap_2()
-                        .child(kbd("secondary-s").outline())
-                        .child(kbd("secondary-z").outline()),
+                        .child(kbd("secondary-s", cx).outline())
+                        .child(kbd("secondary-z", cx).outline()),
                     cx,
                 ))
                 .child(row(
@@ -106,9 +107,9 @@ impl Render for KbdKeys {
                         .gap_1()
                         .text_sm()
                         .child("Save with")
-                        .child(kbd("secondary-s").appearance(false))
+                        .child(kbd("secondary-s", cx).appearance(false))
                         .child("and undo with")
-                        .child(kbd("secondary-z").appearance(false)),
+                        .child(kbd("secondary-z", cx).appearance(false)),
                     cx,
                 ))
                 .child(row("Pressed", capture, cx)),

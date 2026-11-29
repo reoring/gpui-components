@@ -1925,7 +1925,7 @@ mod tests {
 
     #[test]
     fn enter_alone_activates_and_a_double_click_activates_a_row_in_range() {
-        let key = |text: &str| activates(&Keystroke::parse(text).unwrap());
+        let key = |text: &'static str| activates(&Keystroke::parse(text).unwrap());
         assert!(key("enter"));
         assert!(!key("shift-enter"));
         assert!(!key("ctrl-enter"));

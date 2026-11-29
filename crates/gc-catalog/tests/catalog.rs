@@ -1,5 +1,5 @@
 use gc_catalog::{derive_catalog, lookup, search};
-use gc_contract::{ComponentKind, ErrorCode, MethodDoc, TraitDoc};
+use gc_contract::{ComponentKind, ErrorCode, KIT_VERSION, MethodDoc, TraitDoc};
 use serde_json::{Value, json};
 
 fn item(id: u64, name: &str, inner: Value) -> Value {
@@ -16,7 +16,7 @@ fn implementation(trait_id: Option<u64>, target: u64, items: &[u64]) -> Value {
 
 fn fixture() -> Value {
     json!({
-        "format_version":61,"crate_version":"0.8.0","root":0,
+        "format_version":61,"crate_version":KIT_VERSION,"root":0,
         "index": {
             "0":item(0,"gpui_component",json!({"module":{"items":[10]}})),
             "10":item(10,"widgets",json!({"module":{"items":[1]}})),
@@ -157,15 +157,22 @@ fn shorter_path_wins_name_collision_and_blanket_impls_do_not_discover_components
         "gpui_kit::component::nested::controls::Button"
     );
 
-    source["index"]["10"]["inner"]["module"]["items"] = json!([1, 31, 33]);
+    source["index"]["10"]["inner"]["module"]["items"] = json!([1, 31, 33, 35]);
     source["index"]["31"] = item(31, "StatefulView", json!({"struct":{"impls":[32]}}));
     source["index"]["32"] = item(32, "", implementation(Some(101), 31, &[]));
     source["index"]["33"] = item(33, "OnceElement", json!({"struct":{"impls":[34]}}));
     source["index"]["34"] = item(34, "", implementation(Some(102), 33, &[]));
+    // Its `IntoElement` is GPUI's blanket impl for every `Element`.
+    source["index"]["35"] = item(35, "DrawnElement", json!({"struct":{"impls":[36, 37]}}));
+    source["index"]["36"] = item(36, "", implementation(Some(103), 35, &[]));
+    source["index"]["37"] = item(37, "", implementation(Some(100), 35, &[]));
+    source["index"]["37"]["inner"]["impl"]["blanket_impl"] = json!({"generic":"T"});
     source["paths"]["31"] = json!({"path":["gpui_component","widgets","StatefulView"]});
     source["paths"]["33"] = json!({"path":["gpui_component","widgets","OnceElement"]});
+    source["paths"]["35"] = json!({"path":["gpui_component","widgets","DrawnElement"]});
     source["paths"]["101"] = json!({"path":["gpui","window","Render"]});
     source["paths"]["102"] = json!({"path":["gpui","element","RenderOnce"]});
+    source["paths"]["103"] = json!({"path":["gpui","element","Element"]});
     let catalog = derive_catalog(&source.to_string(), &[]).unwrap();
     assert_eq!(
         lookup(&catalog, "StatefulView").unwrap().kind,
@@ -173,6 +180,10 @@ fn shorter_path_wins_name_collision_and_blanket_impls_do_not_discover_components
     );
     assert_eq!(
         lookup(&catalog, "OnceElement").unwrap().kind,
+        ComponentKind::Element
+    );
+    assert_eq!(
+        lookup(&catalog, "DrawnElement").unwrap().kind,
         ComponentKind::Element
     );
     assert_eq!(
@@ -200,7 +211,7 @@ fn foreign_traits_join_by_path_not_numeric_id_and_require_definitions() {
             .message
             .contains("gpui_base::component_traits::Disableable")
     );
-    let extra = json!({"format_version":61,"crate_version":"0.8.0","root":0,"index":{
+    let extra = json!({"format_version":61,"crate_version":KIT_VERSION,"root":0,"index":{
         "0":item(0,"gpui_base",json!({"module":{"items":[2]}})),
         "2":item(2,"Disableable",json!({"trait":{"is_auto":false,"items":[3]}})),
         "3":method(3,"disabled",json!([["self",{"generic":"Self"}],["disabled",{"primitive":"bool"}]]),json!({"generic":"Self"}))

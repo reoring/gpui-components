@@ -152,9 +152,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity,
-    EventEmitter, FontWeight, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _,
-    Pixels, Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement,
-    Styled as _, WeakEntity, Window, div, px, rems,
+    EventEmitter, FontWeight, InteractiveElement as _, IntoElement, Keystroke, OperatingSystem,
+    ParentElement as _, Pixels, Render, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, WeakEntity, Window, div, px,
+    rems,
 };
 
 const LEFT_WIDTH: f32 = 240.;
@@ -689,7 +690,12 @@ impl AppShell {
     fn render_search(&self, cx: &mut Context<Self>) -> Option<Div> {
         let search = self.search.as_ref()?;
         let muted = cx.theme().muted_foreground;
-        let keys = search.keys.as_deref().map(key_hint).unwrap_or_default();
+        let os = cx.platform_info().os;
+        let keys = search
+            .keys
+            .as_deref()
+            .map(|keys| key_hint(keys, os))
+            .unwrap_or_default();
         let trigger = Button::new("app-shell-search")
             .outline()
             .small()
@@ -1000,11 +1006,11 @@ impl AppShell {
     }
 }
 
-/// The keystrokes of a key hint: one GPUI keystroke (`secondary-k`) or a sequence of them
-/// separated by spaces; none when one of them does not parse.
-fn key_hint(keys: &str) -> Vec<Keystroke> {
+/// The keystrokes of a key hint: one GPUI keystroke (`secondary-k`, resolved for `os`) or a
+/// sequence of them separated by spaces; none when one of them does not parse.
+fn key_hint(keys: &str, os: OperatingSystem) -> Vec<Keystroke> {
     keys.split_whitespace()
-        .map(Keystroke::parse)
+        .map(|key| Keystroke::parse_with_os(key, os))
         .collect::<Result<_, _>>()
         .unwrap_or_default()
 }
@@ -1229,7 +1235,7 @@ mod tests {
         MIN_MAIN_HEIGHT, RAIL_ID, RIGHT_ID, Shown, Side, bottom_height, fresh_states, key_hint,
         landmark, landmark_label, min_main_height, min_size, side_widths, stack_members,
     };
-    use gpui_kit::{Element as _, Keystroke, Role, SharedString, accesskit, px};
+    use gpui_kit::{Element as _, Keystroke, OperatingSystem, Role, SharedString, accesskit, px};
 
     fn shown(left: bool, right: bool, bottom: bool) -> Shown {
         Shown {
@@ -1311,14 +1317,19 @@ mod tests {
 
     #[test]
     fn a_key_hint_is_one_keystroke_or_a_sequence_and_nothing_when_one_does_not_parse() {
-        let parse = |keys: &str| Keystroke::parse(keys).unwrap();
-        assert_eq!(key_hint("secondary-k"), [parse("secondary-k")]);
+        let os = OperatingSystem::Linux;
+        let parse = |keys: &str| Keystroke::parse_with_os(keys, os).unwrap();
+        assert_eq!(key_hint("secondary-k", os), [parse("ctrl-k")]);
         assert_eq!(
-            key_hint("ctrl-k  ctrl-p"),
+            key_hint("secondary-k", OperatingSystem::Mac),
+            [parse("cmd-k")]
+        );
+        assert_eq!(
+            key_hint("ctrl-k  ctrl-p", os),
             [parse("ctrl-k"), parse("ctrl-p")]
         );
-        assert!(key_hint("").is_empty());
-        assert!(key_hint("ctrl-k k-x").is_empty());
+        assert!(key_hint("", os).is_empty());
+        assert!(key_hint("ctrl-k k-x", os).is_empty());
     }
 
     #[test]

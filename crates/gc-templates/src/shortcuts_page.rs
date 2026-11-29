@@ -10,10 +10,12 @@
 //! # Use
 //!
 //! ```ignore
+//! // `secondary-` is Cmd on macOS and Ctrl elsewhere; it needs the host to resolve.
+//! let os = cx.platform_info().os;
 //! let rows = vec![Shortcut {
 //!     group: "File".into(),
 //!     title: "Save".into(),
-//!     keys: vec![Keystroke::parse("secondary-s").unwrap()], // Cmd+S on macOS, Ctrl+S elsewhere
+//!     keys: vec![Keystroke::parse_with_os("secondary-s", os).unwrap()],
 //! }];
 //! let page = cx.new(|cx| ShortcutsPage::new(rows, window, cx));
 //! cx.subscribe(&page, |this, _, event: &ShortcutsPageEvent, cx| match event {
@@ -340,7 +342,7 @@ impl Render for ShortcutsPage {
 mod tests {
     // Not `super::*`: the glob would bring in GPUI's `test` attribute in place of the built-in one.
     use super::{Coverage, Shortcut, ShortcutGroup, filter_shortcuts};
-    use gpui_kit::Keystroke;
+    use gpui_kit::{Keystroke, OperatingSystem};
 
     fn row(group: &str, title: &str, keys: &str) -> Shortcut {
         Shortcut {
@@ -348,7 +350,7 @@ mod tests {
             title: title.to_owned().into(),
             keys: keys
                 .split_whitespace()
-                .map(|key| Keystroke::parse(key).unwrap())
+                .map(|key| Keystroke::parse_with_os(key, OperatingSystem::Linux).unwrap())
                 .collect(),
         }
     }

@@ -946,7 +946,7 @@ mod tests {
     use super::{is_activation, step};
     use gc_showcase::gpui_kit::Keystroke;
 
-    fn key(source: &str) -> Keystroke {
+    fn key(source: &'static str) -> Keystroke {
         Keystroke::parse(source).expect("a keystroke")
     }
 
