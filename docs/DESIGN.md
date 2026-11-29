@@ -1030,8 +1030,8 @@ adapter over `Bridge::handle` and `answer_line` and changes nothing above.
 
 ```toml
 [dependencies]
-gc-drive = { git = "https://github.com/reoring/gpui-components", rev = "…" }
-gc-drive-socket = { git = "https://github.com/reoring/gpui-components", rev = "…" }
+gc-drive = { git = "https://github.com/reoring/gpui-components", rev = "…" }   # re-exports gc_contract for a Policy
+gc-drive-socket = { git = "https://github.com/reoring/gpui-components", rev = "…", features = ["server"] }
 [patch.crates-io]
 gpui-pre = { git = "https://github.com/reoring/gpui-components", rev = "…" }   # same rev
 ```

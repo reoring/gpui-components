@@ -34,5 +34,7 @@ pub use bridge::Bridge;
 pub use driver::{Driver, Next};
 pub use policy::{AllowAll, Decision, Policy, ReadOnly};
 
-/// The toolkit this crate drives, re-exported so a transport names one crate.
+/// The wire types a [`Policy`] is written against, and the toolkit this crate drives:
+/// re-exported so an application and a transport name one crate.
+pub use gc_contract;
 pub use gpui_kit;
