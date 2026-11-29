@@ -888,7 +888,8 @@ already writes them with one vocabulary and dotted ids, and needs no second one 
   `scrollIntoView`.
 - `issues` is what the tree itself shows to be undrivable: `unnamed` (a node that offers
   `press` or `setValue` and has no name), `duplicateId` (one `id` on two nodes), `inert` (a
-  control role that offers no action). A snapshot is therefore also an accessibility check.
+  control role that offers no action and is not disabled). A snapshot is therefore also an
+  accessibility check.
 - A step is `{ "do": <kind>, … }`:
 
   | `do` | Fields | Does |
@@ -955,7 +956,7 @@ several steps, and `--render` gives the picture of the state the steps left.
 | `crates/gc-render` | Gains `Session`: open a showcase off screen with a theme, draw until quiet, give the window to a caller, read back a PNG. `render` becomes open, settle, capture. Nothing else changes. | as today |
 | `crates/gc-drive-headless` (new) | The off-screen host and the two commands' whole CLI: `snapshot_main_with(registry, themes)`, `act_main_with(registry, themes)`, their `describe()`. Without `--app` it uses a `Session`; with it, the transport's client. | `gc-drive`, `gc-render`, `gc-drive-socket` |
 | `crates/gpc-drive` (new; two binaries, `gpc-snapshot` and `gpc-act`, each one line as `gpc-render`'s) | Names the registry: `gc_gallery::all`. | `gc-drive-headless`, `gc-gallery`, `gc-themes` |
-| `crates/gc-drive-socket` (new) | The first transport. Server: a Unix socket `<runtime dir>/gpc/<app-id>.<pid>.sock` (mode 0600; `$XDG_RUNTIME_DIR`, else the user's temporary directory), one thread that reads lines and hands each request to the `Bridge` through a channel. Client: finds the sockets of an app id, sends one request, returns the answer. | `gc-contract`; the server half also `gc-drive` |
+| `crates/gc-drive-socket` (new) | The first transport. Server (feature `server`): a Unix socket `<socket dir>/<app-id>.<pid>.sock` (mode 0600), one thread that reads a line and hands the request to the `Bridge` on the foreground thread, one request at a time. Client: finds the sockets of an app id, sends one request, returns the answer. The socket directory is `$XDG_RUNTIME_DIR/gpc`, else `gpc-<uid>` in the temporary directory; it is the user's alone (0700), and neither half uses one that belongs to someone else or that others can enter: a socket found there would otherwise be trusted as the application. | `gc-contract`; the server half also `gc-drive` |
 
 ```
 gpc-snapshot, gpc-act ──> gc-drive-headless ──> gc-render [Session] ──> gc-showcase
@@ -1008,7 +1009,10 @@ pub fn serve(bridge: gc_drive::Bridge, cx: &mut App) -> Result<Serving, GpcError
 // gc-render
 pub struct Session { /* HeadlessAppContext, window */ }
 impl Session {
+    /// Without a renderer: reading and operating a showcase needs no GPU adapter.
     pub fn open(showcase: &Showcase, theme: ThemeChoice, pack: &RenderPack<'_>) -> Result<Session, GpcError>;
+    /// With one, for `capture`. GPUI fixes a headless window's renderer when the window opens.
+    pub fn open_for_capture(showcase: &Showcase, theme: ThemeChoice, pack: &RenderPack<'_>) -> Result<Session, GpcError>;   // ERR_RENDER_UNAVAILABLE
     pub fn settle(&mut self) -> Result<(), GpcError>;                    // ERR_NOT_SETTLED / ERR_RENDER_FAILED
     pub fn advance(&mut self, by: Duration);
     pub fn update<R>(&mut self, f: impl FnOnce(&mut Window, &mut App) -> R) -> Result<R, GpcError>;
@@ -1039,7 +1043,8 @@ let serving = gc_drive_socket::serve(bridge, cx)?;   // keep it; dropping it sto
 ```
 
 - It is off unless the application starts it; there is no listener on the network, and the
-  socket is the user's own.
+  socket is the user's own. Any process of the same user can connect: the policy, not the
+  socket, is what limits an agent.
 - The policy is the application's. `ReadOnly` lets an agent look. An application that lets an
   agent act decides per step from the node (`id`, role) and the step: amethyst's `editor`
   `setValue` already asks its own permission check, and stays the place that does.
@@ -1068,6 +1073,22 @@ the primary's: a slice that needs a dependency asks.
 
 D1, D2 and D3 start together against the signatures; the commands and the bridge work end to
 end once D1's bodies are in.
+
+Built on `x/drive` (2026-11-29): the prerequisite and D1–D3. `scripts/check-drive.sh` runs both
+halves end to end on the build VM (the application half under `xvfb-run`): a snapshot, an
+outline, five steps with `expect` between them against `switch-states`, the same against
+`gpc-gallery switch-states --drive` over the socket, state kept from one request to the next,
+and the two error paths. What it found that the design did not say:
+
+- GPUI fixes a headless window's renderer when the window opens, so `Session` has two
+  constructors; a snapshot's text and bounds are the same with and without a renderer.
+- In a running window, GPUI runs `on_next_frame` callbacks before it draws. The bridge
+  therefore waits for the callback after a forced draw; that one frame holds whatever a
+  handler changed synchronously, not what a task it spawned changes later. A step followed by
+  `wait` or `expect` on the same request is how a caller covers that. A window that draws no
+  frame within five seconds (minimised, occluded on some platforms) answers `ERR_NOT_SETTLED`.
+- On Linux a GPUI window reports an empty title, so a `surface.list` names windows by id only.
+- Not yet built: D4 (amethyst), and D5's sweep of every showcase, step files and guide.
 
 ### 19.8 Deviations and open points
 

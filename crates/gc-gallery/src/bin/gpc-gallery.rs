@@ -3,6 +3,7 @@
 //! `gpc-gallery describe` prints its `CommandManifest`, `gpc-gallery --list` prints one
 //! `id<TAB>kind<TAB>title` line per showcase, and `gpc-gallery <id> [--theme light|dark]` opens
 //! the showcase in one window of its logical size; the process exits when the window closes.
+//! On Unix, `--drive` explicitly exposes that window to Drive for the life of the app.
 
 use std::cell::RefCell;
 use std::process::ExitCode;
@@ -43,6 +44,10 @@ struct Cli {
     /// Theme mode the showcase is drawn in.
     #[arg(long, value_enum, default_value_t = ThemeArg::Light)]
     theme: ThemeArg,
+    /// Let agents read and operate this window through its local Drive socket.
+    #[cfg(unix)]
+    #[arg(long, conflicts_with = "list")]
+    drive: bool,
 }
 
 #[derive(Subcommand)]
@@ -96,7 +101,12 @@ fn run(cli: Cli) -> Result<(), GpcError> {
         )
     })?;
     let showcase = find(showcases, &id)?;
-    open(showcase, cli.theme)
+    open(
+        showcase,
+        cli.theme,
+        #[cfg(unix)]
+        cli.drive,
+    )
 }
 
 fn subject_name(subject: Subject) -> &'static str {
@@ -133,9 +143,13 @@ fn find(showcases: Vec<Showcase>, id: &str) -> Result<Showcase, GpcError> {
 /// Runs the windowed app until the showcase's window closes. Host duties as `gc-showcase`
 /// documents them: init the Kit, select the theme, open a window of the showcase's size, and
 /// wrap the built view in the Kit's `Root`.
-fn open(showcase: Showcase, theme: ThemeArg) -> Result<(), GpcError> {
+fn open(showcase: Showcase, theme: ThemeArg, #[cfg(unix)] drive: bool) -> Result<(), GpcError> {
     let failure: Rc<RefCell<Option<GpcError>>> = Rc::default();
     let failed = failure.clone();
+    #[cfg(unix)]
+    let serving = Rc::new(RefCell::new(None::<gc_drive_socket::Serving>));
+    #[cfg(unix)]
+    let drive_server = serving.clone();
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
@@ -183,6 +197,18 @@ fn open(showcase: Showcase, theme: ThemeArg) -> Result<(), GpcError> {
                     )
                 })
             };
+            #[cfg(unix)]
+            let opened = opened.and_then(|()| {
+                if drive {
+                    let listener = gc_drive_socket::serve(
+                        gc_drive::Bridge::new("gpc-gallery", gc_drive::AllowAll),
+                        cx,
+                    )?;
+                    eprintln!("gpc-gallery: Drive socket {}", listener.path().display());
+                    *drive_server.borrow_mut() = Some(listener);
+                }
+                Ok(())
+            });
             match opened {
                 Ok(()) => {
                     cx.on_window_closed(|cx, _| cx.quit()).detach();
@@ -225,6 +251,15 @@ fn describe() -> CommandManifest {
                 choices: vec!["light".to_owned(), "dark".to_owned()],
                 default: Some("light".to_owned()),
                 description: "Theme mode the showcase is drawn in.".to_owned(),
+            },
+            #[cfg(unix)]
+            OptionManifest {
+                flag: "--drive".to_owned(),
+                kind: OptionType::Boolean,
+                choices: Vec::new(),
+                default: None,
+                description: "Let agents read and operate this window through a local Drive socket."
+                    .to_owned(),
             },
         ],
         json: false,

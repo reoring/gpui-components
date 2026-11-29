@@ -1,13 +1,23 @@
-//! The driver of one window. Contract of slice D1 (`docs/DESIGN.md` §19.5, §19.7); the bodies
-//! are that slice's.
+//! The driver of one window. The host owns frames and time; this driver owns only delivery.
 
 use std::rc::Rc;
 use std::time::Duration;
 
-use gc_contract::{GpcError, Scope, SnapshotData, Step, StepOutcome, SurfaceInfo};
+#[cfg(not(target_family = "wasm"))]
+use gc_contract::StepValue;
+use gc_contract::{
+    ErrorCode, GpcError, Node, Scope, SnapshotData, Step, StepClass, StepOutcome, Suggestion,
+    SurfaceInfo,
+};
+#[cfg(not(target_family = "wasm"))]
+use gpui_kit::accesskit::{ActionData, ActionRequest, TreeId};
 use gpui_kit::{App, Window};
 
-use crate::Policy;
+use crate::{
+    Decision, Policy,
+    input::Input,
+    tree::{self, Frame},
+};
 
 /// What the host does after [`Driver::perform`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +36,7 @@ pub enum Next {
 /// Reads one window and delivers steps to it. It draws nothing and waits for nothing.
 pub struct Driver {
     policy: Rc<dyn Policy>,
+    input: Option<Input>,
 }
 
 impl Driver {
@@ -35,8 +46,14 @@ impl Driver {
     /// `ERR_DRIVE_UNAVAILABLE` when accessibility is disabled for the application or the
     /// target has no tree (wasm).
     pub fn attach(window: &mut Window, policy: Rc<dyn Policy>) -> Result<Self, GpcError> {
-        let _ = (window, &policy);
-        unimplemented!("slice D1")
+        if cfg!(target_family = "wasm") || !window.is_a11y_enabled() {
+            return Err(unavailable());
+        }
+        window.set_a11y_in_process_client(true);
+        Ok(Self {
+            policy,
+            input: None,
+        })
     }
 
     /// The window's last drawn frame, as `scope` asks for it. `ERR_ACTION_DENIED` when the
@@ -48,8 +65,8 @@ impl Driver {
         scope: &Scope,
         window: &Window,
     ) -> Result<SnapshotData, GpcError> {
-        let _ = (surface, scope, window, &self.policy);
-        unimplemented!("slice D1")
+        allowed(self.policy.read(surface))?;
+        frame(window)?.snapshot(surface, scope)
     }
 
     /// Resolves the step's target in the last drawn frame, asks the policy (at phase 0), and
@@ -63,8 +80,101 @@ impl Driver {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<Next, GpcError> {
-        let _ = (step, phase, surface, window, cx);
-        unimplemented!("slice D1")
+        if window.a11y_tree_update().is_none() {
+            return Err(unavailable());
+        }
+        if phase != 0 {
+            return self.advance_input(phase, window, cx);
+        }
+        self.input = None;
+        let frame = frame(window)?;
+        let target = match step {
+            Step::Press { target }
+            | Step::Focus { target }
+            | Step::SetValue { target, .. }
+            | Step::Increment { target }
+            | Step::Decrement { target }
+            | Step::Expand { target }
+            | Step::Collapse { target }
+            | Step::ScrollIntoView { target }
+            | Step::Click { target, .. }
+            | Step::Hover { target }
+            | Step::Scroll { target, .. }
+            | Step::Expect { target, .. } => Some(target),
+            Step::Drag { from, .. } => Some(from),
+            Step::Key { .. } | Step::Type { .. } | Step::Wait { .. } => None,
+        };
+        let id = match target.map(|target| frame.resolve(target)).transpose() {
+            Err(error)
+                if error.code == ErrorCode::TargetNotFound
+                    && matches!(step, Step::Expect { expected, .. } if expected.absent.is_some()) =>
+            {
+                None
+            }
+            result => result?,
+        };
+        let node = id.map(|id| frame.node(id));
+        // Resolve both ends before permission or delivery; an ambiguous destination cannot
+        // leave the pointer pressed at the source.
+        let destination = match step {
+            Step::Drag { to, .. } => Some(frame.node(frame.resolve(to)?)),
+            _ => None,
+        };
+        allowed(self.policy.step(surface, step, node.as_ref()))?;
+        if let Some(action) = step.action() {
+            let node = node.as_ref().expect("semantic steps have a target");
+            if node.disabled || !node.actions.contains(&action) {
+                return Err(unsupported(step, node));
+            }
+            #[cfg(not(target_family = "wasm"))]
+            {
+                let data = match step {
+                    Step::SetValue {
+                        value: StepValue::Text(value),
+                        ..
+                    } => Some(ActionData::Value(value.clone().into())),
+                    Step::SetValue {
+                        value: StepValue::Number(value),
+                        ..
+                    } => Some(ActionData::NumericValue(*value)),
+                    _ => None,
+                };
+                window.dispatch_a11y_action(
+                    ActionRequest {
+                        action: tree::action(action),
+                        target_tree: TreeId::ROOT,
+                        target_node: id.expect("semantic steps have a target"),
+                        data,
+                    },
+                    cx,
+                );
+                return Ok(Next::Done {
+                    node: Some(node.node_ref.clone()),
+                });
+            }
+            #[cfg(target_family = "wasm")]
+            return Err(unavailable());
+        }
+        match step {
+            Step::Wait { ms } => Ok(Next::Wait(Duration::from_millis(*ms))),
+            Step::Expect { expected, .. } => {
+                tree::check_expected(expected, node.as_ref())?;
+                Ok(Next::Done {
+                    node: node.map(|node| node.node_ref),
+                })
+            }
+            _ if step.class() == StepClass::Input => {
+                self.input = Some(Input::new(
+                    step,
+                    node.as_ref(),
+                    destination.as_ref(),
+                    window,
+                    cx,
+                )?);
+                self.advance_input(0, window, cx)
+            }
+            _ => unreachable!("semantic and control steps were handled above"),
+        }
     }
 
     /// What the step at `index` did: `node` (from [`Next::Done`]) read from the last drawn
@@ -76,14 +186,84 @@ impl Driver {
         node: Option<&str>,
         window: &Window,
     ) -> StepOutcome {
-        let _ = (index, step, node, window);
-        unimplemented!("slice D1")
+        let node = node.and_then(|reference| {
+            let frame = frame(window).ok()?;
+            let id = frame
+                .resolve(&gc_contract::Target::node_ref(reference))
+                .ok()?;
+            Some(frame.node(id))
+        });
+        StepOutcome {
+            index,
+            kind: step.name().into(),
+            node,
+        }
     }
 
     /// Removes the in-process client: the window stops building the tree unless assistive
     /// technology is attached.
     pub fn detach(self, window: &mut Window) {
-        let _ = window;
-        unimplemented!("slice D1")
+        window.set_a11y_in_process_client(false);
     }
+
+    fn advance_input(
+        &mut self,
+        phase: u32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Next, GpcError> {
+        let input = self.input.as_mut().ok_or_else(|| {
+            GpcError::new(
+                ErrorCode::InvalidArgument,
+                "No input step is awaiting another phase",
+            )
+        })?;
+        let next = input.advance(phase, window, cx)?;
+        if !matches!(next, Next::Again) {
+            self.input = None;
+        }
+        Ok(next)
+    }
+}
+
+fn unavailable() -> GpcError {
+    GpcError::new(
+        ErrorCode::DriveUnavailable,
+        "The window has no accessibility tree; enable accessibility and draw a frame after attaching",
+    )
+}
+
+fn frame(window: &Window) -> Result<Frame<'_>, GpcError> {
+    Frame::new(
+        window.a11y_tree_update().ok_or_else(unavailable)?,
+        window.scale_factor(),
+    )
+}
+
+fn allowed(decision: Decision) -> Result<(), GpcError> {
+    match decision {
+        Decision::Allow => Ok(()),
+        Decision::Deny(reason) => Err(GpcError::new(ErrorCode::ActionDenied, reason)),
+    }
+}
+
+fn unsupported(step: &Step, node: &Node) -> GpcError {
+    let reason = if node.disabled {
+        "is disabled"
+    } else {
+        "does not offer this action"
+    };
+    GpcError::new(
+        ErrorCode::ActionUnsupported,
+        format!("{}: {} {reason}", step.name(), node.node_ref),
+    )
+    .with_suggestions(
+        node.actions
+            .iter()
+            .map(|action| Suggestion {
+                name: action.as_str().into(),
+                reason: format!("{} offers {}", node.node_ref, action.as_str()),
+            })
+            .collect(),
+    )
 }

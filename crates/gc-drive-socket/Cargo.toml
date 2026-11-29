@@ -17,3 +17,7 @@ gc-drive = { workspace = true, optional = true }
 # Requests cross from the socket's thread to the application's foreground task through it; the
 # version GPUI already brings into Cargo.lock.
 async-channel = { version = "2.5", optional = true }
+
+# The effective user id: the socket directory must be this user's. Already in Cargo.lock.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }

@@ -2158,6 +2158,7 @@ dependencies = [
  "async-channel",
  "gc-contract",
  "gc-drive",
+ "rustix",
  "serde_json",
 ]
 
