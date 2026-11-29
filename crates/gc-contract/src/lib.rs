@@ -57,6 +57,12 @@ pub enum ResponseType {
     ThemeDetail,
     #[serde(rename = "theme.write")]
     ThemeWrite,
+    #[serde(rename = "snapshot")]
+    Snapshot,
+    #[serde(rename = "act")]
+    Act,
+    #[serde(rename = "surface.list")]
+    SurfaceList,
 }
 
 /// Successful response: `{ apiVersion, type, data, meta }`.
@@ -172,11 +178,35 @@ pub enum ErrorCode {
     /// A theme file is not valid JSON, or breaks a rule every theme obeys.
     #[serde(rename = "ERR_THEME_INVALID")]
     ThemeInvalid,
+    /// The surface offers no accessibility tree: accessibility is disabled, or the target is wasm.
+    #[serde(rename = "ERR_DRIVE_UNAVAILABLE")]
+    DriveUnavailable,
+    /// No running application answered for the app id, or it has no such window.
+    #[serde(rename = "ERR_UNKNOWN_SURFACE")]
+    UnknownSurface,
+    /// A step's target matched no node.
+    #[serde(rename = "ERR_TARGET_NOT_FOUND")]
+    TargetNotFound,
+    /// A step's target matched several nodes; the suggestions are the candidates.
+    #[serde(rename = "ERR_TARGET_AMBIGUOUS")]
+    TargetAmbiguous,
+    /// The node does not offer the action; the suggestions are the actions it does offer.
+    #[serde(rename = "ERR_ACTION_UNSUPPORTED")]
+    ActionUnsupported,
+    /// The surface's policy refused to be read or refused the step; the message is its reason.
+    #[serde(rename = "ERR_ACTION_DENIED")]
+    ActionDenied,
+    /// An `expect` step did not hold; the message says what was read.
+    #[serde(rename = "ERR_EXPECTATION_FAILED")]
+    ExpectationFailed,
+    /// The window kept drawing after a step.
+    #[serde(rename = "ERR_NOT_SETTLED")]
+    NotSettled,
 }
 
 impl ErrorCode {
     /// Every code, in declaration order.
-    pub const ALL: [ErrorCode; 16] = [
+    pub const ALL: [ErrorCode; 24] = [
         Self::Unknown,
         Self::UnknownCommand,
         Self::InvalidArgument,
@@ -193,6 +223,14 @@ impl ErrorCode {
         Self::FileExists,
         Self::UnknownTheme,
         Self::ThemeInvalid,
+        Self::DriveUnavailable,
+        Self::UnknownSurface,
+        Self::TargetNotFound,
+        Self::TargetAmbiguous,
+        Self::ActionUnsupported,
+        Self::ActionDenied,
+        Self::ExpectationFailed,
+        Self::NotSettled,
     ];
 
     /// The wire string, e.g. `ERR_UNKNOWN_COMPONENT`.
@@ -214,6 +252,14 @@ impl ErrorCode {
             Self::FileExists => "ERR_FILE_EXISTS",
             Self::UnknownTheme => "ERR_UNKNOWN_THEME",
             Self::ThemeInvalid => "ERR_THEME_INVALID",
+            Self::DriveUnavailable => "ERR_DRIVE_UNAVAILABLE",
+            Self::UnknownSurface => "ERR_UNKNOWN_SURFACE",
+            Self::TargetNotFound => "ERR_TARGET_NOT_FOUND",
+            Self::TargetAmbiguous => "ERR_TARGET_AMBIGUOUS",
+            Self::ActionUnsupported => "ERR_ACTION_UNSUPPORTED",
+            Self::ActionDenied => "ERR_ACTION_DENIED",
+            Self::ExpectationFailed => "ERR_EXPECTATION_FAILED",
+            Self::NotSettled => "ERR_NOT_SETTLED",
         }
     }
 
@@ -599,6 +645,488 @@ pub struct ThemeWriteData {
     pub id: String,
     /// Absolute path of the file that was written.
     pub path: String,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Drive: reading and operating a window (docs/DESIGN.md §19)
+// ---------------------------------------------------------------------------------------------
+
+/// What kind of window a surface is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SurfaceKind {
+    /// A showcase mounted off screen for one command.
+    Showcase,
+    /// A window of a running application.
+    Application,
+}
+
+/// One window whose meaning can be read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurfaceInfo {
+    pub kind: SurfaceKind,
+    /// The showcase id, or the window's id in its application.
+    pub id: String,
+    pub title: String,
+    /// Logical size of the window.
+    pub width: u32,
+    pub height: u32,
+}
+
+/// `surface.list` data: the windows of a running application.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurfaceListData {
+    /// The application's id, as it named itself to the bridge.
+    pub app: String,
+    /// The active window first.
+    pub surfaces: Vec<SurfaceInfo>,
+}
+
+/// An action a node offers. Append-only. `press` is AccessKit's `Click`: the control's own action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NodeAction {
+    Press,
+    Focus,
+    SetValue,
+    Increment,
+    Decrement,
+    Expand,
+    Collapse,
+    ScrollIntoView,
+}
+
+impl NodeAction {
+    /// Every action, in declaration order.
+    pub const ALL: [NodeAction; 8] = [
+        Self::Press,
+        Self::Focus,
+        Self::SetValue,
+        Self::Increment,
+        Self::Decrement,
+        Self::Expand,
+        Self::Collapse,
+        Self::ScrollIntoView,
+    ];
+
+    /// The wire string, e.g. `setValue`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Press => "press",
+            Self::Focus => "focus",
+            Self::SetValue => "setValue",
+            Self::Increment => "increment",
+            Self::Decrement => "decrement",
+            Self::Expand => "expand",
+            Self::Collapse => "collapse",
+            Self::ScrollIntoView => "scrollIntoView",
+        }
+    }
+}
+
+/// The state of a checkbox, a switch or a toggle button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Toggled {
+    True,
+    False,
+    Mixed,
+}
+
+/// The number a slider, a progress bar or a number input holds, and its range.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NumericValue {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
+}
+
+/// One control or piece of text, as assistive technology sees it. A field is present only when
+/// the node has it.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Node {
+    /// Names the node while its element keeps its identity in the running process. Means
+    /// nothing in another process: address a node across runs by `id` or `name`.
+    #[serde(rename = "ref")]
+    pub node_ref: String,
+    /// AccessKit's role name in lower camel case (`button`, `textInput`, `checkBox`). Open set.
+    pub role: String,
+    /// The accessible name: what the control draws, or its label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The author's `accessibility_id`, unique in a surface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toggled: Option<Toggled>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expanded: Option<bool>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub disabled: bool,
+    /// Whether this node has the keyboard focus.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub focused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub numeric: Option<NumericValue>,
+    /// Heading or tree level, from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<u32>,
+    /// What a semantic step may ask of this node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<NodeAction>,
+    /// `[x, y, width, height]` in logical pixels of the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<[f32; 4]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<Node>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// What a tree itself shows to be undrivable. Append-only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IssueCode {
+    /// The node offers `press` or `setValue` and has no name.
+    Unnamed,
+    /// Another node has the same `id`.
+    DuplicateId,
+    /// The node's role is a control's and it offers no action.
+    Inert,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Issue {
+    pub code: IssueCode,
+    #[serde(rename = "ref")]
+    pub node_ref: String,
+    pub message: String,
+}
+
+/// `snapshot` data: the nodes of one drawn frame.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotData {
+    pub surface: SurfaceInfo,
+    /// `ref` of the node with the keyboard focus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
+    /// The window, or the node the scope's `within` named.
+    pub root: Node,
+    /// Issues of the whole surface, whatever the scope.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<Issue>,
+}
+
+/// How a step names a node: exactly one of `ref`, `id` and `name`; `role` narrows a `name`;
+/// `within` restricts the search to the subtree of another target. A target resolves to exactly
+/// one node or the step fails. A name matches exactly, or failing that without regard to case.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Target {
+    #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
+    pub node_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<Box<Target>>,
+}
+
+impl Target {
+    pub fn node_ref(node_ref: impl Into<String>) -> Self {
+        Self {
+            node_ref: Some(node_ref.into()),
+            ..Self::default()
+        }
+    }
+
+    pub fn id(id: impl Into<String>) -> Self {
+        Self {
+            id: Some(id.into()),
+            ..Self::default()
+        }
+    }
+
+    pub fn name(name: impl Into<String>) -> Self {
+        Self {
+            name: Some(name.into()),
+            ..Self::default()
+        }
+    }
+}
+
+/// The value of a `setValue` step: text, or a number for a node with a numeric value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum StepValue {
+    Number(f64),
+    Text(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PointerButton {
+    #[default]
+    Left,
+    Right,
+    Middle,
+}
+
+/// What an `expect` step requires of its target. Every field given must hold.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Expected {
+    /// `true`: the target matches no node. `false`: it matches one. Checked before the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub absent: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toggled: Option<Toggled>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expanded: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focused: Option<bool>,
+}
+
+/// The grant a step needs from a surface's policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StepClass {
+    /// An action the node offers.
+    Semantic,
+    /// What a hand does: keys, text, the pointer.
+    Input,
+    /// `wait` and `expect`: nothing reaches the application.
+    Control,
+}
+
+/// One thing to do. On the wire: `{ "do": "<kind>", … }`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "camelCase")]
+pub enum Step {
+    Press {
+        target: Target,
+    },
+    Focus {
+        target: Target,
+    },
+    SetValue {
+        target: Target,
+        value: StepValue,
+    },
+    Increment {
+        target: Target,
+    },
+    Decrement {
+        target: Target,
+    },
+    Expand {
+        target: Target,
+    },
+    Collapse {
+        target: Target,
+    },
+    ScrollIntoView {
+        target: Target,
+    },
+    /// Keystrokes to the focus, in GPUI's syntax (`secondary-s`, `enter`); a sequence is
+    /// separated by spaces.
+    Key {
+        keys: String,
+    },
+    /// Text to the focus, as an input method commits it.
+    Type {
+        text: String,
+    },
+    /// A pointer press and release at the node's centre.
+    Click {
+        target: Target,
+        #[serde(default)]
+        button: PointerButton,
+        /// 2 is a double click.
+        #[serde(default = "one")]
+        count: u32,
+        /// Modifiers held, in GPUI's syntax joined by `-` (`shift`, `secondary-shift`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        modifiers: Option<String>,
+    },
+    /// Moves the pointer to the node's centre.
+    Hover {
+        target: Target,
+    },
+    /// A wheel event over the node, in logical pixels.
+    Scroll {
+        target: Target,
+        #[serde(default)]
+        dx: f32,
+        #[serde(default)]
+        dy: f32,
+    },
+    /// Press at one node's centre, move, release at the other's.
+    Drag {
+        from: Target,
+        to: Target,
+    },
+    /// Lets time pass: simulated off screen, real in an application.
+    Wait {
+        ms: u64,
+    },
+    /// Fails with `ERR_EXPECTATION_FAILED` unless the target reads as given.
+    Expect {
+        target: Target,
+        #[serde(flatten)]
+        expected: Expected,
+    },
+}
+
+fn one() -> u32 {
+    1
+}
+
+impl Step {
+    /// The wire value of `do`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Press { .. } => "press",
+            Self::Focus { .. } => "focus",
+            Self::SetValue { .. } => "setValue",
+            Self::Increment { .. } => "increment",
+            Self::Decrement { .. } => "decrement",
+            Self::Expand { .. } => "expand",
+            Self::Collapse { .. } => "collapse",
+            Self::ScrollIntoView { .. } => "scrollIntoView",
+            Self::Key { .. } => "key",
+            Self::Type { .. } => "type",
+            Self::Click { .. } => "click",
+            Self::Hover { .. } => "hover",
+            Self::Scroll { .. } => "scroll",
+            Self::Drag { .. } => "drag",
+            Self::Wait { .. } => "wait",
+            Self::Expect { .. } => "expect",
+        }
+    }
+
+    /// The action a semantic step asks of its node.
+    pub fn action(&self) -> Option<NodeAction> {
+        Some(match self {
+            Self::Press { .. } => NodeAction::Press,
+            Self::Focus { .. } => NodeAction::Focus,
+            Self::SetValue { .. } => NodeAction::SetValue,
+            Self::Increment { .. } => NodeAction::Increment,
+            Self::Decrement { .. } => NodeAction::Decrement,
+            Self::Expand { .. } => NodeAction::Expand,
+            Self::Collapse { .. } => NodeAction::Collapse,
+            Self::ScrollIntoView { .. } => NodeAction::ScrollIntoView,
+            _ => return None,
+        })
+    }
+
+    pub fn class(&self) -> StepClass {
+        match self {
+            Self::Wait { .. } | Self::Expect { .. } => StepClass::Control,
+            Self::Key { .. }
+            | Self::Type { .. }
+            | Self::Click { .. }
+            | Self::Hover { .. }
+            | Self::Scroll { .. }
+            | Self::Drag { .. } => StepClass::Input,
+            _ => StepClass::Semantic,
+        }
+    }
+}
+
+/// What a step did: the node it addressed, read after the window settled.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepOutcome {
+    /// Position of the step in the request, from 0.
+    pub index: usize,
+    /// The step's `do`.
+    #[serde(rename = "do")]
+    pub kind: String,
+    /// The addressed node without its children; absent for a step without a target, and when
+    /// the node is gone after the step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<Node>,
+}
+
+/// `act` data: what the steps did and the surface they left.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActData {
+    pub surface: SurfaceInfo,
+    pub steps: Vec<StepOutcome>,
+    /// The surface after the last step.
+    pub snapshot: SnapshotData,
+    /// The picture of that state, when one was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render: Option<RenderData>,
+}
+
+/// Which part of a surface a snapshot returns.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Scope {
+    /// Return this node's subtree instead of the window's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<Target>,
+    /// Leave out nodes that offer no action and have no name, keeping their descendants.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub interactive: bool,
+}
+
+/// A request to the driver of a running application: one JSON document per line. The answer is
+/// the [`Envelope`] (`surface.list`, `snapshot`, `act`) or the [`ErrorEnvelope`] the command
+/// would print.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum DriveRequest {
+    /// The application's windows.
+    Surfaces,
+    Snapshot {
+        /// A [`SurfaceInfo::id`]; the active window when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        surface: Option<String>,
+        #[serde(default)]
+        scope: Scope,
+    },
+    Act {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        surface: Option<String>,
+        steps: Vec<Step>,
+        #[serde(default)]
+        scope: Scope,
+    },
 }
 
 // ---------------------------------------------------------------------------------------------

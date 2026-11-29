@@ -1,0 +1,98 @@
+diff -ruN a/src/window/a11y/debug.rs b/src/window/a11y/debug.rs
+--- a/src/window/a11y/debug.rs
++++ b/src/window/a11y/debug.rs
+@@ -96,6 +96,11 @@
+         self.last_node_info = node_info.clone();
+     }
+ 
++    /// GPC: the update [`Self::capture`] retained.
++    pub(crate) fn last_tree_update(&self) -> Option<&TreeUpdate> {
++        self.last_tree_update.as_ref()
++    }
++
+     /// Serialize the last tree update to a readable JSON string. Node ids are
+     /// replaced with short ephemeral ids (`a`, `b`, ..., `z`, `aa`, ...).
+     pub(crate) fn to_json(&self) -> Option<String> {
+diff -ruN a/src/window/a11y.rs b/src/window/a11y.rs
+--- a/src/window/a11y.rs
++++ b/src/window/a11y.rs
+@@ -145,6 +145,10 @@
+     /// At the end of the frame, we re-call [`Self::sync_active_flag`] to
+     /// determine whether we should actually send the finished [`TreeUpdate`].
+     active_this_frame: bool,
++    /// GPC: an in-process client (an agent bridge, a headless host) is reading
++    /// the tree, so it is built every frame whether or not a platform adapter
++    /// is active. See [`crate::Window::set_a11y_in_process_client`].
++    in_process_client: bool,
+     pub(crate) nodes: A11yNodeBuilder,
+     pub(crate) focus_ids: FxHashMap<NodeId, FocusId>,
+     pub(crate) node_bounds: FxHashMap<NodeId, Bounds<Pixels>>,
+@@ -173,6 +177,7 @@
+             force_disabled,
+             active_flag,
+             active_this_frame: false,
++            in_process_client: false,
+             nodes: A11yNodeBuilder::new(),
+             focus_ids: FxHashMap::default(),
+             node_bounds: FxHashMap::default(),
+@@ -210,7 +215,9 @@
+     /// See the docs for [`Self::active_flag`] and [`Self::active_this_frame`]
+     /// for more commentary.
+     pub(crate) fn sync_active_flag(&mut self) {
+-        self.active_this_frame = self.is_enabled() && self.active_flag.load(Ordering::SeqCst);
++        // GPC: an in-process client counts as an attached client.
++        self.active_this_frame = self.is_enabled()
++            && (self.in_process_client || self.active_flag.load(Ordering::SeqCst));
+     }
+ 
+     pub(crate) fn is_enabled(&self) -> bool {
+@@ -297,6 +304,16 @@
+     pub(crate) fn debug_tree_json(&self) -> Option<String> {
+         self.debug.to_json()
+     }
++
++    /// GPC: see [`crate::Window::set_a11y_in_process_client`].
++    pub(crate) fn set_in_process_client(&mut self, attached: bool) {
++        self.in_process_client = attached;
++    }
++
++    /// GPC: the tree of the last frame drawn while active.
++    pub(crate) fn last_tree_update(&self) -> Option<&TreeUpdate> {
++        self.debug.last_tree_update()
++    }
+ }
+ 
+ /// Builder API for synthetic children. See the docs for
+diff -ruN a/src/window.rs b/src/window.rs
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -7552,6 +7552,29 @@
+         self.a11y.debug_tree_json()
+     }
+ 
++    /// GPC: attach or detach an in-process accessibility client. While one is
++    /// attached the accessibility tree is built every frame, as it is while a
++    /// screen reader is connected, and [`Self::is_a11y_active`] is true.
++    /// Has no effect when accessibility is disabled for the application.
++    pub fn set_a11y_in_process_client(&mut self, attached: bool) {
++        self.a11y.set_in_process_client(attached);
++        self.refresh();
++    }
++
++    /// GPC: the accessibility tree of the last frame drawn while a client was
++    /// attached; `None` before the first such frame.
++    pub fn a11y_tree_update(&self) -> Option<&accesskit::TreeUpdate> {
++        self.a11y.last_tree_update()
++    }
++
++    /// GPC: perform an accessibility action as a platform adapter delivers
++    /// one: the node's `on_a11y_action` listeners, else the built-in handling
++    /// of `Click`, `Focus` and `Blur`.
++    #[cfg(not(target_family = "wasm"))]
++    pub fn dispatch_a11y_action(&mut self, request: accesskit::ActionRequest, cx: &mut App) {
++        self.handle_a11y_action(request, cx);
++    }
++
+     /// Register a listener for an accessibility action on a specific node.
+     /// The listener will be called when a screen reader requests the given
+     /// action on the node identified by `node_id`.

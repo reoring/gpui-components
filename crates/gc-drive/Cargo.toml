@@ -1,0 +1,20 @@
+[package]
+name = "gc-drive"
+description = "The driver: reads a GPUI window's accessibility tree as a snapshot and delivers steps to it. Linked by an application, not copied."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gc-contract.workspace = true
+gpui-kit.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The bridge waits for a window's next frame through it; the version GPUI already brings into
+# Cargo.lock.
+async-channel = "2.5"
+
+# Window tests mount real controls in GPUI's headless application.
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

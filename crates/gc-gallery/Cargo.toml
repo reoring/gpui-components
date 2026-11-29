@@ -19,3 +19,9 @@ clap.workspace = true
 serde_json.workspace = true
 # Nearest showcase ids for an unknown id; the version clap already brings into Cargo.lock.
 strsim = "0.11"
+
+# `gpc-gallery <id> --drive` lets an agent read and operate the window (docs/DESIGN.md §19).
+# Unix only, as the transport is; never part of the wasm site.
+[target.'cfg(unix)'.dependencies]
+gc-drive.workspace = true
+gc-drive-socket = { workspace = true, features = ["server"] }

@@ -1,0 +1,19 @@
+[package]
+name = "gc-drive-headless"
+description = "The off-screen Drive host and the whole CLI of `gpc snapshot` and `gpc act`: a showcase mounted without a display, or a running application over the transport."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gc-contract.workspace = true
+gc-drive.workspace = true
+gc-drive-socket.workspace = true
+gc-render.workspace = true
+gc-showcase = { workspace = true, features = ["headless"] }
+gc-themes = { workspace = true, features = ["fonts"] }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+strsim = "0.11"

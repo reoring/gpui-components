@@ -1,0 +1,20 @@
+[package]
+name = "gpc-drive"
+description = "The external `gpc snapshot` and `gpc act` commands: the off-screen Drive host wired to the gallery's showcases."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "gpc-snapshot"
+path = "src/bin/gpc-snapshot.rs"
+
+[[bin]]
+name = "gpc-act"
+path = "src/bin/gpc-act.rs"
+
+[dependencies]
+gc-drive-headless.workspace = true
+gc-gallery.workspace = true
+gc-themes = { workspace = true, features = ["fonts"] }

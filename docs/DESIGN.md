@@ -857,12 +857,11 @@ already writes them with one vocabulary and dotted ids, and needs no second one 
 
 ### 19.3 Wire contract (additions to `gc-contract`, append-only)
 
-`ResponseType`: `snapshot`, `act`.
+`ResponseType`: `snapshot`, `act`, `surface.list` (the windows of a running application).
 
 ```jsonc
 // snapshot
 { "surface": { "kind": "showcase", "id": "settings-page", "title": "Settings page", "width": 960, "height": 640 },
-  "frame": 3,
   "focus": "n1f0c",                       // ref of the focused node, when one has the focus
   "root": {
     "ref": "n0", "role": "window", "name": "Settings page",
@@ -889,7 +888,8 @@ already writes them with one vocabulary and dotted ids, and needs no second one 
   `scrollIntoView`.
 - `issues` is what the tree itself shows to be undrivable: `unnamed` (a node that offers
   `press` or `setValue` and has no name), `duplicateId` (one `id` on two nodes), `inert` (a
-  control role that offers no action). A snapshot is therefore also an accessibility check.
+  control role that offers no action and is not disabled). A snapshot is therefore also an
+  accessibility check.
 - A step is `{ "do": <kind>, … }`:
 
   | `do` | Fields | Does |
@@ -898,7 +898,7 @@ already writes them with one vocabulary and dotted ids, and needs no second one 
   | `setValue` | `target`, `value` (string or number) | Replaces the value. |
   | `key` | `keys` (GPUI syntax, `secondary-` allowed, a sequence separated by spaces) | Keystrokes to the focus. |
   | `type` | `text` | Text to the focus, as an input method commits it. |
-  | `click` | `target`, `button?` (`left`), `count?` (1), `modifiers?` | A pointer press and release at the node's centre. |
+  | `click` | `target`, `button?` (`left`), `count?` (1), `modifiers?` (GPUI syntax: `shift`, `secondary-shift`) | A pointer press and release at the node's centre. |
   | `hover` | `target` | Moves the pointer there. |
   | `scroll` | `target`, `dx`, `dy` | A wheel event over the node. |
   | `drag` | `from`, `to` (targets) | Press at one centre, move, release at the other. |
@@ -916,9 +916,10 @@ already writes them with one vocabulary and dotted ids, and needs no second one 
   `ErrorEnvelope` whose message starts with the step's index; steps before it stay done.
 - A request to a running application is one of `{ "op": "surfaces" }`,
   `{ "op": "snapshot", "surface"?, "scope"? }` and `{ "op": "act", "surface"?, "steps", "scope"? }`,
-  one JSON document per line; the answer is the `Envelope` or `ErrorEnvelope` the command would
-  print. `scope` is `{ "within"?: <target>, "interactive"?: bool }`: the subtree to return, and
-  whether to leave out nodes that offer no action and name nothing.
+  one JSON document per line; the answer is one line, the `Envelope` or `ErrorEnvelope` the
+  command would print (`gc_drive::answer_line`). `scope` is
+  `{ "within"?: <target>, "interactive"?: bool }`: the subtree to return, and whether to leave
+  out nodes that offer no action and name nothing.
 
 What a snapshot returns is text from the page and can be something a person wrote. Command
 descriptions and tool descriptions say to treat it as data. The Kit does not publish the value
@@ -955,7 +956,7 @@ several steps, and `--render` gives the picture of the state the steps left.
 | `crates/gc-render` | Gains `Session`: open a showcase off screen with a theme, draw until quiet, give the window to a caller, read back a PNG. `render` becomes open, settle, capture. Nothing else changes. | as today |
 | `crates/gc-drive-headless` (new) | The off-screen host and the two commands' whole CLI: `snapshot_main_with(registry, themes)`, `act_main_with(registry, themes)`, their `describe()`. Without `--app` it uses a `Session`; with it, the transport's client. | `gc-drive`, `gc-render`, `gc-drive-socket` |
 | `crates/gpc-drive` (new; two binaries, `gpc-snapshot` and `gpc-act`, each one line as `gpc-render`'s) | Names the registry: `gc_gallery::all`. | `gc-drive-headless`, `gc-gallery`, `gc-themes` |
-| `crates/gc-drive-socket` (new) | The first transport. Server: a Unix socket `<runtime dir>/gpc/<app-id>.<pid>.sock` (mode 0600; `$XDG_RUNTIME_DIR`, else the user's temporary directory), one thread that reads lines and hands each request to the `Bridge` through a channel. Client: finds the sockets of an app id, sends one request, returns the answer. | `gc-contract`; the server half also `gc-drive` |
+| `crates/gc-drive-socket` (new) | The first transport. Server (feature `server`): a Unix socket `<socket dir>/<app-id>.<pid>.sock` (mode 0600), one thread that reads a line and hands the request to the `Bridge` on the foreground thread, one request at a time. Client: finds the sockets of an app id, sends one request, returns the answer. The socket directory is `$XDG_RUNTIME_DIR/gpc`, else `gpc-<uid>` in the temporary directory; it is the user's alone (0700), and neither half uses one that belongs to someone else or that others can enter: a socket found there would otherwise be trusted as the application. | `gc-contract`; the server half also `gc-drive` |
 
 ```
 gpc-snapshot, gpc-act ──> gc-drive-headless ──> gc-render [Session] ──> gc-showcase
@@ -967,32 +968,51 @@ an application ──> gc-drive [Bridge, Policy] <── gc-drive-socket [server
 Contracts the slices honour:
 
 ```rust
-// gc-drive
-pub struct Driver { /* the attached window's client */ }
+// gc-drive (authoritative: crates/gc-drive/src/{lib,driver,policy,bridge,answer}.rs)
+pub struct Driver { /* the attached window's client and its policy */ }
 impl Driver {
     /// Marks an in-process client on the window, so the next frame builds the tree.
-    pub fn attach(window: &mut Window) -> Result<Driver, GpcError>;      // ERR_DRIVE_UNAVAILABLE
+    pub fn attach(window: &mut Window, policy: Rc<dyn Policy>) -> Result<Driver, GpcError>;   // ERR_DRIVE_UNAVAILABLE
     /// The last drawn frame. The host draws before it calls this.
     pub fn snapshot(&self, surface: &SurfaceInfo, scope: &Scope, window: &Window) -> Result<SnapshotData, GpcError>;
-    /// Resolves, asks `policy`, delivers. Draws nothing.
-    pub fn perform(&self, step: &Step, policy: &dyn Policy, window: &mut Window, cx: &mut App) -> Result<Performed, GpcError>;
+    /// Resolves, asks the policy at phase 0, delivers the step's `phase`-th move. Draws nothing.
+    pub fn perform(&mut self, step: &Step, phase: u32, surface: &SurfaceInfo, window: &mut Window, cx: &mut App) -> Result<Next, GpcError>;
+    /// The addressed node, read after the window settled.
+    pub fn outcome(&self, index: usize, step: &Step, node: Option<&str>, window: &Window) -> StepOutcome;
     pub fn detach(self, window: &mut Window);
 }
+/// What the host does next: draw and call `perform` with the next phase (a `click` or a `drag`
+/// needs a frame between its moves); let time pass and draw; or draw, the step is done.
+pub enum Next { Again, Wait(Duration), Done { node: Option<String> } }
 pub trait Policy {
     fn read(&self, surface: &SurfaceInfo) -> Decision;
     fn step(&self, surface: &SurfaceInfo, step: &Step, node: Option<&Node>) -> Decision;   // Allow | Deny(reason)
 }
 pub struct AllowAll;        // showcases, test instances
-pub struct ReadOnly;        // snapshots, no step
+pub struct ReadOnly;        // snapshots, `wait` and `expect`; nothing is delivered
 /// For an application: answers one request. Finds the window, attaches, and after each step
 /// waits for the window's next frame before it goes on.
-pub struct Bridge { /* policy, app id */ }
-impl Bridge { pub async fn handle(&self, request: Request, cx: &mut AsyncApp) -> Response; }
+pub struct Bridge { /* app id, policy */ }
+impl Bridge {
+    pub fn new(app_id: impl Into<String>, policy: impl Policy + 'static) -> Bridge;
+    pub async fn handle(&self, request: DriveRequest, cx: &mut AsyncApp) -> Result<DriveAnswer, GpcError>;
+}
+pub enum DriveAnswer { Surfaces(SurfaceListData), Snapshot(SnapshotData), Act(ActData) }
+pub fn answer_line(answer: Result<DriveAnswer, GpcError>) -> String;
+
+// gc-drive-socket (authoritative: crates/gc-drive-socket/src/lib.rs)
+/// `app` is `<app-id>` or `<app-id>.<pid>`; returns the answer's line.
+pub fn request(app: &str, request: &DriveRequest) -> Result<String, GpcError>;   // ERR_UNKNOWN_SURFACE
+#[cfg(feature = "server")]
+pub fn serve(bridge: gc_drive::Bridge, cx: &mut App) -> Result<Serving, GpcError>;   // drop `Serving` to stop
 
 // gc-render
 pub struct Session { /* HeadlessAppContext, window */ }
 impl Session {
+    /// Without a renderer: reading and operating a showcase needs no GPU adapter.
     pub fn open(showcase: &Showcase, theme: ThemeChoice, pack: &RenderPack<'_>) -> Result<Session, GpcError>;
+    /// With one, for `capture`. GPUI fixes a headless window's renderer when the window opens.
+    pub fn open_for_capture(showcase: &Showcase, theme: ThemeChoice, pack: &RenderPack<'_>) -> Result<Session, GpcError>;   // ERR_RENDER_UNAVAILABLE
     pub fn settle(&mut self) -> Result<(), GpcError>;                    // ERR_NOT_SETTLED / ERR_RENDER_FAILED
     pub fn advance(&mut self, by: Duration);
     pub fn update<R>(&mut self, f: impl FnOnce(&mut Window, &mut App) -> R) -> Result<R, GpcError>;
@@ -1000,11 +1020,11 @@ impl Session {
 }
 ```
 
-The loop is the host's and is the same sentence in both: for each step, `perform`, then draw
-until quiet; after the last, `snapshot`. Off screen "draw until quiet" is `Session::settle`; in
-an application it is the window's next frame. A transport other than the socket (a tool of an
-application's own MCP server, a named pipe on Windows) is another adapter over
-`Bridge::handle` and changes nothing above.
+The loop is the host's and is the same sentence in both: for each step, `perform` and draw
+until quiet, again while it answers `Again`; after the last, `snapshot`. Off screen "draw until
+quiet" is `Session::settle`; in an application it is the window's next frame. A transport other
+than the socket (a tool of an application's own MCP server, a named pipe on Windows) is another
+adapter over `Bridge::handle` and `answer_line` and changes nothing above.
 
 ### 19.6 An application that lets an agent in
 
@@ -1019,11 +1039,12 @@ gpui-pre = { git = "https://github.com/reoring/gpui-components", rev = "…" }  
 ```rust
 // once, at start, only when the person or the test harness asked for it
 let bridge = gc_drive::Bridge::new("amethyst", policy);
-gc_drive_socket::serve(bridge, cx)?;
+let serving = gc_drive_socket::serve(bridge, cx)?;   // keep it; dropping it stops listening
 ```
 
 - It is off unless the application starts it; there is no listener on the network, and the
-  socket is the user's own.
+  socket is the user's own. Any process of the same user can connect: the policy, not the
+  socket, is what limits an agent.
 - The policy is the application's. `ReadOnly` lets an agent look. An application that lets an
   agent act decides per step from the node (`id`, role) and the step: amethyst's `editor`
   `setValue` already asks its own permission check, and stays the place that does.
@@ -1037,19 +1058,37 @@ gc_drive_socket::serve(bridge, cx)?;
 
 ### 19.7 Slices
 
-Prerequisite, by the primary, in one commit: `vendor/gpui-pre` with the patch file and the
-script, the root `[patch]`, the `gc-contract` types and codes of §19.3, and empty crates with
-the signatures of §19.5.
+Prerequisite, by the primary, in one commit (done on `x/drive`): `vendor/gpui-pre` with the
+patch file and the script, the root `[patch]`, the `gc-contract` types and codes of §19.3, and
+the new crates with the signatures of §19.5 and no bodies. All manifests and `Cargo.lock` stay
+the primary's: a slice that needs a dependency asks.
 
 | Slice | Owns | Result |
 |---|---|---|
-| D1 driver | `crates/gc-drive/**` except `Bridge` | `attach`, `snapshot`, `perform`, `Policy`, issues. Tree reading, target resolution and issues are pure functions over a `TreeUpdate` and are tested without a window. |
-| D2 off-screen host | `crates/gc-render/**` (`Session`), `crates/gc-drive-headless/**` | `gpc snapshot <showcase>` and `gpc act <showcase>` end to end, with `--render`. `gpc render` draws the same bytes as before. |
-| D3 application | `Bridge` in `crates/gc-drive`, `crates/gc-drive-socket/**`, `--app` in `gc-drive-headless` | `gpc-gallery <showcase> --drive` serves its window; `gpc snapshot --app gpc-gallery` and `gpc act --app gpc-gallery` reach it under Xvfb on the build VM. |
+| D1 driver | `crates/gc-drive/**` except `bridge.rs` | `attach`, `snapshot`, `perform`, `outcome`, issues. Tree reading, target resolution and issues are pure functions over a `TreeUpdate` and are tested without a window. |
+| D2 off-screen host | `crates/gc-render/**` (`Session`), `crates/gc-drive-headless/**` | `gpc snapshot <showcase>` and `gpc act <showcase>` end to end, with `--render`, and `--app` through `gc_drive_socket::request`. `gpc render` draws the same bytes as before. |
+| D3 application | `crates/gc-drive/src/bridge.rs`, `crates/gc-drive-socket/**`, `crates/gc-gallery/src/bin/gpc-gallery.rs` | `gpc-gallery <showcase> --drive` serves its window; `gpc snapshot --app gpc-gallery` and `gpc act --app gpc-gallery` reach it under Xvfb on the build VM. |
 | D4 amethyst | `/workspace/amethyst` (its own record) | A setting that starts the bridge with amethyst's policy; `gpc snapshot --app amethyst` reads the window `agent-desktop` reads today, on Linux as well. After D3. |
 | D5 checks and guide | `scripts/check-drive.sh`, `crates/gc-gallery/drives/**`, `docs/guide/05-drive.md` | Every showcase gives a snapshot; its issues are listed, not yet a failure. Step files with `expect` for the templates replace what §12 checked by hand. After D2. |
 
-D1 and D2's `Session` start together; D2's commands and D3 need D1.
+D1, D2 and D3 start together against the signatures; the commands and the bridge work end to
+end once D1's bodies are in.
+
+Built on `x/drive` (2026-11-29): the prerequisite and D1–D3. `scripts/check-drive.sh` runs both
+halves end to end on the build VM (the application half under `xvfb-run`): a snapshot, an
+outline, five steps with `expect` between them against `switch-states`, the same against
+`gpc-gallery switch-states --drive` over the socket, state kept from one request to the next,
+and the two error paths. What it found that the design did not say:
+
+- GPUI fixes a headless window's renderer when the window opens, so `Session` has two
+  constructors; a snapshot's text and bounds are the same with and without a renderer.
+- In a running window, GPUI runs `on_next_frame` callbacks before it draws. The bridge
+  therefore waits for the callback after a forced draw; that one frame holds whatever a
+  handler changed synchronously, not what a task it spawned changes later. A step followed by
+  `wait` or `expect` on the same request is how a caller covers that. A window that draws no
+  frame within five seconds (minimised, occluded on some platforms) answers `ERR_NOT_SETTLED`.
+- On Linux a GPUI window reports an empty title, so a `surface.list` names windows by id only.
+- Not yet built: D4 (amethyst), and D5's sweep of every showcase, step files and guide.
 
 ### 19.8 Deviations and open points
 
