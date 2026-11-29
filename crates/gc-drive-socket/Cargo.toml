@@ -1,0 +1,19 @@
+[package]
+name = "gc-drive-socket"
+description = "The first Drive transport: a Unix socket per running application. The client half needs no GPUI; an application enables `server`."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# The half an application links: listens, and hands each request to its `gc_drive::Bridge`.
+server = ["dep:gc-drive", "dep:async-channel"]
+
+[dependencies]
+gc-contract.workspace = true
+serde_json.workspace = true
+gc-drive = { workspace = true, optional = true }
+# Requests cross from the socket's thread to the application's foreground task through it; the
+# version GPUI already brings into Cargo.lock.
+async-channel = { version = "2.5", optional = true }

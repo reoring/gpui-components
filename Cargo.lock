@@ -2117,6 +2117,7 @@ name = "gc-contract"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2124,11 +2125,50 @@ name = "gc-docs"
 version = "0.1.0"
 
 [[package]]
+name = "gc-drive"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "gc-contract",
+ "gpui-kit",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "gc-drive-headless"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "gc-contract",
+ "gc-drive",
+ "gc-drive-socket",
+ "gc-render",
+ "gc-showcase",
+ "gc-themes",
+ "serde",
+ "serde_json",
+ "strsim",
+]
+
+[[package]]
+name = "gc-drive-socket"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "gc-contract",
+ "gc-drive",
+ "serde_json",
+]
+
+[[package]]
 name = "gc-gallery"
 version = "0.1.0"
 dependencies = [
  "clap",
  "gc-contract",
+ "gc-drive",
+ "gc-drive-socket",
  "gc-showcase",
  "gc-templates",
  "gc-terminal",
@@ -2360,6 +2400,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2c4ee00b289aba7a9e5306d57c2d05499b2e5dc427f84ac708bd2c090212cf3e"
 dependencies = [
  "gl_generator",
+]
+
+[[package]]
+name = "gpc-drive"
+version = "0.1.0"
+dependencies = [
+ "gc-drive-headless",
+ "gc-gallery",
+ "gc-themes",
 ]
 
 [[package]]
@@ -2858,8 +2907,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre"
 version = "0.3.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab22c23c1304a0b3f34f64568f59a4ce2abbfab3727273a90c66b37924d31089"
 dependencies = [
  "accesskit",
  "anyhow",

@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# The vendored GPUI is a dependency, not a member: its own examples and benches stay out.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,10 +14,14 @@ publish = false
 # internal crates (add an entry here when a crate is created; see docs/DESIGN.md §4)
 gc-contract = { path = "crates/gc-contract" }
 gc-showcase = { path = "crates/gc-showcase" }
+gc-drive = { path = "crates/gc-drive" }
+gc-drive-headless = { path = "crates/gc-drive-headless" }
+gc-drive-socket = { path = "crates/gc-drive-socket" }
 gc-docs = { path = "crates/gc-docs" }
 gc-gallery = { path = "crates/gc-gallery" }
 gc-templates = { path = "crates/gc-templates" }
 gc-terminal = { path = "crates/gc-terminal" }
+gc-render = { path = "crates/gc-render" }
 gc-themes = { path = "crates/gc-themes" }
 gc-viewer = { path = "crates/gc-viewer" }
 
@@ -26,3 +32,8 @@ clap = { version = "4", features = ["derive"] }
 # GPUI Kit pins its own GPUI snapshot (`gpui-pre =0.3.14`) and re-exports it as `gpui_kit::*`.
 # Never add a separate `gpui` dependency. Same version as /workspace/amethyst.
 gpui-kit = "=0.11.0"
+
+# GPUI with the in-process accessibility client `gc-drive` reads (docs/DESIGN.md §19):
+# the release the Kit pins plus `vendor/gpui-pre.patch`. `scripts/vendor-gpui.sh` rebuilds it.
+[patch.crates-io]
+gpui-pre = { path = "vendor/gpui-pre" }
