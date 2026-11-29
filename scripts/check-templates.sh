@@ -15,7 +15,7 @@ command -v jq >/dev/null
 "$runner" -- cargo build -p gc-cli
 
 mkdir -p "$scratch/src"
-libc_pin=$(awk '/^libc = / { print; count++ } END { if (count != 1) exit 1 }' crates/gc-showcase/Cargo.toml)
+kit_pin=$(awk '/^gpui-kit = / { print; count++ } END { if (count != 1) exit 1 }' Cargo.toml)
 cat > "$scratch/Cargo.toml" <<EOF
 [package]
 name = "template-check"
@@ -26,8 +26,7 @@ publish = false
 [workspace]
 
 [dependencies]
-gpui-kit = "=0.8.0"
-$libc_pin
+$kit_pin
 EOF
 cp Cargo.lock "$scratch/Cargo.lock"
 gpc="$root/target/debug/gpc"

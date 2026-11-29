@@ -5,7 +5,7 @@ single-file templates, and themes, all reachable from one CLI that people and co
 the same way.
 
 > **Status: prototype.** `gpc` and the `gc-*` crate names are working names. Nothing is published:
-> you build the tools from this repository. Everything targets GPUI Kit `=0.8.0`.
+> you build the tools from this repository. Everything targets GPUI Kit `=0.11.0`.
 
 ## Quick start with AI
 
@@ -52,9 +52,7 @@ An application needs GPUI Kit and nothing from this repository:
 
 ```toml
 [dependencies]
-gpui-kit = "=0.8.0"
-# A dependency of GPUI (xattr 0.2.3) does not compile with libc 0.2.190 or later.
-libc = ">=0.2.182, <=0.2.189"
+gpui-kit = "=0.11.0"
 ```
 
 GPUI Kit re-exports GPUI: import everything as `gpui_kit::…` and never add a separate `gpui`
@@ -276,7 +274,7 @@ code, suggestions?}` with exit code 1, or 2 when the arguments were not understo
 
 | | Count | Notes |
 |---|---|---|
-| Components catalogued | 173 | 160 elements and 13 views of GPUI Kit 0.8.0, derived from rustdoc |
+| Components catalogued | 174 | 161 elements and 13 views of GPUI Kit 0.11.0, derived from rustdoc |
 | Components with a showcase | 65 | Variants and states, live in the viewer |
 | Showcases | 140 | Each renders off screen in light and dark |
 | Templates | 32 | Each builds against `gpui-kit` alone |

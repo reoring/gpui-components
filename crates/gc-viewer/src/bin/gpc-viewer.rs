@@ -122,6 +122,7 @@ fn open(theme: ThemeArg, thumbnails: PathBuf) -> Result<(), GpcError> {
 
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(
+                    None,
                     size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)),
                     cx,
                 )),

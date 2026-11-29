@@ -28,7 +28,8 @@ const COMMANDS: [(&str, &str, &str); 13] = [
     ("Navigate", "Go to line", "secondary-k secondary-g"),
 ];
 
-fn shortcuts() -> Vec<Shortcut> {
+fn shortcuts(cx: &App) -> Vec<Shortcut> {
+    let os = cx.platform_info().os;
     COMMANDS
         .iter()
         .map(|&(group, title, keys)| Shortcut {
@@ -36,7 +37,7 @@ fn shortcuts() -> Vec<Shortcut> {
             title: title.into(),
             keys: keys
                 .split_whitespace()
-                .map(|key| Keystroke::parse(key).expect("fixture keystroke"))
+                .map(|key| Keystroke::parse_with_os(key, os).expect("fixture keystroke"))
                 .collect(),
         })
         .collect()
@@ -51,7 +52,7 @@ struct ShortcutsPageDemo {
 
 impl ShortcutsPageDemo {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let page = cx.new(|cx| ShortcutsPage::new(shortcuts(), window, cx));
+        let page = cx.new(|cx| ShortcutsPage::new(shortcuts(cx), window, cx));
         let _events = cx.subscribe(&page, |this, _, event: &ShortcutsPageEvent, cx| {
             let ShortcutsPageEvent::Chosen(ix) = event;
             this.chosen = Some(COMMANDS[*ix].1.into());

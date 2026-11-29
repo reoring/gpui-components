@@ -98,7 +98,9 @@ pub fn derive_catalog(json: &str, extra_json: &[&str]) -> Result<Catalog, GpcErr
                 continue;
             }
             match path.path.last().map(String::as_str) {
-                Some("IntoElement" | "RenderOnce") => {
+                // GPUI 0.3.14 gives every `Element` its `IntoElement` through a blanket impl,
+                // so a type that implements `Element` itself has no concrete `IntoElement`.
+                Some("IntoElement" | "RenderOnce" | "Element") => {
                     kind = Some(ComponentKind::Element);
                     break;
                 }

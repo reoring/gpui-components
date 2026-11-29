@@ -2,7 +2,7 @@
 
 Run these entry points from any directory; relative arguments are repository-relative.
 Use the Mac for cold/heavy work, the VM for fast incremental work and Linux-specific rendering.
-Both always use `--locked`: never regenerate `Cargo.lock` (`libc <= 0.2.189`). Select packages
+Both always use `--locked`: never regenerate `Cargo.lock` outside a Kit upgrade. Select packages
 explicitly; `--workspace`, `--all`, `clean` and `update` are refused. Do not combine windowed
 and headless GPUI hosts in one Cargo invocation (feature unification; DESIGN.md §7).
 

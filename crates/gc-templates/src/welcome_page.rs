@@ -69,13 +69,14 @@ const CARD_MIN_WIDTH: f32 = 160.;
 const ROW_TEXT_MIN_WIDTH: f32 = 240.;
 const HEADING_ICON_SIZE: f32 = 40.;
 
-/// Bind Finish Setup's key. Call once at startup.
+/// Bind Finish Setup's key: Cmd+Enter on macOS, Ctrl+Enter elsewhere. Call once at startup.
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new(
-        "secondary-enter",
-        FinishSetup,
-        Some(KEY_CONTEXT),
-    )]);
+    let keys = if cx.platform_info().is_mac() {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    };
+    cx.bind_keys([KeyBinding::new(keys, FinishSetup, Some(KEY_CONTEXT))]);
 }
 
 /// Everything the page shows.

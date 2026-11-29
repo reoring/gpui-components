@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 pub const API_VERSION: u32 = 1;
 
 /// The GPUI Kit release the catalog and the showcases are built against.
-pub const KIT_VERSION: &str = "0.8.0";
+pub const KIT_VERSION: &str = "0.11.0";
 
 /// Process exit codes shared by every command.
 pub mod exit {

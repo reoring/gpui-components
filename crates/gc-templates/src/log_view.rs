@@ -101,10 +101,10 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, ClickEvent, ClipboardItem, Context, Div, Entity,
     EventEmitter, FocusHandle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _,
     IntoElement, KeyDownEvent, Keystroke, ListHorizontalSizingBehavior, MouseButton,
-    MouseDownEvent, ParentElement as _, Pixels, Point, Render, Role, ScrollStrategy, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
-    UniformListDecoration, UniformListScrollHandle, WeakEntity, Window, div, point, px, rems,
-    uniform_list,
+    MouseDownEvent, OperatingSystem, ParentElement as _, Pixels, Point, Render, Role,
+    ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    StyledText, Subscription, UniformListDecoration, UniformListScrollHandle, WeakEntity, Window,
+    div, point, px, rems, uniform_list,
 };
 
 /// The room between the region's edges and the text of the bar and of the lines, in rems.
@@ -615,11 +615,16 @@ pub enum KeyCommand {
     Latest,
 }
 
-/// The command of a key pressed in the lines. Copy and Find take the platform's secondary
-/// modifier (Ctrl, Cmd on macOS) alone; the others take no modifier.
-pub fn key_command(keystroke: &Keystroke) -> Option<KeyCommand> {
+/// The command of a key pressed in the lines. Copy and Find take the secondary modifier of
+/// `os` (Ctrl, Cmd on macOS) alone; the others take no modifier.
+pub fn key_command(keystroke: &Keystroke, os: OperatingSystem) -> Option<KeyCommand> {
     let modifiers = &keystroke.modifiers;
-    let secondary = modifiers.secondary() && modifiers.number_of_modifiers() == 1;
+    let held = if os == OperatingSystem::Mac {
+        modifiers.platform
+    } else {
+        modifiers.control
+    };
+    let secondary = held && modifiers.number_of_modifiers() == 1;
     match keystroke.key.as_str() {
         "c" if secondary => Some(KeyCommand::Copy),
         "f" if secondary => Some(KeyCommand::Find),
@@ -1111,7 +1116,7 @@ impl LogView {
     }
 
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(command) = key_command(&event.keystroke) else {
+        let Some(command) = key_command(&event.keystroke, cx.platform_info().os) else {
             return;
         };
         if command == KeyCommand::ClearSelection && self.selection.is_none() {
@@ -1455,7 +1460,7 @@ mod tests {
     // Not `super::*`: the glob would bring in GPUI's `test` attribute in place of the built-in one.
     use std::cell::Cell;
 
-    use gpui_kit::{Keystroke, SharedString};
+    use gpui_kit::{Keystroke, OperatingSystem, SharedString};
 
     use super::{
         AnsiColor, FollowStep, KeyCommand, LineSelection, LogLine, LogMark, LogSource, MarkKind,
@@ -1701,15 +1706,22 @@ mod tests {
 
     #[test]
     fn copy_and_find_take_the_secondary_modifier_alone() {
-        let key = |text: &str| key_command(&Keystroke::parse(text).unwrap());
-        assert_eq!(key("secondary-c"), Some(KeyCommand::Copy));
-        assert_eq!(key("secondary-f"), Some(KeyCommand::Find));
-        assert_eq!(key("secondary-shift-c"), None);
-        assert_eq!(key("c"), None);
-        assert_eq!(key("end"), Some(KeyCommand::Latest));
-        assert_eq!(key("shift-end"), None);
-        assert_eq!(key("escape"), Some(KeyCommand::ClearSelection));
-        assert_eq!(key("pageup"), Some(KeyCommand::PageUp));
+        for os in [OperatingSystem::Linux, OperatingSystem::Mac] {
+            let key = |text: &str| key_command(&Keystroke::parse_with_os(text, os).unwrap(), os);
+            assert_eq!(key("secondary-c"), Some(KeyCommand::Copy));
+            assert_eq!(key("secondary-f"), Some(KeyCommand::Find));
+            assert_eq!(key("secondary-shift-c"), None);
+            assert_eq!(key("c"), None);
+            assert_eq!(key("end"), Some(KeyCommand::Latest));
+            assert_eq!(key("shift-end"), None);
+            assert_eq!(key("escape"), Some(KeyCommand::ClearSelection));
+            assert_eq!(key("pageup"), Some(KeyCommand::PageUp));
+        }
+        // The other platform's modifier is not the secondary one.
+        let ctrl_c = Keystroke::parse("ctrl-c").unwrap();
+        assert_eq!(key_command(&ctrl_c, OperatingSystem::Mac), None);
+        let cmd_c = Keystroke::parse("cmd-c").unwrap();
+        assert_eq!(key_command(&cmd_c, OperatingSystem::Linux), None);
     }
 
     /// `len` numbered lines; counts the lines read.

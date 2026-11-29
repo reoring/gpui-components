@@ -24,7 +24,8 @@ const COMMANDS: [(&str, &str, &str); 9] = [
 ];
 const QUERY: &str = "tab";
 
-fn shortcuts() -> Vec<Shortcut> {
+fn shortcuts(cx: &App) -> Vec<Shortcut> {
+    let os = cx.platform_info().os;
     COMMANDS
         .iter()
         .map(|&(group, title, keys)| Shortcut {
@@ -32,7 +33,7 @@ fn shortcuts() -> Vec<Shortcut> {
             title: title.into(),
             keys: keys
                 .split_whitespace()
-                .map(|key| Keystroke::parse(key).expect("fixture keystroke"))
+                .map(|key| Keystroke::parse_with_os(key, os).expect("fixture keystroke"))
                 .collect(),
         })
         .collect()
@@ -48,7 +49,7 @@ struct ShortcutsPageFilteredDemo {
 impl ShortcutsPageFilteredDemo {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let page = cx.new(|cx| {
-            let mut page = ShortcutsPage::new(shortcuts(), window, cx);
+            let mut page = ShortcutsPage::new(shortcuts(cx), window, cx);
             page.set_query(QUERY, window, cx);
             page
         });

@@ -149,6 +149,7 @@ fn open(showcase: Showcase, theme: ThemeArg) -> Result<(), GpcError> {
             let (width, height) = showcase.size;
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(
+                    None,
                     size(px(width as f32), px(height as f32)),
                     cx,
                 )),

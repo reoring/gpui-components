@@ -6,8 +6,8 @@ Status: prototype. Worktree `/workspace/wip/gpui-components`, branch `main`.
 
 Bring the outer layers of Meta's Astryx design system (https://astryx.atmeta.com) to GPUI: the
 agent-facing CLI, compile-checked examples, and page templates. The components themselves are
-GPUI Kit's (`gpui-kit = "=0.8.0"`, the release `/workspace/amethyst` uses); this repository never
-reimplements one.
+GPUI Kit's (`gpui-kit = "=0.11.0"`, the release `/workspace/amethyst` uses; §18); this repository
+never reimplements one.
 
 The prototype answers two questions:
 
@@ -55,15 +55,13 @@ not depend on each other.
 `Showcase { id, title, subject, size, source, build }`, `Subject`, `Showcase::meta()`,
 `type Registry = fn() -> Vec<Showcase>`, `stage(cx) -> Div`, and the re-export
 `gc_showcase::gpui_kit`. Every crate that needs GPUI imports it through that re-export; only
-`gc-showcase` names the `gpui-kit` dependency (and carries the `libc` pin it needs).
+`gc-showcase` names the `gpui-kit` dependency.
 
-Feature `gc-showcase/headless` turns on `test-support` of the GPUI snapshot crates (`gpui-pre`,
-`gpui-pre-platform`, both `=0.3.9`), which is what makes GPUI compile `HeadlessAppContext`,
-`Window::render_to_image` and `gpui_kit::platform::current_headless_renderer`. Only off-screen
-hosts enable it. It is **not** `gpui-kit/test-support`: that feature names
-`gpui-fast?/test-support`, Cargo's lockfile resolver treats the weak feature as a hard edge, and
-the `gpui-fast` tree's `=` pins (cocoa, unicode-properties) then conflict with the `gpui-pre` tree.
-Consequence: `gpui_kit::test` (the Kit's UI-test helpers) is not available in this workspace.
+Feature `gc-showcase/headless` is `gpui-kit/test-support`, which is what makes GPUI compile
+`HeadlessAppContext`, `Window::render_to_image` and
+`gpui_kit::platform::current_headless_renderer`. Only off-screen hosts enable it. (Until Kit
+0.11.0 the feature was switched on directly on `gpui-pre` and `gpui-pre-platform`, because the
+Kit's feature did not resolve; §18.)
 
 ### 3.3 External command protocol
 
@@ -131,9 +129,11 @@ Derivation rules (`gc-catalog`):
 
 - A **component** is a public struct of `gpui_component`, reachable through a public path, with a
   non-blanket implementation of GPUI's `IntoElement` (this includes `#[derive(IntoElement)]`),
-  `RenderOnce` or `Render`. `kind` is `element` when it implements `IntoElement` or `RenderOnce`
-  and `view` when it implements only `Render` (a stateful view held as `Entity<T>`:
-  `PopupMenu`, `Notification`). The first rule, `IntoElement` alone, left those views out.
+  `RenderOnce`, `Element` or `Render`. `kind` is `element` when it implements `IntoElement`,
+  `RenderOnce` or `Element`, and `view` when it implements only `Render` (a stateful view held
+  as `Entity<T>`: `PopupMenu`, `Notification`). The first rule, `IntoElement` alone, left those
+  views out; `Element` was added for GPUI 0.3.14, whose blanket `IntoElement` for every
+  `Element` leaves `TextView` and `ContextMenu` without an implementation of their own.
   The rule is structural, so it also admits implementation-facing types (`Caret`, `WindowBorder`);
   no name list filters them.
 - `path` is the shortest public path, written through the facade: `gpui_component::x::Y` →
@@ -224,8 +224,8 @@ size. It follows §3.3, so `gpc gallery <id>` works.
   `SERIALIZE_VM_TESTS_TARGET=local`. All slices share `target/`; build only your own package
   (`-p <crate>`).
 - Kit sources as compiled: `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/`
-  (`gpui-kit-0.8.0`, `gpui-component-0.8.0`, `gpui-base-0.8.0`, `gpui-pre-0.3.9`,
-  `gpui-pre-platform-0.3.9`, `gpui-pre-wgpu-0.3.9`). Kit usage in a real app:
+  (`gpui-kit-0.11.0`, `gpui-component-0.11.0`, `gpui-base-0.11.0`, `gpui-pre-0.3.14`,
+  `gpui-pre-platform-0.3.14`, `gpui-pre-wgpu-0.3.14`). Kit usage in a real app:
   `/workspace/amethyst/crates/amethyst-gpui/src/` (read-only).
 
 ## 7. Deviations and open points
@@ -760,3 +760,317 @@ needs another crate cannot be a template (rule 1) and is a crate an application 
 - Not verified: none of the new showcases was exercised in a browser as §12 did (a click, a
   drag, the wheel, typing in the terminal); they were drawn in the Taillamp theme, light and
   dark, and in two other themes, and looked at.
+
+## 18. GPUI Kit 0.11.0 (2026-11-29)
+
+`gpui-kit` goes from `=0.8.0` to `=0.11.0` (GPUI `gpui-pre` 0.3.9 → 0.3.14), together with
+`/workspace/amethyst`, so the accessibility work of §19 starts from the Kit's current tree.
+
+What the release changed for this repository:
+
+- **The host OS is a run-time fact.** `Keystroke::parse` takes a `&'static str` and no longer
+  understands `secondary-`; `KeyBinding::new("secondary-…")` compiles and panics.
+  `Keystroke::parse_with_os(source, cx.platform_info().os)` and `KeyBinding::load(…, cx)`
+  resolve it, and `Modifiers::secondary` takes the `App`. Templates that parse a chord take the
+  OS as an argument (`log_view::key_command`, `app_shell`'s key hint), so their pure logic still
+  has tests for both spellings; `welcome_page::bind_keys` and the `tooltip-triggers`, `kbd-keys`
+  and `shortcuts-page` showcases ask the `App`.
+- **Every `Element` is an `IntoElement` through a blanket impl**, so `TextView` and `ContextMenu`
+  lost the implementation the catalog found them by. The rule of §5 A gained `Element`. The
+  catalog has 174 components (161 `element`, 13 `view`): the 173 of 0.8.0 and `SpeechIndicator`.
+- `gpui-kit/test-support` resolves, so `gc-showcase/headless` is that feature (§3.2), and the
+  tree no longer pulls `xattr`, so the `libc <= 0.2.189` pin is gone.
+- `WindowBounds::centered` takes the display first; `ScrollWheelEvent` and `on_scroll_wheel`
+  are `ScrollEvent` and `on_scroll`.
+
+What was looked at: every showcase (154) was drawn off screen with both releases and compared.
+94 are the same bytes. Of the 60 that differ, one was a defect and is fixed: a vertical `Slider`
+in a column of content height has no height since the layout engine changed (taffy 0.13 →
+0.15: `flex_1` in an unsized column), so `slider-values` gives it `flex_none`. The others are
+the releases' own changes:
+
+- text breaks after `/` and `-` instead of before them or inside a word (UAX #14 line breaking),
+  which moves the lines under a wrapped title in `detail-panel`, `connection-list`,
+  `property-sheet` and `qa-thread`;
+- `Separator::label` is centred (reported in §12);
+- `live-table`'s own line under a row runs between the insets of the whole table, not of the
+  columns' width;
+- a `ProgressCircle`'s arc ends round, and dialogs, charts and tables differ by anti-aliasing
+  only (no pixel differs by more than 16 levels).
+
+Not verified: the wasm site was built, not opened, so whether the Enter-twice defect of §12 is
+still in `gpui-pre-web` 0.3.14 is unknown and `WebRoot`'s remedy stays; no showcase was
+exercised by hand; dark mode and the theme packs were not compared.
+
+A worktree that shares `target/` with a checkout on another Kit release can link the other's
+unit: Cargo names a workspace crate's artifacts by its path inside the workspace, and a source
+file older than the artifact counts as fresh. `gpc-render` built in the 0.8.0 checkout during
+this upgrade answered `kit: 0.11.0` from the upgraded `gc-contract`. Give a worktree its own
+`target/` while it is on a different release.
+
+## 19. Drive: reading and operating a window (design, 2026-11-29)
+
+Goal: an agent reads what a GPUI window offers and operates it by meaning, without pixels and
+without the person's pointer. It is the third thing a command can do with a showcase (find,
+see, **use**), and the first thing this repository offers an application at run time: the same
+contract reaches a showcase mounted off screen and a running application that lets it in
+(`/workspace/amethyst` is the first). The idea is UI SDK's "connect an agent"
+(https://ui-sdk.dev/docs/agents/connect-an-agent: `snapshot`, `act`); its "behaviours" layer is
+not part of this design.
+
+Status: design. Nothing of this section is built except the proof in §19.1.
+
+### 19.1 What it rests on (proved 2026-11-27, `out/ax-poc`, Kit 0.11.0)
+
+- GPUI already builds the tree: AccessKit nodes from every element with an id and a role, with
+  name, value, state, bounds and the actions it accepts. It builds it only while a platform
+  adapter is active. A headless window has no adapter (`is_a11y_active() == false`,
+  `debug_a11y_tree_json() == None`), and on wasm the code is compiled out.
+- 36 added lines in `gpui-pre` (three public functions on `Window`: attach an in-process
+  client, read the last frame's `TreeUpdate`, deliver an `ActionRequest` as an adapter does)
+  make the tree available to code in the same process. With them a headless window gave seven
+  nodes for a form of five controls, and `Click` on a `Switch`, a Kit `Button` and a plain
+  `div` with a role, and `SetValue` on an `Input`, each changed the application's own state.
+- Pointer and key input need nothing new: `Window::dispatch_event` and
+  `Window::dispatch_keystroke` are public without `test-support`, and a node carries its bounds.
+- The Kit's own test queries (`gpui_kit::test`) see only elements that called
+  `.test_support()`: the Kit's controls, not a template's `div().role(…)`. They need
+  `test-support`. The contract therefore reads AccessKit and nothing else.
+
+### 19.2 Domain model
+
+| Entity | Owner | Meaning | Invariants |
+|---|---|---|---|
+| **Surface** | its host | One window whose meaning can be read: a showcase mounted off screen, or a window of a running application. | Has an id unique in its host, a title and a size. Offers a tree only on a native target with accessibility enabled. |
+| **Node** | the application, through GPUI (`role`, `aria_*`, `accessibility_id`) and the Kit | One control or piece of text as assistive technology sees it. | Derived from one AccessKit node; nothing here writes one. `ref` is stable while the element keeps its GPUI identity, and means nothing in another process. `id` is the author's `accessibility_id`, unique in a surface. |
+| **Snapshot** | `gc-drive` | The nodes of one drawn frame, as a tree, with the focus. | Immutable. Never older than the last step. |
+| **Target** | the caller | How a step names a node: by `ref`, by `id`, or by `name` with an optional `role`; optionally `within` another target. | Resolves to exactly one node or fails; never to the first of several. |
+| **Step** | the caller | One thing to do. *Semantic*: an action the node offers (`press`, `focus`, `setValue`, `increment`, `decrement`, `expand`, `collapse`, `scrollIntoView`). *Input*: what a hand does (`key`, `type`, `click`, `hover`, `scroll`, `drag`). *Control*: `wait`, `expect`. | A semantic step is refused unless the node lists the action. Steps run in order; the first failure stops the run and earlier steps stay done. |
+| **Policy** | the surface's host | Says whether a step may run on a surface. | Asked before every step, with the resolved node. Read access and each step class are separate grants. An application grants nothing by default. |
+| **Driver** | `gc-drive` | Reads a snapshot, resolves a target, asks the policy, delivers the step. | Knows no showcase, no transport, no frame loop. |
+| **Host** (§2) | `gc-drive-headless`, an application | Owns the window and its frames: it lets the driver deliver a step, draws until the window is quiet, then lets the driver read. | The headless host mounts a fresh showcase per command; nothing survives the process. |
+| **Transport** | `gc-drive-socket` (first) | Carries a request to the driver of a running application and the answer back. | Carries the wire contract unchanged. Off unless the application starts it. |
+
+Vocabulary: Host, Showcase and Command are §2's. A Node's `role`, `name` and `id` are
+AccessKit's role, label and author id; `/workspace/amethyst/crates/amethyst-gpui/src/ax.rs`
+already writes them with one vocabulary and dotted ids, and needs no second one for this.
+
+### 19.3 Wire contract (additions to `gc-contract`, append-only)
+
+`ResponseType`: `snapshot`, `act`.
+
+```jsonc
+// snapshot
+{ "surface": { "kind": "showcase", "id": "settings-page", "title": "Settings page", "width": 960, "height": 640 },
+  "frame": 3,
+  "focus": "n1f0c",                       // ref of the focused node, when one has the focus
+  "root": {
+    "ref": "n0", "role": "window", "name": "Settings page",
+    "children": [
+      { "ref": "n1f0c", "role": "textInput", "name": "Project name", "id": "settings.name",
+        "value": "Apollo", "actions": ["focus", "setValue"], "bounds": [24, 80, 320, 32] },
+      { "ref": "n88a1", "role": "switch", "name": "Wi-Fi", "toggled": "false",
+        "actions": ["press", "focus"], "bounds": [24, 128, 96, 24] } ] },
+  "issues": [ { "code": "unnamed", "ref": "n7c2e", "message": "button offers press but has no name" } ] }
+
+// act
+{ "surface": { … },
+  "steps": [ { "do": "setValue", "node": { "ref": "n1f0c", "role": "textInput", "name": "Project name", "value": "Atlas", … } } ],
+  "snapshot": { … },                      // the surface after the last step, same shape and scope as snapshot
+  "render": { … } }                       // `RenderData`, only when a picture was asked for
+```
+
+- `role` is AccessKit's role name in lower camel case; the set is open. `name`, `id`, `value`,
+  `description`, `placeholder`, `toggled` (`true` / `false` / `mixed`), `selected`, `expanded`,
+  `disabled`, `numeric { value, min, max, step }`, `level`, `bounds` (`[x, y, width, height]` in
+  logical pixels) and `children` are present only when the node has them.
+- `actions` is a closed, append-only set: `press` (AccessKit `Click`: the control's own
+  action), `focus`, `setValue`, `increment`, `decrement`, `expand`, `collapse`,
+  `scrollIntoView`.
+- `issues` is what the tree itself shows to be undrivable: `unnamed` (a node that offers
+  `press` or `setValue` and has no name), `duplicateId` (one `id` on two nodes), `inert` (a
+  control role that offers no action). A snapshot is therefore also an accessibility check.
+- A step is `{ "do": <kind>, … }`:
+
+  | `do` | Fields | Does |
+  |---|---|---|
+  | `press` `focus` `increment` `decrement` `expand` `collapse` `scrollIntoView` | `target` | Delivers that action to the node. |
+  | `setValue` | `target`, `value` (string or number) | Replaces the value. |
+  | `key` | `keys` (GPUI syntax, `secondary-` allowed, a sequence separated by spaces) | Keystrokes to the focus. |
+  | `type` | `text` | Text to the focus, as an input method commits it. |
+  | `click` | `target`, `button?` (`left`), `count?` (1), `modifiers?` | A pointer press and release at the node's centre. |
+  | `hover` | `target` | Moves the pointer there. |
+  | `scroll` | `target`, `dx`, `dy` | A wheel event over the node. |
+  | `drag` | `from`, `to` (targets) | Press at one centre, move, release at the other. |
+  | `wait` | `ms` | Lets time pass (simulated off screen): a tooltip's delay, a debounce. |
+  | `expect` | `target`, then any of `absent`, `name`, `value`, `toggled`, `selected`, `expanded`, `disabled`, `focused` | Fails unless the node reads so. A file of steps that ends in `expect` is a replayable check. |
+
+- A target is `{ "ref": … }`, `{ "id": … }` or `{ "name": …, "role"?: … }`, each with an optional
+  `"within": <target>`. A name matches exactly, or failing that without regard to case.
+- `ErrorCode`: `ERR_DRIVE_UNAVAILABLE` (the surface has no tree: accessibility is off, or the
+  target is wasm), `ERR_UNKNOWN_SURFACE` (no application answers, or it has no such window),
+  `ERR_TARGET_NOT_FOUND`, `ERR_TARGET_AMBIGUOUS` (suggestions are the candidates),
+  `ERR_ACTION_UNSUPPORTED` (suggestions are the actions the node does offer),
+  `ERR_ACTION_DENIED` (the policy; the message is its reason), `ERR_EXPECTATION_FAILED` (the
+  message says what was read), `ERR_NOT_SETTLED` (the window kept drawing). A failed step is an
+  `ErrorEnvelope` whose message starts with the step's index; steps before it stay done.
+- A request to a running application is one of `{ "op": "surfaces" }`,
+  `{ "op": "snapshot", "surface"?, "scope"? }` and `{ "op": "act", "surface"?, "steps", "scope"? }`,
+  one JSON document per line; the answer is the `Envelope` or `ErrorEnvelope` the command would
+  print. `scope` is `{ "within"?: <target>, "interactive"?: bool }`: the subtree to return, and
+  whether to leave out nodes that offer no action and name nothing.
+
+What a snapshot returns is text from the page and can be something a person wrote. Command
+descriptions and tool descriptions say to treat it as data. The Kit does not publish the value
+of a password field.
+
+### 19.4 The commands
+
+Two external commands (§3.3), so `gpc` stays free of GPUI and `gpc manifest` finds them:
+
+- `gpc snapshot <showcase> [--theme light|dark] [--pack <id>] [--within <target>] [--interactive] [--json]`
+- `gpc act <showcase> (--step <json>)… | --steps <file|-> [--render <png>] [--theme …] [--pack …] [--within …] [--interactive] [--json]`
+- Either takes `--app <app-id> [--window <id>]` in place of `<showcase>` and then talks to a
+  running application over the transport; `gpc snapshot --app <app-id> --list` lists its
+  windows. `--theme`, `--pack` and `--render` belong to a showcase only.
+
+Without `--json` a snapshot is an outline, one node per line, which is what an agent greps:
+
+```
+window "Settings page"
+  textInput "Project name" #settings.name = "Apollo" [focus setValue] @n1f0c
+  switch "Wi-Fi" off [press focus] @n88a1
+```
+
+Off screen every command starts from the showcase's first frame, so a flow is one `act` with
+several steps, and `--render` gives the picture of the state the steps left.
+
+### 19.5 Crates and ownership
+
+| Path | Contents | Depends on |
+|---|---|---|
+| `vendor/gpui-pre/**`, `vendor/gpui-pre.patch`, `scripts/vendor-gpui.sh` | `gpui-pre` as published, plus the additions of §19.1 marked `GPC:`. The patch file is the record; the script fetches the release the Kit pins, applies the patch and fails when it does not apply. Root `Cargo.toml`: `[patch.crates-io] gpui-pre = { path = "vendor/gpui-pre" }`. | — |
+| `crates/gc-contract` | §19.3. | — |
+| `crates/gc-drive` (new; the second crate an application links, after `gc-terminal`) | The driver: `TreeUpdate` → `SnapshotData`, issues, target resolution, `Policy`, delivery of one step; and `Bridge`, which answers a request against the windows of a running application on its foreground thread. The only code that calls the three added functions. | `gc-contract`, `gpui-kit` |
+| `crates/gc-render` | Gains `Session`: open a showcase off screen with a theme, draw until quiet, give the window to a caller, read back a PNG. `render` becomes open, settle, capture. Nothing else changes. | as today |
+| `crates/gc-drive-headless` (new) | The off-screen host and the two commands' whole CLI: `snapshot_main_with(registry, themes)`, `act_main_with(registry, themes)`, their `describe()`. Without `--app` it uses a `Session`; with it, the transport's client. | `gc-drive`, `gc-render`, `gc-drive-socket` |
+| `crates/gpc-drive` (new; two binaries, `gpc-snapshot` and `gpc-act`, each one line as `gpc-render`'s) | Names the registry: `gc_gallery::all`. | `gc-drive-headless`, `gc-gallery`, `gc-themes` |
+| `crates/gc-drive-socket` (new) | The first transport. Server: a Unix socket `<runtime dir>/gpc/<app-id>.<pid>.sock` (mode 0600; `$XDG_RUNTIME_DIR`, else the user's temporary directory), one thread that reads lines and hands each request to the `Bridge` through a channel. Client: finds the sockets of an app id, sends one request, returns the answer. | `gc-contract`; the server half also `gc-drive` |
+
+```
+gpc-snapshot, gpc-act ──> gc-drive-headless ──> gc-render [Session] ──> gc-showcase
+                                            ├─> gc-drive ──> gc-contract, gpui-kit (patched gpui-pre)
+                                            └─> gc-drive-socket [client]
+an application ──> gc-drive [Bridge, Policy] <── gc-drive-socket [server]
+```
+
+Contracts the slices honour:
+
+```rust
+// gc-drive
+pub struct Driver { /* the attached window's client */ }
+impl Driver {
+    /// Marks an in-process client on the window, so the next frame builds the tree.
+    pub fn attach(window: &mut Window) -> Result<Driver, GpcError>;      // ERR_DRIVE_UNAVAILABLE
+    /// The last drawn frame. The host draws before it calls this.
+    pub fn snapshot(&self, surface: &SurfaceInfo, scope: &Scope, window: &Window) -> Result<SnapshotData, GpcError>;
+    /// Resolves, asks `policy`, delivers. Draws nothing.
+    pub fn perform(&self, step: &Step, policy: &dyn Policy, window: &mut Window, cx: &mut App) -> Result<Performed, GpcError>;
+    pub fn detach(self, window: &mut Window);
+}
+pub trait Policy {
+    fn read(&self, surface: &SurfaceInfo) -> Decision;
+    fn step(&self, surface: &SurfaceInfo, step: &Step, node: Option<&Node>) -> Decision;   // Allow | Deny(reason)
+}
+pub struct AllowAll;        // showcases, test instances
+pub struct ReadOnly;        // snapshots, no step
+/// For an application: answers one request. Finds the window, attaches, and after each step
+/// waits for the window's next frame before it goes on.
+pub struct Bridge { /* policy, app id */ }
+impl Bridge { pub async fn handle(&self, request: Request, cx: &mut AsyncApp) -> Response; }
+
+// gc-render
+pub struct Session { /* HeadlessAppContext, window */ }
+impl Session {
+    pub fn open(showcase: &Showcase, theme: ThemeChoice, pack: &RenderPack<'_>) -> Result<Session, GpcError>;
+    pub fn settle(&mut self) -> Result<(), GpcError>;                    // ERR_NOT_SETTLED / ERR_RENDER_FAILED
+    pub fn advance(&mut self, by: Duration);
+    pub fn update<R>(&mut self, f: impl FnOnce(&mut Window, &mut App) -> R) -> Result<R, GpcError>;
+    pub fn capture(&mut self, out: &Path) -> Result<RenderData, GpcError>;
+}
+```
+
+The loop is the host's and is the same sentence in both: for each step, `perform`, then draw
+until quiet; after the last, `snapshot`. Off screen "draw until quiet" is `Session::settle`; in
+an application it is the window's next frame. A transport other than the socket (a tool of an
+application's own MCP server, a named pipe on Windows) is another adapter over
+`Bridge::handle` and changes nothing above.
+
+### 19.6 An application that lets an agent in
+
+```toml
+[dependencies]
+gc-drive = { git = "https://github.com/reoring/gpui-components", rev = "…" }
+gc-drive-socket = { git = "https://github.com/reoring/gpui-components", rev = "…" }
+[patch.crates-io]
+gpui-pre = { git = "https://github.com/reoring/gpui-components", rev = "…" }   # same rev
+```
+
+```rust
+// once, at start, only when the person or the test harness asked for it
+let bridge = gc_drive::Bridge::new("amethyst", policy);
+gc_drive_socket::serve(bridge, cx)?;
+```
+
+- It is off unless the application starts it; there is no listener on the network, and the
+  socket is the user's own.
+- The policy is the application's. `ReadOnly` lets an agent look. An application that lets an
+  agent act decides per step from the node (`id`, role) and the step: amethyst's `editor`
+  `setValue` already asks its own permission check, and stays the place that does.
+- The tree is built only while a client is attached, so an application pays for it only while
+  it is being driven; values that cost by their size stay gated on `Window::is_a11y_active`.
+- Input steps (`key`, `click`, …) reach the application's window, not the person's pointer or
+  keyboard, but they do move hover and focus inside the window. They are their own grant.
+- An application that writes its tree as amethyst does (`ax.rs`: every control a node with a
+  name and a dotted id, every key-only action a stand-in control) needs nothing more; one that
+  does not finds out from `issues`.
+
+### 19.7 Slices
+
+Prerequisite, by the primary, in one commit: `vendor/gpui-pre` with the patch file and the
+script, the root `[patch]`, the `gc-contract` types and codes of §19.3, and empty crates with
+the signatures of §19.5.
+
+| Slice | Owns | Result |
+|---|---|---|
+| D1 driver | `crates/gc-drive/**` except `Bridge` | `attach`, `snapshot`, `perform`, `Policy`, issues. Tree reading, target resolution and issues are pure functions over a `TreeUpdate` and are tested without a window. |
+| D2 off-screen host | `crates/gc-render/**` (`Session`), `crates/gc-drive-headless/**` | `gpc snapshot <showcase>` and `gpc act <showcase>` end to end, with `--render`. `gpc render` draws the same bytes as before. |
+| D3 application | `Bridge` in `crates/gc-drive`, `crates/gc-drive-socket/**`, `--app` in `gc-drive-headless` | `gpc-gallery <showcase> --drive` serves its window; `gpc snapshot --app gpc-gallery` and `gpc act --app gpc-gallery` reach it under Xvfb on the build VM. |
+| D4 amethyst | `/workspace/amethyst` (its own record) | A setting that starts the bridge with amethyst's policy; `gpc snapshot --app amethyst` reads the window `agent-desktop` reads today, on Linux as well. After D3. |
+| D5 checks and guide | `scripts/check-drive.sh`, `crates/gc-gallery/drives/**`, `docs/guide/05-drive.md` | Every showcase gives a snapshot; its issues are listed, not yet a failure. Step files with `expect` for the templates replace what §12 checked by hand. After D2. |
+
+D1 and D2's `Session` start together; D2's commands and D3 need D1.
+
+### 19.8 Deviations and open points
+
+- §1 listed accessibility-tree dumps and an MCP server as non-goals of the prototype. The first
+  is this section. The second still is: an application's own MCP server can offer
+  `Bridge::handle` as tools.
+- The repository now vendors a GPUI crate. The cost is one script run per Kit upgrade and a
+  rebuild of everything GPUI. The additions are to be proposed upstream, with the report
+  beside the patch (`vendor/UPSTREAM-in-process-a11y-client.md`; the crate names
+  zed-industries/zed as its repository; who accepts a change to `gpui-pre` is not yet known).
+  When a release has an equivalent, `vendor/` goes and only `gc-drive`'s three calls change.
+- A template still imports `std` and `gpui_kit` only (§9 rule 1): nothing a template uses is
+  in the additions.
+- The web site cannot be driven: GPUI builds no tree on wasm.
+- A row a virtual list does not draw has no node. `scroll` reaches it by hand; a way to ask a
+  list for what it holds (UI SDK's `query`) needs a port per list component and is not designed.
+- `Policy` answers at once. An application that wants a person to confirm a step shows its
+  own dialog and denies meanwhile; a pending answer is not in the contract.
+- Windows has no transport yet (a named-pipe adapter).
+- A handler cannot tell an agent's step from a person's. UI SDK passes `source: "agent"`; here
+  the policy sits in front of the step instead.
+- `ref`s are AccessKit node ids, hashes of GPUI's element path. They are the same from one run
+  of a showcase to the next only as long as GPUI allocates entity ids in the same order; step
+  files name nodes by `id` or `name`.
