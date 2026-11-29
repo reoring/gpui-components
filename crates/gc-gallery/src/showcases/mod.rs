@@ -115,6 +115,7 @@ pub mod progress_circle_values;
 pub mod progress_values;
 pub mod property_sheet;
 pub mod property_sheet_minimal;
+pub mod property_sheet_values;
 pub mod qa_thread;
 pub mod qa_thread_sources;
 pub mod qa_thread_working;
