@@ -11,7 +11,9 @@ use gc_showcase::gpui_kit::{
     Styled as _, Window, div,
 };
 use gc_showcase::{Showcase, Subject, stage};
-use gc_templates::review_dialog::{Change, Line, Review, ReviewChoice, open_review_dialog};
+use gc_templates::review_dialog::{
+    Change, Line, Review, ReviewChoice, ReviewEvent, open_review_dialog,
+};
 
 struct ReviewUnavailableDemo {
     focus: FocusHandle,
@@ -28,6 +30,7 @@ impl ReviewUnavailableDemo {
         let review = Review {
             title: "Change Deployment web in shop".into(),
             action: "Pause rollout".into(),
+            inputs: vec![],
             change: Change::Unavailable {
                 reason: "The cluster does not offer a dry run of this change, so what it would \
                          do cannot be shown."
@@ -44,7 +47,10 @@ impl ReviewUnavailableDemo {
             destructive: false,
         };
         let view = cx.entity().downgrade();
-        open_review_dialog(review, window, cx, move |choice, _, cx| {
+        open_review_dialog(review, window, cx, move |event, _, cx| {
+            let ReviewEvent::Answer(choice) = event else {
+                return;
+            };
             view.update(cx, |this, cx| {
                 this.answer = Some(choice);
                 cx.notify();

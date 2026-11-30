@@ -1,0 +1,124 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "name": "A whole number from 0 to 10000.",
+      "role": "alert"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Scale",
+      "role": "button"
+    },
+    "disabled": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Replicas",
+      "role": "textInput"
+    },
+    "focused": true,
+    "value": "20000"
+  },
+  {
+    "do": "key",
+    "keys": "enter"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Deployment in shop · 3 replicas",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
+    "do": "key",
+    "keys": "secondary-a"
+  },
+  {
+    "do": "type",
+    "text": "12"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "A whole number from 0 to 10000.",
+      "role": "alert"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "spec.replicas from 3 to 12",
+      "role": "listItem"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Scale",
+      "role": "button"
+    },
+    "disabled": false
+  },
+  {
+    "do": "type",
+    "text": "0000"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "A whole number from 0 to 10000.",
+      "role": "alert"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Scale",
+      "role": "button"
+    },
+    "disabled": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Replicas",
+      "role": "textInput"
+    },
+    "focused": true,
+    "value": "120000"
+  },
+  {
+    "do": "key",
+    "keys": "enter"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Deployment in shop · 3 replicas",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
+    "do": "key",
+    "keys": "escape"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Answered Cancel.",
+      "role": "status"
+    },
+    "absent": false
+  }
+]

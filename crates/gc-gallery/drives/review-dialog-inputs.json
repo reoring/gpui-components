@@ -1,0 +1,186 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "name": "Image",
+      "role": "textInput"
+    },
+    "focused": true
+  },
+  {
+    "do": "key",
+    "keys": "secondary-a"
+  },
+  {
+    "do": "type",
+    "text": "registry.example.com/shop/web:1.6.0"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "spec.template.spec.containers[web].image from registry.example.com/shop/web:1.5.0 to registry.example.com/shop/web:1.6.0",
+      "role": "listItem"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Image",
+      "role": "textInput"
+    },
+    "focused": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Always",
+      "role": "button",
+      "within": {
+        "name": "Pull policy",
+        "role": "group"
+      }
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Always",
+      "role": "button",
+      "within": {
+        "name": "Pull policy",
+        "role": "group"
+      }
+    },
+    "toggled": "true"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "spec.template.spec.containers[web].imagePullPolicy from IfNotPresent to Always",
+      "role": "listItem"
+    },
+    "absent": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Always",
+      "role": "button",
+      "within": {
+        "name": "Pull policy",
+        "role": "group"
+      }
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Always",
+      "role": "button",
+      "within": {
+        "name": "Pull policy",
+        "role": "group"
+      }
+    },
+    "toggled": "true"
+  },
+  {
+    "do": "focus",
+    "target": {
+      "name": "Container",
+      "role": "comboBox"
+    }
+  },
+  {
+    "do": "key",
+    "keys": "enter"
+  },
+  {
+    "do": "key",
+    "keys": "down"
+  },
+  {
+    "do": "key",
+    "keys": "enter"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Container",
+      "role": "comboBox"
+    },
+    "value": "sidecar"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "spec.template.spec.containers[sidecar].image from registry.example.com/mesh/proxy:2.3.1 to registry.example.com/shop/web:1.6.0",
+      "role": "listItem"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Image",
+      "role": "textInput"
+    },
+    "value": "registry.example.com/shop/web:1.6.0"
+  },
+  {
+    "do": "focus",
+    "target": {
+      "name": "Image",
+      "role": "textInput"
+    }
+  },
+  {
+    "do": "key",
+    "keys": "secondary-a backspace"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "An image is required.",
+      "role": "alert"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Set image",
+      "role": "button"
+    },
+    "disabled": true
+  },
+  {
+    "do": "key",
+    "keys": "enter"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Deployment in shop · 5 containers",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
+    "do": "type",
+    "text": "redis:7.4"
+  },
+  {
+    "do": "key",
+    "keys": "enter"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Answered Confirm.",
+      "role": "status"
+    },
+    "absent": false
+  }
+]

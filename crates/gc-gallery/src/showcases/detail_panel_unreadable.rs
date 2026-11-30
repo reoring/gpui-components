@@ -38,6 +38,7 @@ fn detail() -> Detail {
             label: "Open".into(),
             icon: None,
             disabled: None,
+            destructive: false,
         }],
         groups: vec![Group {
             body: Body::Fields(vec![

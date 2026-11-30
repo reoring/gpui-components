@@ -11,7 +11,7 @@ use gc_showcase::gpui_kit::{
     Styled as _, Window, div,
 };
 use gc_showcase::{Showcase, Subject, stage};
-use gc_templates::review_dialog::{Change, Review, ReviewChoice, open_review_dialog};
+use gc_templates::review_dialog::{Change, Review, ReviewChoice, ReviewEvent, open_review_dialog};
 
 struct ReviewDeleteDemo {
     focus: FocusHandle,
@@ -29,6 +29,7 @@ impl ReviewDeleteDemo {
             title: "Delete Pod web-7f9c4-x2kqp in shop".into(),
             // The title already says what was pressed.
             action: "".into(),
+            inputs: vec![],
             change: Change::Lines(vec![]),
             blocked: None,
             note: "Waits 5 seconds and can be cancelled.".into(),
@@ -36,7 +37,10 @@ impl ReviewDeleteDemo {
             destructive: true,
         };
         let view = cx.entity().downgrade();
-        open_review_dialog(review, window, cx, move |choice, _, cx| {
+        open_review_dialog(review, window, cx, move |event, _, cx| {
+            let ReviewEvent::Answer(choice) = event else {
+                return;
+            };
             view.update(cx, |this, cx| {
                 this.answer = Some(choice);
                 cx.notify();

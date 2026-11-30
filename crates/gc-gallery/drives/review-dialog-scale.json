@@ -1,0 +1,140 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "name": "Replicas",
+      "role": "textInput"
+    },
+    "focused": true,
+    "value": "5"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "spec.replicas from 3 to 5",
+      "role": "listItem"
+    },
+    "absent": false
+  },
+  {
+    "do": "key",
+    "keys": "secondary-a"
+  },
+  {
+    "do": "type",
+    "text": "7"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "spec.replicas from 3 to 7",
+      "role": "listItem"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Replicas",
+      "role": "textInput"
+    },
+    "focused": true,
+    "value": "7"
+  },
+  {
+    "do": "type",
+    "text": "2"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "spec.replicas from 3 to 72",
+      "role": "listItem"
+    },
+    "absent": false
+  },
+  {
+    "do": "key",
+    "keys": "home"
+  },
+  {
+    "do": "type",
+    "text": "1"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "spec.replicas from 3 to 172",
+      "role": "listItem"
+    },
+    "absent": false
+  },
+  {
+    "do": "type",
+    "text": "0"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Replicas",
+      "role": "textInput"
+    },
+    "focused": true,
+    "value": "1072"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "spec.replicas from 3 to 1072",
+      "role": "listItem"
+    },
+    "absent": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Increment",
+      "role": "button",
+      "within": {
+        "name": "Replicas",
+        "role": "spinButton"
+      }
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "spec.replicas from 3 to 1073",
+      "role": "listItem"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Replicas",
+      "role": "textInput"
+    },
+    "focused": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Scale",
+      "role": "button"
+    },
+    "disabled": false
+  },
+  {
+    "do": "key",
+    "keys": "enter"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Answered Confirm.",
+      "role": "status"
+    },
+    "absent": false
+  }
+]

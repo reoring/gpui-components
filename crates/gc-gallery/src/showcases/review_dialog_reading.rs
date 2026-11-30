@@ -14,7 +14,9 @@ use gc_showcase::gpui_kit::{
     Styled as _, Window, div,
 };
 use gc_showcase::{Showcase, Subject, stage};
-use gc_templates::review_dialog::{Change, Line, Review, ReviewChoice, open_review_dialog};
+use gc_templates::review_dialog::{
+    Change, Line, Review, ReviewChoice, ReviewEvent, open_review_dialog,
+};
 
 /// How long the simulated dry run takes.
 const READ_FOR: Duration = Duration::from_millis(1500);
@@ -34,6 +36,7 @@ impl ReviewReadingDemo {
         let reading = Review {
             title: "Change Deployment web in shop".into(),
             action: "Restart rollout".into(),
+            inputs: vec![],
             change: Change::Reading,
             blocked: None,
             note: "".into(),
@@ -49,7 +52,10 @@ impl ReviewReadingDemo {
             ..reading.clone()
         };
         let view = cx.entity().downgrade();
-        let open = open_review_dialog(reading, window, cx, move |choice, _, cx| {
+        let open = open_review_dialog(reading, window, cx, move |event, _, cx| {
+            let ReviewEvent::Answer(choice) = event else {
+                return;
+            };
             view.update(cx, |this, cx| {
                 this.answer = Some(choice);
                 cx.notify();

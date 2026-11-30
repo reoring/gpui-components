@@ -21,7 +21,11 @@
 //!     ],
 //!     status: Some(HeaderStatus { text: "Running · step 2 of 3".into(), tone: Tone::Positive }),
 //!     notice: None,
-//!     actions: vec![HeaderAction::new("logs", "Logs").icon(IconName::ScrollText)],
+//!     actions: vec![
+//!         HeaderAction::new("logs", "Logs").icon(IconName::ScrollText),
+//!         HeaderAction::new("shell", "Shell").disabled("Your account may not exec into pods"),
+//!         HeaderAction::new("delete", "Delete").icon(IconName::Delete).destructive(),
+//!     ],
 //! }));
 //! cx.subscribe(&header, |this, _, event: &PageHeaderEvent, cx| match event {
 //!     PageHeaderEvent::BackRequested => this.back(cx),
@@ -50,13 +54,19 @@
 //! One band across the top of the page, square, a hairline under it: Back on the left, the
 //! title beside it with the copy button, under it the meta line as a muted caption
 //! (`Job · billing · ◷ 2d4h`), then the status and the notice. Actions are small outline buttons
-//! at the right end, top-aligned with the title. A long title is cut at the end and shown whole
-//! in its tooltip and accessible name.
+//! at the right end, top-aligned with the title, in the order given. A long title is cut at the
+//! end and shown whole in its tooltip and accessible name.
+//!
+//! A destructive action ([`HeaderAction::destructive`], e.g. Delete) is the Kit's outline danger
+//! button: its word and frame in the danger colour on a faint danger tint. It is not moved or set
+//! apart; where it sits is the owner's order. A disabled action ([`HeaderAction::disabled`]) is
+//! drawn disabled, emits nothing, and shows its reason as a tooltip, which is also the button's
+//! accessible description; a destructive one that is disabled looks disabled first.
 //!
 //! # Keys
 //!
 //! Back, the copy button and the actions are Kit buttons: Tab moves through them, Enter or Space
-//! presses them.
+//! presses them. A disabled action takes no press; the pointer still shows its reason.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -129,25 +139,30 @@ pub struct HeaderNotice {
     pub tone: Tone,
 }
 
-/// One action button. Pressing it emits [`PageHeaderEvent::ActionInvoked`] with `id`.
+/// One action button. Pressing it emits [`PageHeaderEvent::ActionInvoked`] with `id`. The same
+/// fields mean the same as in `detail-panel`'s `DetailAction`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeaderAction {
     /// Unique among the header's actions.
     pub id: SharedString,
     pub label: SharedString,
     pub icon: Option<IconName>,
-    /// Drawn but not pressable, e.g. while the person lacks the permission.
-    pub disabled: bool,
+    /// Why it cannot be pressed now, one sentence, e.g. that the person lacks the permission:
+    /// drawn disabled, the reason is its tooltip and accessible description.
+    pub disabled: Option<SharedString>,
+    /// Drawn as destructive, e.g. Delete; its place among the actions stays the owner's.
+    pub destructive: bool,
 }
 
 impl HeaderAction {
-    /// An enabled action without an icon.
+    /// An enabled action without an icon, not destructive.
     pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
             icon: None,
-            disabled: false,
+            disabled: None,
+            destructive: false,
         }
     }
 
@@ -156,8 +171,14 @@ impl HeaderAction {
         self
     }
 
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
+    /// Disabled, saying why.
+    pub fn disabled(mut self, reason: impl Into<SharedString>) -> Self {
+        self.disabled = Some(reason.into());
+        self
+    }
+
+    pub fn destructive(mut self) -> Self {
+        self.destructive = true;
         self
     }
 }
@@ -338,10 +359,12 @@ impl PageHeader {
                 let id = action.id.clone();
                 Button::new(SharedString::from(format!("page-action-{}", action.id)))
                     .outline()
+                    .when(action.destructive, |button| button.danger())
                     .small()
                     .label(action.label.clone())
                     .when_some(action.icon, |button, icon| button.icon(icon))
-                    .disabled(action.disabled)
+                    .when_some(action.disabled.clone(), Button::tooltip)
+                    .disabled(action.disabled.is_some())
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(PageHeaderEvent::ActionInvoked(id.clone()));
                     }))

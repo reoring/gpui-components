@@ -28,13 +28,24 @@
 //!         label: "Open".into(),
 //!         icon: None,
 //!         disabled: None,
+//!         destructive: false,
 //!     }],
-//!     commands: vec![DetailAction {
-//!         id: "logs".into(),
-//!         label: "Logs".into(),
-//!         icon: None,
-//!         disabled: Some("Logs are not served for this job".into()),
-//!     }],
+//!     commands: vec![
+//!         DetailAction {
+//!             id: "logs".into(),
+//!             label: "Logs".into(),
+//!             icon: None,
+//!             disabled: Some("Logs are not served for this job".into()),
+//!             destructive: false,
+//!         },
+//!         DetailAction {
+//!             id: "delete".into(),
+//!             label: "Delete".into(),
+//!             icon: Some(IconName::Delete),
+//!             disabled: None,
+//!             destructive: true,
+//!         },
+//!     ],
 //!     groups: vec![Group { body: Body::Fields(fields), ..Group::default() }],
 //!     pending: true,
 //!     ..Detail::default()
@@ -91,7 +102,11 @@
 //!   label as a tooltip, one without is an outline button with its label. Commands are worded
 //!   outline buttons under the status line, an icon before the word when given, wrapping onto
 //!   more lines. A disabled one is drawn disabled, emits nothing and shows its reason as a
-//!   tooltip. The panel never performs one itself.
+//!   tooltip, which is also its accessible description. A destructive one
+//!   ([`DetailAction::destructive`], e.g. Delete) is the Kit's outline danger button, an action
+//!   with an icon too (a ghost button has no danger look): word or icon and frame in the danger
+//!   colour on a faint danger tint; disabled, it looks disabled first. It is not moved or set
+//!   apart: the order is the application's. The panel never performs one itself.
 //! - Copy: the name has a copy button in the header; a field's copy button appears while the
 //!   pointer is over its value, and every one shows while the keyboard is on a control of the
 //!   panel. It copies the value as given. Either emits [`DetailPanelEvent::Copied`] with what it
@@ -200,7 +215,8 @@ pub struct DetailNotice {
     pub tone: Tone,
 }
 
-/// An action or a command; pressing it emits [`DetailPanelEvent::Action`] with `id`.
+/// An action or a command; pressing it emits [`DetailPanelEvent::Action`] with `id`. The same
+/// fields mean the same as in `page-header`'s `HeaderAction`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DetailAction {
     /// The application's name for it, e.g. `open`; unique among the actions and commands.
@@ -210,8 +226,11 @@ pub struct DetailAction {
     pub label: SharedString,
     /// An action: draws the button as this icon alone. A command: the icon before its word.
     pub icon: Option<IconName>,
-    /// Why it cannot be pressed now: drawn disabled, the reason is its tooltip.
+    /// Why it cannot be pressed now, one sentence: drawn disabled, the reason is its tooltip
+    /// and accessible description.
     pub disabled: Option<SharedString>,
+    /// Drawn as destructive, e.g. Delete; its place among the others stays the application's.
+    pub destructive: bool,
 }
 
 /// A group of the panel: an optional heading, a body and an optional link under it.
@@ -667,15 +686,17 @@ fn command_button(command: &DetailAction, panel: &WeakEntity<DetailPanel>) -> Bu
     pressable(button, command, true, panel)
 }
 
-/// Gives `button` its tooltip ([`action_tooltip`]) and, unless `action` is disabled, a press
-/// that emits [`DetailPanelEvent::Action`].
+/// Gives `button` its destructive look, its tooltip ([`action_tooltip`]) and, unless `action` is
+/// disabled, a press that emits [`DetailPanelEvent::Action`].
 fn pressable(
     button: Button,
     action: &DetailAction,
     worded: bool,
     panel: &WeakEntity<DetailPanel>,
 ) -> Button {
-    let button = button.when_some(action_tooltip(action, worded), Button::tooltip);
+    let button = button
+        .when(action.destructive, |button| button.outline().danger())
+        .when_some(action_tooltip(action, worded), Button::tooltip);
     if action.disabled.is_some() {
         return button.disabled(true);
     }
@@ -1314,6 +1335,7 @@ mod tests {
             label: "Logs".into(),
             icon: None,
             disabled: None,
+            destructive: false,
         };
         assert_eq!(action_tooltip(&logs, true), None);
         assert_eq!(action_tooltip(&logs, false).as_deref(), Some("Logs"));

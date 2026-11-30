@@ -32,7 +32,7 @@ fn detail() -> Detail {
             text: "Retrying · attempt 3 of 5, waiting for the index lock".into(),
             tone: Tone::Warning,
         }),
-        actions: vec![DetailAction { id: "rerun".into(), label: "Rerun".into(), icon: None, disabled: None }],
+        actions: vec![DetailAction { id: "rerun".into(), label: "Rerun".into(), icon: None, disabled: None, destructive: false }],
         groups: vec![
             Group {
                 body: Body::Fields(vec![

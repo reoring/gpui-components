@@ -11,7 +11,9 @@ use gc_showcase::gpui_kit::{
     Styled as _, Window, div,
 };
 use gc_showcase::{Showcase, Subject, stage};
-use gc_templates::review_dialog::{Change, Line, Review, ReviewChoice, open_review_dialog};
+use gc_templates::review_dialog::{
+    Change, Line, Review, ReviewChoice, ReviewEvent, open_review_dialog,
+};
 
 struct ReviewBlockedDemo {
     focus: FocusHandle,
@@ -28,6 +30,7 @@ impl ReviewBlockedDemo {
         let review = Review {
             title: "Change Deployment web in shop".into(),
             action: "Scale".into(),
+            inputs: vec![],
             change: Change::Lines(vec![Line {
                 path: "spec.replicas".into(),
                 before: Some("3".into()),
@@ -39,7 +42,10 @@ impl ReviewBlockedDemo {
             destructive: false,
         };
         let view = cx.entity().downgrade();
-        open_review_dialog(review, window, cx, move |choice, _, cx| {
+        open_review_dialog(review, window, cx, move |event, _, cx| {
+            let ReviewEvent::Answer(choice) = event else {
+                return;
+            };
             view.update(cx, |this, cx| {
                 this.answer = Some(choice);
                 cx.notify();

@@ -27,6 +27,7 @@ fn action(
         label: label.into(),
         icon,
         disabled: disabled.map(SharedString::from),
+        destructive: false,
     }
 }
 

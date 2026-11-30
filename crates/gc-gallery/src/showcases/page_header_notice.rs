@@ -1,6 +1,7 @@
 //! The `page-header` block of a job that no longer exists: no status and no age, a critical
 //! notice that the page shows the job's last known state, Logs still offered and Pause drawn
-//! disabled. Back, copy and Logs are reported on the line under the page.
+//! disabled, saying why in its tooltip. Back, copy and Logs are reported on the line under the
+//! page.
 
 use gc_showcase::gpui_kit::assets::IconName;
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, v_flex};
@@ -26,7 +27,7 @@ fn header() -> Header {
             HeaderAction::new("logs", "Logs").icon(IconName::ScrollText),
             HeaderAction::new("pause", "Pause")
                 .icon(IconName::Pause)
-                .disabled(true),
+                .disabled("The job no longer exists"),
         ],
     }
 }

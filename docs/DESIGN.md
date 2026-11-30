@@ -1345,3 +1345,148 @@ it cannot show the change. `review-dialog` is a new overlay template that can.
   A theme with a much wider mono font can wrap a line that was meant to fit on one row. A
   tooltip for a value of several thousand characters can be taller than the window. The
   showcases were not driven on the web.
+
+## 24. Values in a review; actions that say why, or warn (2026-11-30)
+
+Taillamp's step 5b (its DESIGN §34 and §35) lets an operation ask for a value before it is
+confirmed (Scale: the number of replicas). It also needs a denied action in the page header to
+say why, and Delete to look destructive in the header and in the panel. Three templates change.
+Each template's manual (module docs) says the same in more detail.
+
+### 24.1 `page-header` and `detail-panel`: disabled with a reason, destructive
+
+- **API.** The two action types now have the same fields with the same meanings:
+
+  ```rust
+  pub struct HeaderAction { pub id: SharedString, pub label: SharedString, pub icon: Option<IconName>,
+      pub disabled: Option<SharedString>, pub destructive: bool }      // was `disabled: bool`
+  impl HeaderAction {
+      pub fn new(id, label) -> Self;                                   // enabled, not destructive
+      pub fn icon(self, icon: IconName) -> Self;
+      pub fn disabled(self, reason: impl Into<SharedString>) -> Self; // was `disabled(self, bool)`
+      pub fn destructive(self) -> Self;
+  }
+  pub struct DetailAction { pub id, pub label, pub icon: Option<IconName>,
+      pub disabled: Option<SharedString>, pub destructive: bool }      // `destructive` is new
+  ```
+
+  `disabled` is the reason, one sentence: the button is drawn disabled, emits nothing, and the
+  reason is its tooltip. The Kit's `Button` also makes the tooltip the button's accessible
+  description. `destructive` changes only the look.
+- **What a caller changes.** For `HeaderAction`, `.disabled(true)` becomes
+  `.disabled("why")`. `.disabled(false)` is dropped. A literal's `disabled: bool` becomes an
+  `Option<SharedString>`, and it gains `destructive: false`. For `DetailAction`, every literal
+  gains `destructive: false`.
+- **Look.** A destructive action uses the Kit's outline danger button (`.outline().danger()`):
+  the word or icon and the frame in the danger colour, on a faint danger tint. It is not the
+  filled danger button, which stays the dialog's confirming button. In `detail-panel`, a
+  destructive action that has an icon is an outline danger icon button, because a ghost button
+  has no danger look. When the button is also disabled, the Kit's disabled style for an outline
+  button applies: muted text at half opacity, with the frame and tint at half strength. It reads
+  as disabled first. Neither template moves a destructive action or sets it apart. The caller
+  decides the order.
+- **Hover.** A disabled Kit button still shows its tooltip. Driven off screen, a `hover` over the
+  disabled Shell button plus a 1.5 s wait drew the reason under it, and the snapshot read
+  `description: "Your account may not exec into pods in shop."`, `disabled: true`.
+- **Showcases.** New: `page-header-actions` (Logs, Shell disabled with a reason, Restart, Delete
+  destructive) and `detail-panel-destructive` (a node: Pin, Delete as a destructive icon, then the
+  commands Cordon, Drain destructive, and Reboot destructive and disabled). In
+  `page-header-notice`, Pause now gives its reason. That changes no pixels, because the tooltip
+  is not drawn until hovered.
+
+### 24.2 `review-dialog`: inputs
+
+- **API** (`crates/gc-templates/src/review_dialog.rs`):
+
+  ```rust
+  pub struct Review { pub title, pub action, pub inputs: Vec<ReviewInput>,      // `inputs` is new
+      pub change: Change, pub blocked, pub note, pub confirm, pub destructive }
+  pub struct ReviewInput { pub id: SharedString, pub title: SharedString, pub kind: InputKind,
+      pub text: SharedString, pub problem: Option<SharedString> }
+  pub enum InputKind { Number { min: i64, max: i64 }, Text, Choice { options: Vec<SharedString> } }
+  pub enum ReviewEvent { Answer(ReviewChoice), Edit { input: SharedString, text: SharedString } }
+  pub fn open_review_dialog(review: Review, window: &mut Window, cx: &mut App,
+      on_event: impl Fn(ReviewEvent, &mut Window, &mut App) + 'static) -> Option<OpenReview>;
+  ```
+
+  `ReviewChoice`, `Change`, `Line`, `OpenReview` and `OpenReview::show(&self, Review, &mut App)`
+  keep their shape.
+- **What a caller changes.** Every `Review` literal gains `inputs: vec![]`. The callback gets a
+  `ReviewEvent` in place of a `ReviewChoice`. `move |choice, _, cx| …` becomes
+  `move |event, _, cx| { let ReviewEvent::Answer(choice) = event else { return }; … }`, or a
+  `match` that also handles `Edit`. One callback with an enum was chosen over a second
+  callback: an application already has one place that owns the open proposal, and the
+  enum keeps the order of edits and the answer in one stream.
+- **Look.** The inputs sit in the dialog's body above the change. Each input is its title in the
+  body size, the control, then `ReviewInput::problem` in the danger colour (an alert). A number
+  is the Kit's `NumberInput` (10 rem) with its stepper. A text is an `Input` across the dialog.
+  A choice of up to `SEGMENTS` (4) options is a segmented `ToggleGroup` (single, outline);
+  with more options it is a `Select` (15 rem). Controls take the Kit's default size, the size of
+  the dialog's buttons. A dialog with inputs is `WIDTH` wide even without lines.
+- **Bounds.** The Kit's number input has no place to draw bounds, so they are not drawn. They go
+  to its state (`InputState::min`/`max`): the stepper and Up/Down stay within them, and leaving
+  the field brings a number outside them to the nearer bound. That correction is reported as an
+  edit. A person reads the bounds in the problem sentence the application words.
+- **A problem disables confirming,** as `blocked` does. `confirmable` is now: no `blocked`, not
+  `Reading`, and no input with a problem.
+- **Edits.** Every change of a control is reported as `ReviewEvent::Edit { input, text }`: each
+  keystroke and step of a field (the Kit's `InputEvent::Change`), a confirmed select option, a
+  segment click (a click on the chosen segment clears nothing and reports nothing). The dialog
+  stays open. The application answers with `show` from the callback itself: the review for the
+  new text, or one in `Reading`, or one with a problem. After an answer nothing more is reported,
+  including the clamp the number input does as the closing dialog takes its focus away.
+- **How focus survives `show`.** The dialog's entity holds the review *and* a control per input:
+  the Kit's `InputState` for a number or a text, its `SelectState` for a select, the chosen option
+  for segments. Each control also has a focus slot around it. Every frame, before drawing, the
+  dialog matches the review's inputs to its controls by id and kind (`reuse`, tested). A matched
+  control is kept untouched. `show` only replaces the review. It never writes a control's text,
+  so an echo of the edit, or an older text that arrives late, changes nothing in the field: its
+  text, caret, selection and focus stay. An input with a new id, or whose kind changed (other
+  bounds, other options), gets a new control from its `text`. A removed input's control is
+  dropped. The application cannot write a field while the dialog is open. It changes a value by
+  reopening the dialog.
+- **Keys.** The first number or text field takes the focus when the dialog opens. Without one,
+  the dialog itself takes it, as before. Tab order is the inputs in order, then Cancel, the
+  confirming button and the Kit's close button. Each segment is a stop of its own. Enter in a
+  number or text field acts as Enter on the dialog: it confirms when confirming is possible
+  (not blocked, not reading, no problem, not destructive). Enter on a segment or a select belongs
+  to that control. `enter` tells these apart (`Focused::Field`, `Focused::Choice`, tested); a
+  control's focus is read from its slot. Escape still cancels.
+- **Logic without a window**, tested: `confirmable` with problems, `enter` for a field and a
+  choice, `reuse`, `segmented`, `picked` (the option a segment click chose) and `starts_focused`,
+  six tests beside the five of §23.
+- **Showcases and flows.** `review-dialog-scale` (Replicas 0–10000, starts at 5): the page
+  answers each edit with `spec.replicas 3 → n`, a problem for a value that is not a whole number
+  in range, and `blocked: "Nothing would change."` for 3. `review-dialog-invalid` is the same page
+  opened at 20000. `review-dialog-inputs` (Set image) has Container (5 options, a select), Image
+  (a text, focused on open) and Pull policy (3 options, segments). Each has a step file:
+  - scale: select all, type `7`, then `2`. Each time the line follows and the field keeps the
+    focus. Then Home and `1`, then `0`, which gives `1072`: the caret stayed where Home put it
+    across two new reviews (a reset would have given `1720`). Increment gives 1073 with the focus
+    in the field, and Enter confirms.
+  - invalid: the alert is shown, Scale is disabled, and Enter does nothing. Type `12`: the alert
+    goes, the line appears, and Scale is enabled. Type `0000`: the alert is back, Scale is
+    disabled, and the field still has the focus with `120000`. Enter does nothing; Escape
+    cancels.
+  - inputs: type an image and the line follows. Press Always and the line for the policy
+    appears. Press Always again and it stays chosen. With the select focused, Enter, Down and
+    Enter choose `sidecar`, and the dialog stays open. Clear the image: the alert appears, the
+    button is disabled, and Enter does nothing. Type an image and Enter confirms.
+- **Unchanged.** The six earlier `review-dialog` showcases, the five of `detail-panel`, the
+  three of `page-header`, and `app-shell-detail`, `live-table-pods-beside-panel`,
+  `master-detail` and `master-detail-empty` were compared with renders from before the change:
+  72 PNGs (light and dark, with the built-in theme and with
+  `--pack-file /workspace/taillamp/themes/taillamp.json`), all byte-identical. The six earlier
+  review flows and `detail-panel` replay as before.
+- **Size.** `review_dialog.rs` has 1,197 lines, 1,002 without the tests (588 before).
+- **Found in the Kit, not worked around except where said.** A `Toggle` with a label has no
+  accessible name: the Kit names it from its tooltip only, so each segment carries its option as
+  its tooltip too (shown on hover). The `ToggleGroup`'s toolbar node offers `press` and has no
+  name; the drive sweep lists it as `unnamed`, and the group around it carries the input's title.
+  The number input's `spinButton` offers no action (`inert`, as in `number-input-states`). Its
+  inner text is named by its placeholder, so a number field's placeholder is its title. An open
+  `Select`'s options have no names (§19.9), so the flow chooses one by keys.
+- **Not verified.** No real pointer or keyboard was used, and no IME composition was tried:
+  marked text across a `show` is untested. No screen reader was used. Nothing was tried on the
+  web. An application that answers an edit later than from its callback was not tried. Until it
+  does, the dialog confirms the review it has, as its manual says.

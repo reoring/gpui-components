@@ -135,6 +135,7 @@ fn detail(message: usize) -> Detail {
             label: "Archive".into(),
             icon: Some(IconName::Archive),
             disabled: None,
+            destructive: false,
         }],
         commands: vec![
             DetailAction {
@@ -142,12 +143,14 @@ fn detail(message: usize) -> Detail {
                 label: "Reply".into(),
                 icon: None,
                 disabled: None,
+                destructive: false,
             },
             DetailAction {
                 id: "forward".into(),
                 label: "Forward".into(),
                 icon: None,
                 disabled: None,
+                destructive: false,
             },
         ],
         groups: vec![
