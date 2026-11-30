@@ -1227,25 +1227,41 @@ Without its Containers section the same page took 1.2 ms.
 
 - **Rule.** A `Body::Rows` longer than `WINDOW_FROM` (64) rows is drawn whole once. Each row's
   label and value note where they sat while they prepaint (`ElementExt::on_prepaint`), which
-  measures every row. After that a frame draws only the rows within a viewport's height above or
-  below the viewport (`rows_in`, tested). Spacers above and below them are exactly as tall as
-  the rows they replace, so the scroll range, the scrollbar and everything after the body sit
-  where they did. A body shorter than that, and every other body, is drawn as before.
+  measures every row. After that the body is a `canvas` with the measured height. While it
+  prepaints, the canvas reads the clip of that moment (`Window::content_mask`) and picks the
+  rows that reach into it (`rows_in`, tested). It lays each of them out on its own, at the body's
+  width, as a one-row `DescriptionList`, and prepaints it at its measured top, the way GPUI's
+  `list` places items (`layout_as_root`, `prepaint_at`). The scroll range, the scrollbar and
+  everything after the body sit where they did, and the rows in view are those of the frame
+  being drawn. A body shorter than that, and every other body, is drawn as before.
 - **When it draws whole again.** When the section changes (an equal section keeps its measure
-  across `set_sections`), when the window's width or the rem size changes, or when a drawn row
-  is not where it was measured (to within 0.01 px) or the body's width moved, for example when
-  the sheet switches between one and two columns. Each of these costs one frame as long as
-  before.
-- **Lag.** A frame picks its rows from where the body sat in the frame before, because the
-  scroll offset is the Kit `Scrollable`'s own. A wheel step stays inside that margin. A jump
-  of more than a viewport, such as dragging the scrollbar, shows the rows it lands on one
-  frame later: the body asks for that next frame itself.
+  across `set_sections`), when the window's width or the rem size changes, or when the sheet
+  switches between one and two columns. Each of these is known at render time and costs one
+  frame as long as before.
+- **Measured again in place.** When the body's width changes for another reason (something
+  beside the sheet changed its width), or a row lays out at another height than measured (by
+  more than 0.01 px), the canvas lays out every row on its own that frame and stacks them by
+  the measured gap (`stack`, tested). The rows in view are drawn right in that frame. The
+  height of the body, and what follows it, catch up on the next frame, which the canvas asks
+  for.
+- **First version (`ea31168`, same day).** That version picked its rows at render time, from
+  where the body sat in the frame before. A jump of more than a viewport showed blank space for
+  one frame. A scratch pixel test showed it: after a 6,000 px jump, the first frame drawn
+  differed from a whole draw at the same offset. The prepaint version passes the same test.
 - **Keys.** The copy buttons of rows outside the window are not drawn, so Tab moves past them.
-- **Measured** (Taillamp `page-object-yaml-switch`, which switches between Overview and YAML on
-  each frame; 600 frames, release): draw p99 2.4–3.3 ms over five runs, against 72–77 ms before.
-  Scrolling that Overview by 400 px per frame takes about 2.7 ms per frame and never draws the
-  body whole again. With the drawing forced to a window, Taillamp's `page-object-large` golden
-  (light and dark) renders the same bytes.
+- **Measured** in Taillamp's `page-object-yaml-switch`, which switches between Overview and
+  YAML on each frame (600 frames, release). Draw p99 was 72–77 ms before windowing, 2.4–3.3 ms
+  with the first version over five runs, and 2.2–3.5 ms with this one over five runs.
+  Scrolling that Overview took 3.1 ms at p99 with 400 px per frame and 3.2 ms with 3,000 px
+  per frame (300 frames each). The first version took 4.2 and 3.8 ms.
+- **Pixels of the first frame after a jump.** This was a scratch test that was not kept. It
+  drew a sheet with a 400-row body (rows with a line under, wrapping values, long labels, copy
+  buttons, tones) at 700 px (one column) and 1,100 px (two columns). After jumps of 300, 6,000,
+  2,500, −4,000, +100,000 (to the end), −100,000 (to the start) and 37.5 px, it captured the
+  first frame drawn after each one, with nothing settled. That frame was byte for byte the
+  frame of the same template with windowing off (`WINDOW_FROM = usize::MAX`) at the same
+  offset. One caveat: the first headless session of a process draws text slightly
+  differently from later ones, so the test warms up with one session first.
 - **Unchanged.** `property-sheet`, `property-sheet-minimal` and `property-sheet-values` render
   the same bytes as before, light and dark, with the built-in theme. None of them has a body
   long enough to be windowed, so no showcase here draws the window itself.
