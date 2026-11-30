@@ -1,0 +1,64 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "name": "spec.replicas from 3 to 5",
+      "role": "listItem"
+    },
+    "absent": false
+  },
+  {
+    "do": "key",
+    "keys": "enter"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Answered Confirm.",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Edit",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Apply",
+      "role": "button"
+    },
+    "absent": false
+  },
+  {
+    "do": "focus",
+    "target": {
+      "name": "Close",
+      "role": "button"
+    }
+  },
+  {
+    "do": "key",
+    "keys": "enter"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Answered Cancel.",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Apply",
+      "role": "button"
+    },
+    "absent": true
+  }
+]

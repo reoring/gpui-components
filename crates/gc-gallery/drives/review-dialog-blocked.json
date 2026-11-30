@@ -1,0 +1,42 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "name": "Your account may read Deployments in shop but not change them.",
+      "role": "alert"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Scale",
+      "role": "button"
+    },
+    "disabled": true
+  },
+  {
+    "do": "key",
+    "keys": "enter"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Scale",
+      "role": "button"
+    },
+    "absent": false
+  },
+  {
+    "do": "key",
+    "keys": "escape"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Answered Cancel.",
+      "role": "status"
+    },
+    "absent": false
+  }
+]

@@ -291,7 +291,8 @@ Templates by kind:
 - **Pages:** `app-shell`, `settings-page`, `settings-form`, `dashboard-page`, `data-table-page`,
   `live-table`, `kanban-board`, `master-detail`, `notification-center`, `chat-panel`,
   `sign-in-page`, `welcome-page`, `profile-page`, `shortcuts-page`, `connection-list`
-- **Overlays:** `command-palette`, `confirm-dialog`, `form-dialog`, `about-dialog`
+- **Overlays:** `command-palette`, `confirm-dialog`, `review-dialog`, `form-dialog`,
+  `about-dialog`
 - **Blocks:** `tab-strip`, `nav-list`, `find-bar`, `file-tree`, `icon-picker`,
   `empty-and-error-states`, `detail-panel`, `list-toolbar`, `page-header`, `property-sheet`,
   `theme-menu`, `code-view`, `qa-thread`

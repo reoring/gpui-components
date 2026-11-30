@@ -1,0 +1,37 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "name": "Waits 5 seconds and can be cancelled.",
+      "role": "label"
+    },
+    "absent": false
+  },
+  {
+    "do": "key",
+    "keys": "enter"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Delete",
+      "role": "button"
+    },
+    "absent": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Delete",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Answered Confirm.",
+      "role": "status"
+    },
+    "absent": false
+  }
+]

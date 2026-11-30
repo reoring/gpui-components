@@ -1,0 +1,693 @@
+//! Review dialog: a Kit dialog that shows what a change would do before it is made and asks for
+//! confirmation — a title, the change as lines of a path with its value before and after (or a
+//! state in their place: being read, unavailable), why it cannot be confirmed, a note, and Cancel
+//! beside one confirming button, primary or destructive. The answer is a plain choice.
+//!
+//! [`open_review_dialog`] opens the dialog from a [`Review`] and returns an [`OpenReview`]. The
+//! dialog holds the review in an entity and draws from it on every frame, as `form-dialog` draws
+//! from its draft. When the application learns more (the lines were read, a reason appeared) it
+//! hands the open dialog a whole new `Review` with [`OpenReview::show`], which replaces the one
+//! drawn and asks for a frame: the dialog is not reopened and the focus stays where it is. Every
+//! answer closes the dialog, gives the focus back to what had it before the dialog opened, and
+//! only then calls back. What confirming does stays with the caller. Dialogs do not stack: while
+//! another dialog is open nothing opens and the function returns `None`.
+//!
+//! # Use
+//!
+//! ```ignore
+//! let review = Review {
+//!     title: "Change Deployment web in shop".into(),
+//!     action: "Scale".into(),
+//!     change: Change::Reading,
+//!     blocked: None,
+//!     note: "".into(),
+//!     confirm: "Scale".into(),
+//!     destructive: false,
+//! };
+//! let view = cx.entity().downgrade();
+//! self.open = open_review_dialog(review.clone(), window, cx, move |choice, _, cx| {
+//!     if choice == ReviewChoice::Confirm {
+//!         view.update(cx, |this, cx| this.send(cx)).ok();
+//!     }
+//! });
+//! // Later, when the dry run answers:
+//! if let Some(open) = &self.open {
+//!     open.show(Review { change: Change::Lines(lines), ..review }, cx);
+//! }
+//! ```
+//!
+//! Open it from an event handler or a `window.defer` callback, not while the window is being
+//! built: the Kit's `Root` must already wrap the window's view (`gpui_kit::open_window` sets it
+//! up). Focus what the answer should return to before calling. `show` after the dialog has closed
+//! draws nothing; drop the handle when the choice arrives.
+//!
+//! # Look
+//!
+//! - The title, and under it in the muted body size what was pressed ([`Review::action`]).
+//! - A line is a sign, the path and the values, all in the theme's mono font: `~ spec.replicas
+//!   3 → 5` (the value before muted), `+ metadata.labels.tier web` (the sign in the success
+//!   colour) and `− spec.paused true` (the sign in the danger colour, the value struck through).
+//!   A line whose path or values do not fit their column (`stacked`) puts the path on its own row
+//!   and each value on a row under it; a value longer than `CLAMP_CHARS` characters or
+//!   `CLAMP_LINES` lines is cut to `CLAMP_LINES` lines and shows the whole value in a tooltip.
+//! - The lines sit in the Kit dialog's body, which scrolls inside the dialog once the dialog
+//!   reaches the window's height; the title, the note, the reason and the buttons stay in view.
+//!   Every line is drawn: meant for up to a few hundred lines.
+//! - [`Change::Reading`] shows a spinner and `READING` in place of the lines and disables the
+//!   confirming button: nothing is confirmed unseen. [`Change::Unavailable`] shows its reason,
+//!   then the lines under `SENT` when it has any; it can be confirmed.
+//! - `Change::Lines` without lines (a delete) has no body and is `COMPACT_WIDTH` wide: the
+//!   dialog is as compact as the `confirm-dialog` destructive confirmation.
+//! - The note, then [`Review::blocked`] in the danger colour, sit above the buttons. A reason
+//!   disables the confirming button.
+//! - Read by assistive technology: the title is a heading, the lines a list whose items read
+//!   `spec.replicas from 3 to 5` (`spoken`), the state a status, the reason an alert.
+//!
+//! # Adapt
+//!
+//! - `CANCEL`, `READING`, `SENT`, `CHANGES`, and the words a line is read with (`FROM`, `TO`,
+//!   `ADDED`, `REMOVED`); [`Review`] carries the rest of the wording.
+//! - `WIDTH` (`COMPACT_WIDTH` without a body), `PATH_WIDTH` and the characters that fit beside
+//!   it (`PATH_CHARS`, `VALUE_CHARS`): change them together.
+//! - The signs and their colours in `line_row`.
+//!
+//! # Keys
+//!
+//! - Enter confirms when the confirming button is primary and enabled. For a destructive one Enter
+//!   does nothing unless a button has the focus: a destructive change never runs by default.
+//!   With a button focused Enter activates it (the close button cancels); on a disabled
+//!   confirming button it does nothing.
+//! - Escape and the close button cancel. A click outside the dialog does nothing.
+//! - The dialog takes the focus when it opens; a new review keeps it where it is (a confirming
+//!   button that becomes disabled keeps it too); every way out returns it to what had it before.
+
+use std::cell::OnceCell;
+use std::rc::Rc;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::DialogFooter;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    App, AppContext as _, Div, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
+    ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window, div, px, rems,
+};
+
+const WIDTH: f32 = 600.;
+/// Width of a dialog without lines or a state: `confirm-dialog`'s.
+const COMPACT_WIDTH: f32 = 420.;
+/// Width of the path column of a line that fits on one row, in rems; `PATH_CHARS` characters of
+/// the mono font fit in it, and `VALUE_CHARS` beside it.
+const PATH_WIDTH: f32 = 15.;
+const PATH_CHARS: usize = 28;
+const VALUE_CHARS: usize = 28;
+/// Width of a line's sign, in rems.
+const SIGN_WIDTH: f32 = 1.;
+/// Characters the arrow between two values counts as.
+const ARROW_CHARS: usize = 3;
+/// A value longer than this many characters, or than `CLAMP_LINES` lines, is cut.
+const CLAMP_CHARS: usize = 180;
+const CLAMP_LINES: usize = 3;
+/// Widest a long value's tooltip grows before it wraps, in rems.
+const TOOLTIP_WIDTH: f32 = 30.;
+const CANCEL: &str = "Cancel";
+const READING: &str = "Reading what the change would do…";
+const SENT: &str = "What will be sent";
+const CHANGES: &str = "Changes";
+const FROM: &str = "from";
+const TO: &str = "to";
+const ADDED: &str = "added";
+const REMOVED: &str = "removed";
+
+/// What the dialog shows; [`OpenReview::show`] replaces it while the dialog is open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Review {
+    /// What is changed, e.g. "Change Deployment web in shop".
+    pub title: SharedString,
+    /// What was pressed, e.g. "Restart", in a quieter line under the title; empty for none.
+    pub action: SharedString,
+    pub change: Change,
+    /// Why it cannot be confirmed, one sentence; disables the confirming button.
+    pub blocked: Option<SharedString>,
+    /// A sentence under the lines, e.g. "Waits 5 seconds and can be cancelled."; empty for none.
+    pub note: SharedString,
+    /// The confirming button's label: the verb.
+    pub confirm: SharedString,
+    /// Draw the confirming button as destructive; Enter then confirms only from that button.
+    pub destructive: bool,
+}
+
+/// What the change does, or why that cannot be shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// The lines are being fetched; confirming waits for them.
+    Reading,
+    /// The lines; none for a change that has nothing to show, such as a delete.
+    Lines(Vec<Line>),
+    /// What the change does could not be read: `reason`, one sentence, and optionally what will
+    /// be sent, as lines.
+    Unavailable {
+        reason: SharedString,
+        sent: Vec<Line>,
+    },
+}
+
+/// One member the change touches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    /// Where the member is, e.g. `spec.replicas`.
+    pub path: SharedString,
+    /// Its value now; `None` when the change adds it.
+    pub before: Option<SharedString>,
+    /// Its value after the change; `None` when the change removes it.
+    pub after: Option<SharedString>,
+}
+
+/// The answer of [`open_review_dialog`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewChoice {
+    Confirm,
+    /// Cancel, Escape or the close button.
+    Cancel,
+}
+
+/// The open dialog, to give it what is known now.
+#[derive(Clone)]
+pub struct OpenReview {
+    review: Entity<Review>,
+}
+
+impl OpenReview {
+    /// Draw `review` in the open dialog from the next frame on.
+    pub fn show(&self, review: Review, cx: &mut App) {
+        self.review.update(cx, |shown, cx| {
+            *shown = review;
+            cx.notify();
+        });
+    }
+}
+
+/// What a line does to its member, with the values it shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Edit<'a> {
+    Changed(&'a str, &'a str),
+    Added(&'a str),
+    /// The value it had, when known. A line without either value removes its member.
+    Removed(Option<&'a str>),
+}
+
+fn edit(line: &Line) -> Edit<'_> {
+    match (line.before.as_deref(), line.after.as_deref()) {
+        (Some(before), Some(after)) => Edit::Changed(before, after),
+        (None, Some(after)) => Edit::Added(after),
+        (before, None) => Edit::Removed(before),
+    }
+}
+
+/// How assistive technology reads a line: `spec.replicas from 3 to 5`,
+/// `metadata.labels.tier added web`, `spec.paused removed true`.
+fn spoken(line: &Line) -> String {
+    let path = &line.path;
+    match edit(line) {
+        Edit::Changed(before, after) => format!("{path} {FROM} {before} {TO} {after}"),
+        Edit::Added(after) => format!("{path} {ADDED} {after}"),
+        Edit::Removed(Some(before)) => format!("{path} {REMOVED} {before}"),
+        Edit::Removed(None) => format!("{path} {REMOVED}"),
+    }
+}
+
+/// Whether a line needs more than one row: its path or its values do not fit their column, or a
+/// value has more than one line.
+fn stacked(line: &Line) -> bool {
+    let chars = |text: &str| text.chars().count();
+    let (values, multiline) = match edit(line) {
+        Edit::Changed(before, after) => (
+            chars(before) + ARROW_CHARS + chars(after),
+            before.contains('\n') || after.contains('\n'),
+        ),
+        Edit::Added(value) | Edit::Removed(Some(value)) => (chars(value), value.contains('\n')),
+        Edit::Removed(None) => (0, false),
+    };
+    chars(&line.path) > PATH_CHARS || values > VALUE_CHARS || multiline
+}
+
+/// Whether a value is cut to `CLAMP_LINES` lines, with the whole of it in a tooltip.
+fn clamped(value: &str) -> bool {
+    value.chars().count() > CLAMP_CHARS || value.lines().count() > CLAMP_LINES
+}
+
+/// Whether the confirming button is enabled: nothing blocks the change and it is not being read.
+fn confirmable(review: &Review) -> bool {
+    review.blocked.is_none() && review.change != Change::Reading
+}
+
+/// What has keyboard focus when Enter is pressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Focused {
+    /// The dialog itself, or nothing.
+    Nothing,
+    Cancel,
+    Confirm,
+    /// The Kit's close button: the only other control of the dialog.
+    Close,
+}
+
+/// What Enter answers: the focused button's choice, or confirming when nothing is focused and the
+/// change is neither destructive nor disabled; `None` does nothing.
+fn enter(review: &Review, focused: Focused) -> Option<ReviewChoice> {
+    match focused {
+        Focused::Cancel | Focused::Close => Some(ReviewChoice::Cancel),
+        Focused::Confirm => confirmable(review).then_some(ReviewChoice::Confirm),
+        Focused::Nothing => {
+            (confirmable(review) && !review.destructive).then_some(ReviewChoice::Confirm)
+        }
+    }
+}
+
+/// Open a dialog reviewing `review`. Every answer closes it, focuses what had the focus before it
+/// opened, then calls `on_choice`. `None` (and no dialog) while another dialog is open.
+pub fn open_review_dialog(
+    review: Review,
+    window: &mut Window,
+    cx: &mut App,
+    on_choice: impl Fn(ReviewChoice, &mut Window, &mut App) + 'static,
+) -> Option<OpenReview> {
+    if window.has_active_dialog(cx) {
+        return None;
+    }
+    let restore_focus = window.focused(cx);
+    let answer = Rc::new(move |choice, window: &mut Window, cx: &mut App| {
+        // Closed here, not by the Kit afterwards: the answer may open the next dialog.
+        window.close_dialog(cx);
+        if let Some(handle) = &restore_focus {
+            window.focus(handle, cx);
+        }
+        on_choice(choice, window, cx);
+    });
+    let state = cx.new(|_| review);
+    // Focus slots of the footer buttons, and the dialog's own focus, so Enter can tell which
+    // control has keyboard focus.
+    let slots = Slots {
+        cancel: cx.focus_handle(),
+        confirm: cx.focus_handle(),
+        dialog: Rc::default(),
+    };
+    let dialog_focus = slots.dialog.clone();
+
+    let shown = state.clone();
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let review = shown.read(cx);
+        let (on_enter, on_escape) = (answer.clone(), answer.clone());
+        let (review_at_enter, enter_slots) = (shown.clone(), slots.clone());
+        let body = body(&review.change, cx);
+        let width = if body.is_some() { WIDTH } else { COMPACT_WIDTH };
+        dialog
+            .w(px(width))
+            .overlay_closable(false)
+            .title(heading(review, cx))
+            .children(body)
+            .footer(footer(review, &slots, answer.clone(), &shown, cx))
+            .on_ok(move |_, window, cx| {
+                let focused = enter_slots.focused(window, cx);
+                if let Some(choice) = enter(review_at_enter.read(cx), focused) {
+                    on_enter(choice, window, cx);
+                }
+                // Answered above, or kept open: never closed by the Kit behind the answer's back.
+                false
+            })
+            .on_cancel(move |_, window, cx| {
+                on_escape(ReviewChoice::Cancel, window, cx);
+                false
+            })
+    });
+    // The Kit focuses the dialog itself as it opens.
+    if let Some(handle) = window.focused(cx) {
+        dialog_focus.set(handle).ok();
+    }
+    Some(OpenReview { review: state })
+}
+
+type Answer = Rc<dyn Fn(ReviewChoice, &mut Window, &mut App)>;
+
+/// The focus slots around the two footer buttons, and what the dialog focuses as it opens.
+#[derive(Clone)]
+struct Slots {
+    cancel: FocusHandle,
+    confirm: FocusHandle,
+    dialog: Rc<OnceCell<FocusHandle>>,
+}
+
+impl Slots {
+    fn focused(&self, window: &Window, cx: &App) -> Focused {
+        if self.cancel.contains_focused(window, cx) {
+            Focused::Cancel
+        } else if self.confirm.contains_focused(window, cx) {
+            Focused::Confirm
+        } else if window
+            .focused(cx)
+            .is_some_and(|focused| self.dialog.get() != Some(&focused))
+        {
+            Focused::Close
+        } else {
+            Focused::Nothing
+        }
+    }
+}
+
+/// The title, and what was pressed under it.
+fn heading(review: &Review, cx: &App) -> Div {
+    let muted = cx.theme().muted_foreground;
+    v_flex()
+        .gap_1()
+        .child(
+            div()
+                .id("review-title")
+                .role(Role::Heading)
+                .aria_level(2)
+                .aria_label(review.title.clone())
+                .child(review.title.clone()),
+        )
+        .when(!review.action.is_empty(), |heading| {
+            heading.child(
+                sentence("review-action", Role::Label, &review.action, muted)
+                    .font_weight(FontWeight::NORMAL),
+            )
+        })
+}
+
+/// One sentence in the body size and `color`, read as `role`.
+fn sentence(id: &'static str, role: Role, text: &SharedString, color: Hsla) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(role)
+        .aria_label(text.clone())
+        .text_sm()
+        .text_color(color)
+        .child(text.clone())
+}
+
+/// The state and the lines; `None` when there is nothing to show.
+fn body(change: &Change, cx: &App) -> Option<Div> {
+    let muted = cx.theme().muted_foreground;
+    // A sentence that wraps, after the spinner while reading.
+    let status = |text: SharedString, reading: bool| {
+        h_flex()
+            .id("review-state")
+            .role(Role::Status)
+            .aria_label(text.clone())
+            .gap_2()
+            .text_sm()
+            .text_color(muted)
+            .when(reading, |status| {
+                status.child(div().flex_none().child(Spinner::new().small()))
+            })
+            .child(div().flex_1().min_w_0().whitespace_normal().child(text))
+    };
+    match change {
+        Change::Reading => Some(div().child(status(READING.into(), true))),
+        Change::Lines(lines) if lines.is_empty() => None,
+        Change::Lines(lines) => Some(div().child(line_list(lines, CHANGES, cx))),
+        Change::Unavailable { reason, sent } => {
+            Some(v_flex().gap_3().child(status(reason.clone(), false)).when(
+                !sent.is_empty(),
+                |body| {
+                    body.child(
+                        v_flex()
+                            .gap_1()
+                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(SENT))
+                            .child(line_list(sent, SENT, cx)),
+                    )
+                },
+            ))
+        }
+    }
+}
+
+/// The lines in a frame, as a list named `label`.
+fn line_list(lines: &[Line], label: &'static str, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    v_flex()
+        .id("review-lines")
+        .role(Role::List)
+        .aria_label(label)
+        .gap_1()
+        .px_3()
+        .py_2()
+        .border_1()
+        .border_color(theme.border)
+        .rounded(theme.radius)
+        .text_sm()
+        .font_family(theme.mono_font_family.clone())
+        .children(
+            lines
+                .iter()
+                .enumerate()
+                .map(|(ix, line)| line_row(ix, line, cx)),
+        )
+}
+
+/// One line: its sign, its path and its values, on one row or stacked.
+fn line_row(ix: usize, line: &Line, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let (fg, muted) = (theme.foreground, theme.muted_foreground);
+    let (sign, sign_color) = match edit(line) {
+        Edit::Changed(..) => ("~", muted),
+        Edit::Added(_) => ("+", theme.success),
+        Edit::Removed(_) => ("−", theme.danger),
+    };
+    let row = h_flex()
+        .id(("review-line", ix))
+        .role(Role::ListItem)
+        .aria_label(SharedString::from(spoken(line)))
+        .items_start()
+        .gap_2()
+        .child(
+            div()
+                .w(rems(SIGN_WIDTH))
+                .flex_none()
+                .text_color(sign_color)
+                .child(sign),
+        );
+    let path = div().min_w_0().text_color(fg).child(line.path.clone());
+    let arrow = || div().flex_none().text_color(muted).child("→");
+    if !stacked(line) {
+        let values = match edit(line) {
+            Edit::Changed(before, after) => h_flex()
+                .gap_2()
+                .child(div().text_color(muted).child(before.to_owned()))
+                .child(arrow())
+                .child(div().child(after.to_owned())),
+            Edit::Added(after) => h_flex().child(after.to_owned()),
+            Edit::Removed(before) => h_flex().children(before.map(|before| {
+                div()
+                    .text_color(muted)
+                    .line_through()
+                    .child(before.to_owned())
+            })),
+        };
+        return row
+            .child(path.w(rems(PATH_WIDTH)).flex_none())
+            .child(values.flex_1().min_w_0().flex_wrap().text_color(fg));
+    }
+    let values = match edit(line) {
+        Edit::Changed(before, after) => {
+            v_flex().child(value("before", before, muted, false)).child(
+                h_flex()
+                    .items_start()
+                    .gap_2()
+                    .child(arrow())
+                    .child(value("after", after, fg, false).flex_1()),
+            )
+        }
+        Edit::Added(after) => v_flex().child(value("after", after, fg, false)),
+        Edit::Removed(before) => {
+            v_flex().children(before.map(|before| value("before", before, muted, true)))
+        }
+    };
+    row.child(
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_0p5()
+            .child(path)
+            .child(values.min_w_0()),
+    )
+}
+
+/// A value on its own row: wrapping, struck through when `removed`, cut with a tooltip of the
+/// whole when it is long; the tooltip wraps at `TOOLTIP_WIDTH`.
+fn value(id: &'static str, text: &str, color: Hsla, removed: bool) -> Stateful<Div> {
+    let whole = SharedString::from(text.to_owned());
+    let tooltip = whole.clone();
+    div()
+        .id(id)
+        .min_w_0()
+        .whitespace_normal()
+        .text_color(color)
+        .when(removed, |value| value.line_through())
+        .when(clamped(text), |value| {
+            value
+                .line_clamp(CLAMP_LINES)
+                .text_ellipsis()
+                .tooltip(move |window, cx| {
+                    Tooltip::new(tooltip.clone())
+                        .max_w(rems(TOOLTIP_WIDTH))
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .build(window, cx)
+                })
+        })
+        .child(whole)
+}
+
+/// The note, the reason it is blocked, and the buttons.
+fn footer(review: &Review, slots: &Slots, answer: Answer, shown: &Entity<Review>, cx: &App) -> Div {
+    let theme = cx.theme();
+    let on_cancel = answer.clone();
+    let cancel = Button::new("review-cancel")
+        .label(CANCEL)
+        .on_click(move |_, window, cx| on_cancel(ReviewChoice::Cancel, window, cx));
+    let shown = shown.clone();
+    let confirm = Button::new("review-confirm")
+        .label(review.confirm.clone())
+        .map(|button| {
+            if review.destructive {
+                button.danger()
+            } else {
+                button.primary()
+            }
+        })
+        .disabled(!confirmable(review))
+        .on_click(move |_, window, cx| {
+            if confirmable(shown.read(cx)) {
+                answer(ReviewChoice::Confirm, window, cx);
+            }
+        });
+    v_flex()
+        .gap_3()
+        .when(!review.note.is_empty(), |footer| {
+            footer.child(sentence(
+                "review-note",
+                Role::Label,
+                &review.note,
+                theme.muted_foreground,
+            ))
+        })
+        .children(
+            review
+                .blocked
+                .as_ref()
+                .map(|reason| sentence("review-blocked", Role::Alert, reason, theme.danger)),
+        )
+        .child(
+            DialogFooter::new()
+                .child(div().track_focus(&slots.cancel).child(cancel))
+                .child(div().track_focus(&slots.confirm).child(confirm)),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Change, Focused, Line, Review, ReviewChoice, clamped, enter, spoken, stacked};
+
+    fn line(path: &str, before: Option<&str>, after: Option<&str>) -> Line {
+        Line {
+            path: path.to_owned().into(),
+            before: before.map(|text| text.to_owned().into()),
+            after: after.map(|text| text.to_owned().into()),
+        }
+    }
+
+    fn review(change: Change, blocked: Option<&str>, destructive: bool) -> Review {
+        Review {
+            title: "Change Deployment web in shop".into(),
+            action: "".into(),
+            change,
+            blocked: blocked.map(|reason| reason.to_owned().into()),
+            note: "".into(),
+            confirm: "Apply".into(),
+            destructive,
+        }
+    }
+
+    #[test]
+    fn enter_confirms_only_a_primary_change_that_can_be_confirmed() {
+        let ready = || Change::Lines(vec![line("spec.replicas", Some("3"), Some("5"))]);
+        let unavailable = Change::Unavailable {
+            reason: "The dry run failed.".into(),
+            sent: vec![],
+        };
+        let cases = [
+            (review(ready(), None, false), Some(ReviewChoice::Confirm)),
+            (
+                review(unavailable, None, false),
+                Some(ReviewChoice::Confirm),
+            ),
+            (review(ready(), None, true), None),
+            (review(ready(), Some("You may not."), false), None),
+            (review(Change::Reading, None, false), None),
+        ];
+        for (review, choice) in cases {
+            assert_eq!(enter(&review, Focused::Nothing), choice, "{review:?}");
+        }
+    }
+
+    #[test]
+    fn enter_on_a_focused_button_is_that_button_unless_it_is_disabled() {
+        let delete = review(Change::Lines(vec![]), None, true);
+        assert_eq!(
+            enter(&delete, Focused::Confirm),
+            Some(ReviewChoice::Confirm)
+        );
+        assert_eq!(enter(&delete, Focused::Cancel), Some(ReviewChoice::Cancel));
+        let blocked = review(Change::Lines(vec![]), Some("Another change runs."), false);
+        assert_eq!(enter(&blocked, Focused::Confirm), None);
+        assert_eq!(enter(&blocked, Focused::Cancel), Some(ReviewChoice::Cancel));
+        // The Kit's close button cancels, even where Enter would otherwise confirm.
+        let primary = review(Change::Lines(vec![]), None, false);
+        assert_eq!(enter(&primary, Focused::Close), Some(ReviewChoice::Cancel));
+        let reading = review(Change::Reading, None, false);
+        assert_eq!(enter(&reading, Focused::Confirm), None);
+    }
+
+    #[test]
+    fn a_line_reads_as_a_change_an_addition_or_a_removal() {
+        let replicas = line("spec.replicas", Some("3"), Some("5"));
+        assert_eq!(spoken(&replicas), "spec.replicas from 3 to 5");
+        let tier = line("metadata.labels.tier", None, Some("web"));
+        assert_eq!(spoken(&tier), "metadata.labels.tier added web");
+        let paused = line("spec.paused", Some("true"), None);
+        assert_eq!(spoken(&paused), "spec.paused removed true");
+        assert_eq!(
+            spoken(&line("spec.paused", None, None)),
+            "spec.paused removed"
+        );
+    }
+
+    #[test]
+    fn a_line_stacks_when_its_path_or_values_do_not_fit() {
+        assert!(!stacked(&line("spec.replicas", Some("3"), Some("5"))));
+        assert!(!stacked(&line("spec.paused", None, None)));
+        let image = "registry.example.com/shop/web:1.5.0";
+        assert!(stacked(&line("spec.image", None, Some(image))));
+        assert!(stacked(&line("spec.image", Some(image), None)));
+        // Each value fits alone; both with the arrow do not.
+        let half = "x".repeat(14);
+        assert!(stacked(&line("spec.a", Some(&half), Some(&half))));
+        let path = "spec.template.spec.containers[0].image";
+        assert!(stacked(&line(path, Some("a"), Some("b"))));
+        assert!(stacked(&line("data.script", None, Some("set -e\nrun"))));
+    }
+
+    #[test]
+    fn a_value_is_cut_past_its_characters_or_lines() {
+        assert!(!clamped(&"x".repeat(180)));
+        assert!(clamped(&"x".repeat(181)));
+        assert!(!clamped("a\nb\nc"));
+        assert!(clamped("a\nb\nc\nd"));
+    }
+}

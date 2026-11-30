@@ -1,0 +1,73 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "name": "Reading what the change would do…",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Restart",
+      "role": "button"
+    },
+    "disabled": true
+  },
+  {
+    "do": "focus",
+    "target": {
+      "name": "Cancel",
+      "role": "button"
+    }
+  },
+  {
+    "do": "wait",
+    "ms": 2000
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Reading what the change would do…",
+      "role": "status"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "spec.template.metadata.annotations.kubectl.kubernetes.io/restartedAt added 2026-11-30T09:41:00Z",
+      "role": "listItem"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Restart",
+      "role": "button"
+    },
+    "disabled": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Cancel",
+      "role": "button"
+    },
+    "focused": true
+  },
+  {
+    "do": "key",
+    "keys": "enter"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Answered Cancel.",
+      "role": "status"
+    },
+    "absent": false
+  }
+]

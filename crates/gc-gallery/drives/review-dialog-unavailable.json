@@ -1,0 +1,25 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "name": "What will be sent",
+      "role": "list"
+    },
+    "absent": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Pause",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Answered Confirm.",
+      "role": "status"
+    },
+    "absent": false
+  }
+]

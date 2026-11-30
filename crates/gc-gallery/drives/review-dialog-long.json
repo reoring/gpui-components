@@ -1,0 +1,30 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "name": "data.feature-199 from off to on",
+      "role": "listItem"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Apply",
+      "role": "button"
+    },
+    "disabled": false
+  },
+  {
+    "do": "key",
+    "keys": "escape"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Answered Cancel.",
+      "role": "status"
+    },
+    "absent": false
+  }
+]

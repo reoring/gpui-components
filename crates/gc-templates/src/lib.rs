@@ -93,6 +93,7 @@ templates! {
     command_palette: "command-palette", "Command palette", Overlay, "Overlay";
     confirm_dialog: "confirm-dialog", "Confirm dialog", Overlay, "Overlay";
     form_dialog: "form-dialog", "Form dialog", Overlay, "Form";
+    review_dialog: "review-dialog", "Review dialog", Overlay, "Overlay";
     chat_panel: "chat-panel", "Chat panel", Page, "AI Chat";
     qa_thread: "qa-thread", "Q&A thread", Block, "AI Chat";
     welcome_page: "welcome-page", "Welcome page", Page, "Content";

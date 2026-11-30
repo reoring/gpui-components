@@ -1269,3 +1269,79 @@ Without its Containers section the same page took 1.2 ms.
   table rows are still all drawn. A long wrapping text, such as a condition message that names
   1,430 containers, is shaped and wrapped again each time it comes back into the tree. GPUI's
   line-layout cache keeps only the previous frame's lines.
+
+## 23. A dialog that reviews a change (2026-11-30)
+
+Taillamp shows what a change to a cluster object would do before it is sent, and asks for
+confirmation (its DESIGN §32.6). `confirm-dialog` asks a question with a title and a sentence;
+it cannot show the change. `review-dialog` is a new overlay template that can.
+
+- **A template of its own, not a function of `confirm-dialog`.** `confirm-dialog` draws a fixed
+  `Question` once per open through one `open_choice` path that its three dialogs share. A review
+  needs lines in a scrolling body, states in their place, a reason that disables a button, and
+  content that changes while the dialog is open. Inside `confirm-dialog`, all of that would be
+  options its other dialogs never use (rule 8), and an application that only wants Save / Don't
+  Save would copy it too.
+- **API** (`crates/gc-templates/src/review_dialog.rs`):
+
+  ```rust
+  pub struct Review { pub title: SharedString, pub action: SharedString, pub change: Change,
+      pub blocked: Option<SharedString>, pub note: SharedString, pub confirm: SharedString,
+      pub destructive: bool }
+  pub enum Change { Reading, Lines(Vec<Line>), Unavailable { reason: SharedString, sent: Vec<Line> } }
+  pub struct Line { pub path: SharedString, pub before: Option<SharedString>, pub after: Option<SharedString> }
+  pub enum ReviewChoice { Confirm, Cancel }
+  pub struct OpenReview { /* Entity<Review> */ }            // Clone
+  impl OpenReview { pub fn show(&self, review: Review, cx: &mut App); }
+  pub fn open_review_dialog(review: Review, window: &mut Window, cx: &mut App,
+      on_choice: impl Fn(ReviewChoice, &mut Window, &mut App) + 'static) -> Option<OpenReview>;
+  ```
+
+  `None` while another dialog is open. `action` and `note` are empty when there are none.
+- **An open dialog is updated** with `OpenReview::show`. The dialog holds the review in an entity
+  and the Kit's dialog builder reads it on every frame, as `form-dialog` reads its draft. `show`
+  replaces the whole review and notifies the entity. Nothing is closed or reopened, so the
+  focus stays where it was. `show` after the dialog has closed draws nothing.
+- **Look.** A line is a sign, the path and the values, in the mono font at the body size:
+  `~ spec.replicas  3 → 5` (the value before muted), `+` in the success colour for an addition,
+  `−` in the danger colour with the value struck through for a removal. A line whose path or
+  values do not fit their column (`stacked`, by character count) puts the path on its own row
+  and each value on a row under it. A value longer than 180 characters or three lines is cut to
+  three lines; its tooltip shows the whole value, wrapped at 30 rem. The lines sit in the Kit
+  dialog's body, which scrolls once the dialog reaches the window's height. The title, the note,
+  the reason and the buttons stay in view. `Reading` shows a spinner and a sentence and
+  disables confirming. `Unavailable` shows its reason and, when there are any, the lines under
+  "What will be sent". It can be confirmed. `Lines` without lines has no body, so the dialog is
+  as compact as `confirm_destructive`. The note and then the reason (danger colour) sit above
+  the buttons. A reason disables the confirming button.
+- **Accessibility tree.** The title is a heading (level 2). What was pressed and the note are
+  labels. The state is a status and the reason an alert. The lines are a list named "Changes"
+  (or "What will be sent"); each line is a list item that reads `spec.replicas from 3 to 5`,
+  `metadata.labels.tier added web` or `spec.paused removed true`. The Kit gives the dialog
+  node no name.
+- **Keys.** Enter confirms when the confirming button is primary and enabled. For a destructive
+  one Enter does nothing unless a button has the focus. With Cancel, the confirming button or
+  the Kit's close button focused, Enter activates that button; on a disabled confirming button
+  it does nothing. Escape and the close button cancel; a click outside does nothing. The
+  dialog takes the focus when it opens. A new review leaves the focus where it is. Every
+  answer returns it to what had it before the dialog opened, then calls back.
+- **Logic without a window**, tested: `enter` (what Enter answers for each focus), `confirmable`,
+  `spoken`, `stacked`, `clamped`. Five tests.
+- **Showcases**: `review-dialog` (a patch of four lines, one stacked), `review-dialog-long` (200
+  lines, long and cut values), `review-dialog-reading` (reading; the page's simulated dry run
+  answers after 1.5 s through `show`), `review-dialog-unavailable`, `review-dialog-blocked`,
+  `review-dialog-delete` (destructive, no lines, a note). Each has a step file in
+  `crates/gc-gallery/drives/`. The showcases' answer line is a status node, so a flow can check
+  which answer was given. The reading flow focuses Cancel, waits 2 s, and checks that the lines
+  arrived, that the confirming button is enabled, and that Cancel still has the focus.
+- **Size.** 689 lines, 588 without the tests.
+- **Found on the way, not changed.** In `confirm-dialog`, Enter with the Kit's close button
+  focused gives the default answer (Save in the unsaved-changes dialog), because that button
+  has no focus slot. `review-dialog` records the focus the Kit gives the dialog as it opens and
+  treats any other focus that is not in a slot as the close button.
+- **Not verified.** Nothing was tried with a real pointer or keyboard: hovering for the tooltip
+  and scrolling were driven off screen (Drive `hover` and `scroll`). No screen reader was tried.
+  The character counts that decide `stacked` assume the mono font's advance at the Kit's rem.
+  A theme with a much wider mono font can wrap a line that was meant to fit on one row. A
+  tooltip for a value of several thousand characters can be taller than the window. The
+  showcases were not driven on the web.

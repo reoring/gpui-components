@@ -50,6 +50,7 @@ shows. [Getting Started](getting-started#add-a-template) walks through a complet
 | `icon-picker` | block | Tools |
 | `command-palette` | overlay | Overlay |
 | `confirm-dialog` | overlay | Overlay |
+| `review-dialog` | overlay | Overlay |
 | `about-dialog` | overlay | Overlay |
 
 The kind says how a template is mounted:
