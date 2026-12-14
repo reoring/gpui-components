@@ -44,5 +44,52 @@
       "role": "button"
     },
     "toggled": "false"
+  },
+  {
+    "do": "setValue",
+    "target": {
+      "name": "Search commands or keys",
+      "role": "textInput"
+    },
+    "value": "zzz"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "0 of 13 commands",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Show all commands",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "All",
+      "role": "button"
+    },
+    "toggled": "true"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Pin tab",
+      "role": "button"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Show all commands",
+      "role": "button"
+    },
+    "absent": true
   }
 ]

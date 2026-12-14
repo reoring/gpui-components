@@ -130,7 +130,9 @@
 //! - [`EmptyState`]: skeleton rows while the rows arrive, a notice for no rows and for no match;
 //!   the copy (`LOADING_LABEL`, the sort descriptions) is in constants.
 //! - Type: cells are body text, notes `caption` (`text_xs`, muted), headers `heading`
-//!   (`text_sm`, medium, muted; the sorted column's in the text colour).
+//!   (`text_sm`, medium, muted; the sorted column's in the text colour). Every column but `Text`
+//!   ([`tabular`]) draws its digits in tabular figures, so counts, ages and `2/3` line up from
+//!   row to row and a live value that changes does not shift its neighbours.
 //! - The frame is square and the table's own: the Kit's rounded border does not clip the
 //!   header's fill. No dividers between titles: an edge's grip shows a line on hover. A row's
 //!   line is the border at `ROW_LINE` opacity between the insets; hover and selection fills run
@@ -152,6 +154,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::base::actions::{SelectNextColumn, SelectPrevColumn};
 use gpui_kit::component::empty::{
@@ -167,10 +170,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, Edges, EmptyView, Entity,
-    EntityId, EventEmitter, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
-    KeyDownEvent, Keystroke, MouseButton, MouseUpEvent, ParentElement as _, Pixels, Render, Role,
-    ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TextRun, WeakEntity, Window, container_query, div, font, px, rems,
+    EntityId, EventEmitter, Focusable as _, FontFeatures, FontWeight, InteractiveElement as _,
+    IntoElement, KeyDownEvent, Keystroke, MouseButton, MouseUpEvent, ParentElement as _, Pixels,
+    Render, Role, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Subscription, TextRun, WeakEntity, Window, container_query, div, font, px, rems,
 };
 
 /// The room between the table's edges and the text of its first and last columns, in rems
@@ -880,6 +883,17 @@ fn joined(text: &SharedString, note: &SharedString) -> SharedString {
     }
 }
 
+/// Whether a column of `kind` draws its digits in tabular figures: every column of short
+/// values (counts, ages, `2/3`), whose digits line up from row to row; not free text.
+pub fn tabular(kind: ColumnKind) -> bool {
+    kind != ColumnKind::Text
+}
+
+/// Digits of one width (OpenType `tnum`).
+fn tabular_figures() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
+}
+
 /// A drag of a column's right edge: the table's entity and the column.
 type EdgeDrag = (EntityId, usize);
 
@@ -923,6 +937,7 @@ impl LiveTable {
             walked: None,
             visible: 0..0,
             advance: Advance::default(),
+            figures: tabular_figures(),
         };
         delegate.take_hints();
         let state = cx.new(|cx| {
@@ -1179,6 +1194,8 @@ struct Rows {
     toned: Vec<bool>,
     /// The room a character takes in the font in use, measured when that font changes.
     advance: Advance,
+    /// Tabular figures, for the cells of the columns [`tabular`] names; built once, shared.
+    figures: FontFeatures,
 }
 
 impl Rows {
@@ -1564,10 +1581,12 @@ impl TableDelegate for Rows {
         let text = self.source.cell(row_ix, col_ix);
         let note = self.source.note(row_ix, col_ix);
         let tone = self.source.tone(row_ix, col_ix);
-        let (mark, quiet) = self
+        let (mark, quiet, figured) = self
             .columns
             .get(col_ix)
-            .map_or((ToneMark::Dot, false), |spec| (spec.mark, spec.quiet));
+            .map_or((ToneMark::Dot, false, false), |spec| {
+                (spec.mark, spec.quiet, tabular(spec.kind))
+            });
         let marks = tone_marks(tone, mark, quiet);
         let theme = cx.theme();
         let dot = marks.dot.then_some(match tone {
@@ -1618,6 +1637,7 @@ impl TableDelegate for Rows {
             .min_w_0()
             .gap_1p5()
             .when(end, |cell| cell.justify_end())
+            .when(figured, |cell| cell.font_features(self.figures.clone()))
             .when(slot, |cell| {
                 cell.child(div().flex_none().size(px(TONE_DOT)))
             })
@@ -1707,7 +1727,7 @@ mod tests {
         activated_row, activates, align, cell_chars, column_width, content_width, drag_edge,
         fit_widths, in_view, joined, link_event, mark_toned, may_be_cut, natural_width,
         newly_selected, next_sort, restore_selection, same_titles, settle_hint, settle_hints,
-        skeleton_bar, text_minimum, title_width, tone_marks, walk_link,
+        skeleton_bar, tabular, text_minimum, title_width, tone_marks, walk_link,
     };
     use gpui_kit::{Keystroke, SharedString};
 
@@ -1915,6 +1935,14 @@ mod tests {
         assert_eq!(align(ColumnKind::Short), Align::Start);
         assert_eq!(align(ColumnKind::Number), Align::End);
         assert_eq!(align(ColumnKind::Age), Align::End);
+    }
+
+    #[test]
+    fn short_values_counts_and_ages_draw_tabular_figures_and_free_text_does_not() {
+        assert!(!tabular(ColumnKind::Text));
+        assert!(tabular(ColumnKind::Short));
+        assert!(tabular(ColumnKind::Number));
+        assert!(tabular(ColumnKind::Age));
     }
 
     #[test]

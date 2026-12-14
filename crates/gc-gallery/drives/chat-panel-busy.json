@@ -1,0 +1,91 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "name": "Assistant is writing",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
+    "do": "setValue",
+    "target": {
+      "name": "Prompt",
+      "role": "multilineTextInput"
+    },
+    "value": "Only the first two, please."
+  },
+  {
+    "do": "focus",
+    "target": {
+      "name": "Prompt",
+      "role": "multilineTextInput"
+    }
+  },
+  {
+    "do": "key",
+    "keys": "enter"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Prompt",
+      "role": "multilineTextInput"
+    },
+    "value": "Only the first two, please."
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Stop",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Assistant is writing",
+      "role": "status"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Stopped",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Send",
+      "role": "button"
+    },
+    "disabled": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Send",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Assistant is thinking",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Stop",
+      "role": "button"
+    },
+    "disabled": false
+  }
+]

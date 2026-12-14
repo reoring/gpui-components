@@ -31,33 +31,52 @@
 //! sets it up). Icons outside the Kit's default set need the application's asset source (or
 //! `gpui_kit::assets::AllAssets`).
 //!
+//! # Look
+//!
+//! - The mark, then the name and "Version {version}" beside it; the tagline; the build lines, each
+//!   its label in the muted colour and its value in the theme's mono font with figures of equal
+//!   width, so commits and dates line up and copy as they read; the links and the licence.
+//! - Long names, values and taglines wrap. In a window narrower than `WIDTH` the Kit narrows the
+//!   dialog: a build value with less than `BUILD_VALUE_MIN` beside its label moves under it, the
+//!   links wrap onto more rows, and so do the buttons, still on the trailing edge.
+//! - Each build line reads as one `label: value` for assistive technology.
+//!
 //! # Adapt
 //!
 //! - [`About`]: the application's identity; the build lines are whatever a bug report needs
 //!   (commit, build date, platform, runtime versions).
 //! - [`details_text`]: the format of the copied text.
-//! - `WIDTH`, `MARK_SIZE`, `BUILD_LABEL_WIDTH`, `COPY`, `COPIED`, `OK`: geometry and wording.
+//! - `WIDTH`, `MARK_SIZE`, `BUILD_LABEL_WIDTH`, `BUILD_VALUE_MIN`, `COPY`, `COPIED`, `OK`:
+//!   geometry and wording.
 //!
 //! # Keys
 //!
-//! The dialog takes the focus when it opens. Enter, OK, Escape, the close button and a click
-//! outside all close it; there is no choice to report.
+//! - The dialog takes the focus when it opens. Tab moves through the links, Copy Details and OK.
+//! - Enter closes it, unless Copy Details or a link has keyboard focus: Enter then presses that
+//!   button, as Space does, and the dialog stays open.
+//! - OK, Escape, the close button and a click outside close it; there is no choice to report.
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::description_list::DescriptionList;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
-use gpui_kit::{App, FontWeight, ParentElement as _, SharedString, Styled as _, Window, div, px};
+use gpui_kit::{
+    App, Div, FocusHandle, FontFeatures, FontWeight, InteractiveElement as _, ParentElement as _,
+    Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    rems,
+};
 
 const WIDTH: f32 = 440.;
 /// Side of the square that holds the product's mark.
 const MARK_SIZE: f32 = 48.;
 /// Width of the labels of the build lines.
 const BUILD_LABEL_WIDTH: f32 = 96.;
+/// The least room a build value keeps beside its label, in rems; with less it moves under it.
+const BUILD_VALUE_MIN: f32 = 10.;
 const COPY: &str = "Copy Details";
 const COPIED: &str = "Copied";
 const OK: &str = "OK";
@@ -105,6 +124,41 @@ pub fn details_text(about: &About) -> String {
     text
 }
 
+/// Digits of equal width (OpenType `tnum`), so versions, commits and dates line up.
+fn tabular_figures() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
+}
+
+/// One build line: its label, then its value in the mono font, beside the label while the value
+/// keeps `BUILD_VALUE_MIN` of room, under it otherwise.
+fn build_line(ix: usize, label: &SharedString, value: &SharedString, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    h_flex()
+        .id(("about-build", ix))
+        .role(Role::Label)
+        .aria_label(SharedString::from(format!("{label}: {value}")))
+        .flex_wrap()
+        .items_start()
+        .gap_x_3()
+        .gap_y_0p5()
+        .text_sm()
+        .child(
+            div()
+                .w(px(BUILD_LABEL_WIDTH))
+                .flex_none()
+                .text_color(theme.muted_foreground)
+                .child(label.clone()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(rems(BUILD_VALUE_MIN))
+                .font_family(theme.mono_font_family.clone())
+                .font_features(tabular_figures())
+                .child(value.clone()),
+        )
+}
+
 /// Open the About dialog over the window; `on_action` receives copy and link requests while it
 /// is open. `false` (and no dialog) while another dialog is open.
 pub fn open_about(
@@ -126,6 +180,8 @@ pub fn open_about(
     // Whether Copy Details was pressed; the dialog is rebuilt every frame and reads it.
     let copied = Rc::new(Cell::new(false));
     let details = SharedString::from(details_text(&about));
+    // Focus slots of the buttons that keep the dialog open, so Enter can leave them their own.
+    let stays: Rc<[FocusHandle]> = (0..=about.links.len()).map(|_| cx.focus_handle()).collect();
 
     window.open_dialog(cx, move |dialog, _, cx| {
         let theme = cx.theme();
@@ -143,8 +199,10 @@ pub fn open_about(
                     .size_7()
                     .text_color(theme.primary_foreground),
             );
-        let identity = h_flex().gap_3().child(mark).child(
+        let identity = h_flex().items_center().gap_3().child(mark).child(
             v_flex()
+                .flex_1()
+                .min_w_0()
                 .child(
                     div()
                         .text_lg()
@@ -155,29 +213,31 @@ pub fn open_about(
                     div()
                         .text_sm()
                         .text_color(muted)
+                        .font_features(tabular_figures())
                         .child(format!("Version {}", about.version)),
                 ),
         );
-        let build = (about.build.iter()).fold(
-            DescriptionList::horizontal()
-                .columns(1)
-                .label_width(px(BUILD_LABEL_WIDTH))
-                .small(),
-            |list, (label, value)| list.item(label.clone(), value.clone(), 1),
+        let build = v_flex().gap_1().children(
+            (about.build.iter())
+                .enumerate()
+                .map(|(ix, (label, value))| build_line(ix, label, value, cx)),
         );
-        let links = h_flex()
-            .gap_3()
-            .children(about.links.iter().enumerate().map(|(ix, link)| {
+        let (link_slots, copy_slot) = stays.split_at(about.links.len());
+        let links = h_flex().flex_wrap().gap_x_3().gap_y_1().children(
+            (about.links.iter().zip(link_slots).enumerate()).map(|(ix, (link, slot))| {
                 let (on_action, url) = (on_action.clone(), link.url.clone());
-                Button::new(("about-link", ix))
-                    .link()
-                    .small()
-                    .label(link.label.clone())
-                    .tooltip(link.url.clone())
-                    .on_click(move |_, window, cx| {
-                        on_action(AboutAction::Open(url.clone()), window, cx)
-                    })
-            }));
+                div().track_focus(slot).child(
+                    Button::new(("about-link", ix))
+                        .link()
+                        .small()
+                        .label(link.label.clone())
+                        .tooltip(link.url.clone())
+                        .on_click(move |_, window, cx| {
+                            on_action(AboutAction::Open(url.clone()), window, cx)
+                        }),
+                )
+            }),
+        );
         let copy = {
             let (on_action, copied, details) = (on_action.clone(), copied.clone(), details.clone());
             let done = copied.get();
@@ -205,17 +265,17 @@ pub fn open_about(
                     refocus(window, cx);
                 })
         };
-        let (on_ok, on_cancel) = (refocus.clone(), refocus.clone());
+        let (on_ok, on_cancel, stays) = (refocus.clone(), refocus.clone(), stays.clone());
         dialog
             .w(px(WIDTH))
-            .title(format!("About {}", about.name))
+            // Clear of the Kit's close button, which sits over the title's trailing end.
+            .title(div().pr_4().child(format!("About {}", about.name)))
             .child(
                 v_flex()
                     .gap_4()
                     .child(identity)
                     .child(div().text_sm().child(about.tagline.clone()))
-                    // The list sets its labels in small text; its values take this size too.
-                    .child(div().text_sm().child(build))
+                    .children((!about.build.is_empty()).then_some(build))
                     .child(
                         v_flex().gap_1().items_start().child(links).child(
                             div()
@@ -225,8 +285,18 @@ pub fn open_about(
                         ),
                     ),
             )
-            .footer(DialogFooter::new().child(copy).child(ok))
+            .footer(
+                DialogFooter::new()
+                    .flex_wrap()
+                    .child(div().track_focus(&copy_slot[0]).child(copy))
+                    .child(ok),
+            )
             .on_ok(move |_, window, cx| {
+                if stays.iter().any(|slot| slot.contains_focused(window, cx)) {
+                    // On to the focused button's own Enter; the dialog stays open.
+                    cx.propagate();
+                    return false;
+                }
                 on_ok(window, cx);
                 true
             })

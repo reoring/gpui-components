@@ -1,0 +1,86 @@
+[
+  {
+    "do": "press",
+    "target": {
+      "id": "master-detail.item.m3"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "master-detail.item.m3"
+    },
+    "selected": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "master-detail.item.m1"
+    },
+    "selected": false
+  },
+  {
+    "do": "key",
+    "keys": "down"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "master-detail.item.m4"
+    },
+    "selected": true
+  },
+  {
+    "do": "key",
+    "keys": "end"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "master-detail.item.m7"
+    },
+    "selected": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Margaret Hamilton",
+      "role": "heading"
+    },
+    "absent": false
+  },
+  {
+    "do": "setValue",
+    "target": {
+      "name": "Search",
+      "role": "textInput"
+    },
+    "value": "lunch"
+  },
+  {
+    "do": "wait",
+    "ms": 300
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "master-detail.item.m2"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "master-detail.item.m7"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Margaret Hamilton",
+      "role": "heading"
+    },
+    "absent": false
+  }
+]

@@ -10,3 +10,7 @@ publish.workspace = true
 gc-gallery.workspace = true
 gc-render = { path = "../gc-render" }
 gc-themes = { workspace = true, features = ["fonts"] }
+
+[[test]]
+name = "themes"
+harness = false

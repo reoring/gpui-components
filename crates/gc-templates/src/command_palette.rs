@@ -1,5 +1,7 @@
 //! Command palette: an overlay with a query field above the application's commands, each row with
 //! its icon, title and key hint, grouped while the query is empty and fuzzy-ranked as it is typed.
+//! The characters the query matched are drawn heavier in each title ([`match_ranges`]), and a
+//! footer names the keys and counts the commands that match.
 //!
 //! The Kit's `Command` element draws the query field, the list and the highlight; this view
 //! supplies the rows (the Kit's own filter is off), ranks them with [`rank`] and reports the
@@ -32,7 +34,8 @@
 //!
 //! - [`PaletteItem`]: one per command the application offers right now; leave out the commands
 //!   that do not apply in the current state rather than disabling them.
-//! - `PLACEHOLDER`, `EMPTY`: the wording; `WIDTH`, `TOP`, `MAX_HEIGHT`: the geometry.
+//! - `PLACEHOLDER`, `EMPTY`, `TITLE` (the dialog's accessible name), the footer's `HINT_*` words
+//!   and [`count_label`]: the wording; `WIDTH`, `TOP`, `MAX_HEIGHT`: the geometry.
 //! - [`fuzzy_score`]: the weights `SCORE_MATCH`, `BONUS_CONSECUTIVE`, `BONUS_WORD_START`,
 //!   `PENALTY_GAP`.
 //! - To show the key bound to an action instead of a fixed hint, build the row's `Kbd` with
@@ -43,13 +46,20 @@
 //! # Keys
 //!
 //! - Typing re-ranks the rows and highlights the first; Up and Down move the highlight; Enter or
-//!   a click emits `Chosen` with the highlighted row's id.
+//!   a click emits `Chosen` with the highlighted row's id. The footer shows these keys.
+//! - While an input method composes, the rows stay as they are: the query is ranked when the
+//!   composition is committed, and Enter and Escape belong to the input method until then.
 //! - Escape emits `Dismissed` at once, even with a query typed (the Kit `Command` alone would
 //!   clear the query first); so does a click on the backdrop.
 //! - [`CommandPalette::focus`] puts the focus in the query field. Before either event the palette
 //!   gives the focus back to whatever had it when the palette was created.
+//! - The palette is a dialog named `TITLE`; the rows are list box options named by their titles;
+//!   the footer's count is a status, so a screen reader hears `3 commands` or that none match.
 
+use std::cell::Cell;
 use std::cmp::Reverse;
+use std::ops::Range;
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::Cancel;
@@ -58,9 +68,10 @@ use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{ActiveTheme as _, Icon, IndexPath, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, Keystroke, MouseButton, ParentElement as _, Render, SharedString, Styled as _,
-    Window, div, px, relative,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, FontWeight, HighlightStyle,
+    InteractiveElement as _, IntoElement, Keystroke, MouseButton, ParentElement as _, Render, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window, div, px,
+    relative,
 };
 
 const WIDTH: f32 = 560.;
@@ -69,6 +80,12 @@ const TOP: f32 = 72.;
 const MAX_HEIGHT: f32 = 400.;
 const PLACEHOLDER: &str = "Type a command…";
 const EMPTY: &str = "No matching command";
+/// The palette's accessible name, a dialog's title.
+const TITLE: &str = "Command palette";
+/// The footer's words for the keys beside them.
+const HINT_MOVE: &str = "Move";
+const HINT_RUN: &str = "Run";
+const HINT_CLOSE: &str = "Close";
 
 const SCORE_MATCH: i32 = 16;
 const BONUS_CONSECUTIVE: i32 = 24;
@@ -104,7 +121,12 @@ pub type Section = (Option<SharedString>, Vec<usize>);
 pub struct CommandPalette {
     state: Entity<CommandState>,
     items: Vec<PaletteItem>,
+    /// The query the sections were ranked for; its matches are drawn heavier in the titles.
+    query: SharedString,
     sections: Vec<Section>,
+    /// The row the Kit highlights, as the Kit reports it: a row draws its icon and its matched
+    /// characters on the highlight's colours. Shared with the rows' builders, which the Kit runs.
+    highlighted: Rc<Cell<Option<IndexPath>>>,
     /// What had the focus when the palette was created.
     restore_focus: Option<FocusHandle>,
 }
@@ -113,9 +135,12 @@ impl EventEmitter<CommandPaletteEvent> for CommandPalette {}
 
 impl CommandPalette {
     pub fn new(items: Vec<PaletteItem>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let sections = sections("", &items);
         Self {
             state: cx.new(|cx| CommandState::new(window, cx)),
-            sections: sections("", &items),
+            highlighted: Rc::new(Cell::new(first_row(&sections))),
+            query: SharedString::default(),
+            sections,
             items,
             restore_focus: window.focused(cx),
         }
@@ -134,8 +159,11 @@ impl CommandPalette {
         self.rank(query, cx);
     }
 
+    /// Rank for `query`. The Kit moves its highlight to the first row as the query changes.
     fn rank(&mut self, query: &str, cx: &mut Context<Self>) {
+        self.query = SharedString::from(query.to_owned());
         self.sections = sections(query, &self.items);
+        self.highlighted.set(first_row(&self.sections));
         cx.notify();
     }
 
@@ -203,28 +231,13 @@ pub fn rank<T, S: AsRef<str>>(query: &str, items: impl IntoIterator<Item = (T, S
 /// Score `query` as a case-insensitive subsequence of `candidate` (whitespace in the query is
 /// ignored); `None` when it is not one. Higher is better: consecutive characters and word starts
 /// (after a separator or at a camel hump) score more, gaps cost. The best alignment is found by
-/// dynamic programming, not greedily.
+/// dynamic programming, not greedily; [`match_ranges`] finds where it lies.
 pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
     let query: Vec<char> = fold(query).chars().collect();
     if query.is_empty() {
         return Some(0);
     }
-    // (lowercase char, bonus for matching it)
-    let mut chars: Vec<(char, i32)> = Vec::with_capacity(candidate.len());
-    let mut prev: Option<char> = None;
-    for c in candidate.chars() {
-        let word_start =
-            prev.is_none_or(|p| !p.is_alphanumeric() || (p.is_lowercase() && c.is_uppercase()));
-        for (i, lower) in c.to_lowercase().enumerate() {
-            let bonus = if i == 0 && word_start {
-                BONUS_WORD_START
-            } else {
-                0
-            };
-            chars.push((lower, bonus));
-        }
-        prev = Some(c);
-    }
+    let chars = candidate_chars(candidate);
     if query.len() > chars.len() {
         return None;
     }
@@ -234,7 +247,7 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
         let mut next = vec![UNMATCHED; chars.len()];
         // max over k <= j-2 of best[k] - PENALTY_GAP * (j-1-k): the previous match, with a gap.
         let mut gapped = UNMATCHED;
-        for (j, &(c, bonus)) in chars.iter().enumerate() {
+        for (j, &(c, bonus, _)) in chars.iter().enumerate() {
             if j >= 2 {
                 gapped = (gapped - PENALTY_GAP).max(best[j - 2] - PENALTY_GAP);
             }
@@ -257,6 +270,96 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
         .filter(|&score| score > UNMATCHED / 2)
 }
 
+/// Where the best alignment of [`fuzzy_score`] puts `query` in `candidate`: byte ranges of the
+/// matched characters, merged where they touch, in order; `None` when `query` does not match.
+/// A range always covers whole characters of `candidate`. Builds the full score table, so call
+/// it for the rows drawn, not for every candidate ranked.
+pub fn match_ranges(query: &str, candidate: &str) -> Option<Vec<Range<usize>>> {
+    let query: Vec<char> = fold(query).chars().collect();
+    if query.is_empty() {
+        return Some(Vec::new());
+    }
+    let chars = candidate_chars(candidate);
+    let n = chars.len();
+    if query.len() > n {
+        return None;
+    }
+    // What linking a match at `k` to the next at `j` adds, as in `fuzzy_score`.
+    let link = |k: usize, j: usize| {
+        if k + 1 == j {
+            BONUS_CONSECUTIVE
+        } else {
+            -PENALTY_GAP * (j - 1 - k) as i32
+        }
+    };
+    // `score[i * n + j]`: best score of `query[..=i]` with `query[i]` matched at `j`.
+    let mut score = vec![UNMATCHED; query.len() * n];
+    for (i, &q) in query.iter().enumerate() {
+        for (j, &(c, bonus, _)) in chars.iter().enumerate() {
+            if c != q {
+                continue;
+            }
+            let before = if i == 0 {
+                0
+            } else {
+                let row = &score[(i - 1) * n..i * n];
+                (0..j)
+                    .map(|k| row[k] + link(k, j))
+                    .max()
+                    .unwrap_or(UNMATCHED)
+            };
+            if before > UNMATCHED / 2 {
+                score[i * n + j] = before + SCORE_MATCH + bonus;
+            }
+        }
+    }
+    let last = &score[(query.len() - 1) * n..];
+    let (mut j, _) = last
+        .iter()
+        .enumerate()
+        .filter(|&(_, &s)| s > UNMATCHED / 2)
+        .max_by_key(|&(_, &s)| s)?;
+    let mut matched = vec![j];
+    for i in (1..query.len()).rev() {
+        let target = score[i * n + j] - SCORE_MATCH - chars[j].1;
+        let row = &score[(i - 1) * n..i * n];
+        // The nearest previous match that reaches this score: the tightest alignment.
+        j = (0..j).rev().find(|&k| row[k] + link(k, j) == target)?;
+        matched.push(j);
+    }
+    let mut ranges: Vec<Range<usize>> = Vec::with_capacity(matched.len());
+    for &j in matched.iter().rev() {
+        let start = chars[j].2;
+        let end = start + candidate[start..].chars().next().map_or(0, char::len_utf8);
+        match ranges.last_mut() {
+            Some(previous) if previous.end >= start => previous.end = previous.end.max(end),
+            _ => ranges.push(start..end),
+        }
+    }
+    Some(ranges)
+}
+
+/// `candidate` as the matchers walk it: each lowercase character, the bonus for matching it (a
+/// word start's first character) and the byte offset of the character it comes from.
+fn candidate_chars(candidate: &str) -> Vec<(char, i32, usize)> {
+    let mut chars = Vec::with_capacity(candidate.len());
+    let mut prev: Option<char> = None;
+    for (at, c) in candidate.char_indices() {
+        let word_start =
+            prev.is_none_or(|p| !p.is_alphanumeric() || (p.is_lowercase() && c.is_uppercase()));
+        for (i, lower) in c.to_lowercase().enumerate() {
+            let bonus = if i == 0 && word_start {
+                BONUS_WORD_START
+            } else {
+                0
+            };
+            chars.push((lower, bonus, at));
+        }
+        prev = Some(c);
+    }
+    chars
+}
+
 /// `text` as matching compares it: lowercase, without whitespace.
 fn fold(text: &str) -> String {
     text.chars()
@@ -265,29 +368,82 @@ fn fold(text: &str) -> String {
         .collect()
 }
 
-/// The Kit row of `item`: icon, title and key hint (a custom child owns the whole row).
-fn row(item: &PaletteItem) -> CommandItem {
+/// The first row of `sections`, which the Kit highlights when the rows change.
+fn first_row(sections: &[Section]) -> Option<IndexPath> {
+    (!sections.is_empty()).then(|| IndexPath::new(0))
+}
+
+/// What the footer's count says: `8 commands`, `1 command`, or that none matches.
+pub fn count_label(count: usize) -> SharedString {
+    match count {
+        0 => EMPTY.into(),
+        1 => "1 command".into(),
+        count => format!("{count} commands").into(),
+    }
+}
+
+/// The Kit row of `item` at `path`: icon, title and key hint (a custom child owns the whole
+/// row). The characters `query` matched are semibold, and in the link colour unless the row is
+/// highlighted, where the Kit's highlight colours win; the icon is muted unless highlighted.
+fn row(
+    item: &PaletteItem,
+    path: IndexPath,
+    query: &str,
+    highlighted: &Rc<Cell<Option<IndexPath>>>,
+) -> CommandItem {
     let PaletteItem {
         title, icon, key, ..
     } = item.clone();
+    let matched = match_ranges(query, &title).unwrap_or_default();
+    let highlighted = highlighted.clone();
     CommandItem::new().label(title.clone()).child(move |_, cx| {
-        let muted = cx.theme().muted_foreground;
+        let theme = cx.theme();
+        let on_highlight = highlighted.get() == Some(path);
+        let style = HighlightStyle {
+            font_weight: Some(FontWeight::SEMIBOLD),
+            color: (!on_highlight).then_some(theme.link),
+            ..HighlightStyle::default()
+        };
+        let title = StyledText::new(title.clone())
+            .with_highlights(matched.iter().map(|range| (range.clone(), style)));
         h_flex()
             .flex_1()
+            .min_w_0()
             .gap_2()
             .items_center()
             .when_some(icon, |row, icon| {
-                row.child(Icon::new(icon).size_4().text_color(muted))
+                let color = if on_highlight {
+                    theme.accent_foreground
+                } else {
+                    theme.muted_foreground
+                };
+                row.child(Icon::new(icon).size_4().flex_none().text_color(color))
             })
-            .child(title.clone())
-            .when_some(key.clone(), |row, key| row.child(Kbd::new(key).ml_auto()))
+            .child(div().flex_1().min_w_0().truncate().child(title))
+            .when_some(key.clone(), |row, key| {
+                row.child(Kbd::new(key).flex_none().ml_auto())
+            })
     })
+}
+
+/// A key and what it does, for the footer.
+fn key_hint(keys: &[&'static str], what: &'static str) -> impl IntoElement {
+    h_flex()
+        .flex_none()
+        .gap_1()
+        .children(
+            keys.iter()
+                .filter_map(|keys| Keystroke::parse(keys).ok())
+                .map(Kbd::new),
+        )
+        .child(what)
 }
 
 impl Render for CommandPalette {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let on_query = cx.entity().downgrade();
         let on_confirm = on_query.clone();
+        let on_select = self.highlighted.clone();
         let theme = cx.theme();
         // The frame below paints the rounded popover fill. A borderless `Command` would paint its
         // own square one, and `overflow_hidden` clips to a rectangle, so that fill would show past
@@ -298,24 +454,64 @@ impl Render for CommandPalette {
             .filterable(false)
             .placeholder(PLACEHOLDER)
             .max_h(px(MAX_HEIGHT))
-            .empty(|_, _, cx| {
-                div()
-                    .p_3()
+            .empty(|state, _, cx| {
+                let query = state.query(cx);
+                v_flex()
+                    .items_center()
+                    .gap_1()
+                    .py_6()
+                    .px_3()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(EMPTY)
+                    .child(
+                        div()
+                            .max_w_full()
+                            .truncate()
+                            .text_xs()
+                            .child(format!("“{}”", query.trim())),
+                    )
+            })
+            .footer(|state, _, cx| {
+                let theme = cx.theme();
+                h_flex()
+                    .flex_none()
+                    .gap_3()
+                    .px_3()
+                    .py_1p5()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(key_hint(&["up", "down"], HINT_MOVE))
+                    .child(key_hint(&["enter"], HINT_RUN))
+                    .child(key_hint(&["escape"], HINT_CLOSE))
+                    .child({
+                        let count = count_label(state.matched_count());
+                        div()
+                            .id("command-palette-count")
+                            .role(Role::Status)
+                            .aria_label(count.clone())
+                            .ml_auto()
+                            .truncate()
+                            .child(count)
+                    })
             })
             .on_query(move |query, _, cx| {
                 on_query.update(cx, |this, cx| this.rank(query, cx)).ok();
             })
+            .on_select(move |index, _, _| on_select.set(Some(index)))
             .on_confirm(move |index, window, cx| {
                 on_confirm
                     .update(cx, |this, cx| this.confirm(index, window, cx))
                     .ok();
             });
         // Ungrouped rows first: the Kit numbers that section 0, as `sections` does.
-        for (group, rows) in &self.sections {
-            let items = rows.iter().map(|&ix| row(&self.items[ix]));
+        for (section, (group, rows)) in self.sections.iter().enumerate() {
+            let items = rows.iter().enumerate().map(|(position, &ix)| {
+                let path = IndexPath::new(position).section(section);
+                row(&self.items[ix], path, &self.query, &self.highlighted)
+            });
             command = match group {
                 None => command.items(items),
                 Some(label) => command.group(CommandGroup::new().label(label.clone()).items(items)),
@@ -341,6 +537,8 @@ impl Render for CommandPalette {
             .child(
                 v_flex()
                     .id("command-palette")
+                    .role(Role::Dialog)
+                    .aria_label(TITLE)
                     .w(px(WIDTH))
                     .max_w(relative(0.9))
                     .overflow_hidden()
@@ -361,7 +559,53 @@ impl Render for CommandPalette {
 
 #[cfg(test)]
 mod tests {
-    use super::{PaletteItem, fuzzy_score, rank, sections};
+    use super::{PaletteItem, count_label, fuzzy_score, match_ranges, rank, sections};
+
+    #[test]
+    fn match_ranges_follow_the_best_alignment() {
+        assert_eq!(
+            match_ranges("tt", "Toggle Terminal"),
+            Some(vec![0..1, 7..8])
+        );
+        assert_eq!(match_ranges("ws", "WorkSpace"), Some(vec![0..1, 4..5]));
+        assert_eq!(
+            match_ranges("sa", "Share via Email"),
+            Some(vec![0..1, 2..3])
+        );
+        // Consecutive characters merge into one range; whitespace in the query is skipped.
+        let saved = match_ranges("save", "Save All").unwrap();
+        assert_eq!(saved.as_slice(), std::slice::from_ref(&(0..4)));
+        assert_eq!(match_ranges("save as", "Save As…"), Some(vec![0..4, 5..7]));
+    }
+
+    #[test]
+    fn match_ranges_agree_with_the_score_and_cover_whole_characters() {
+        for (query, text) in [
+            ("tt", "Toggle Terminal"),
+            ("ab", "Z aB"),
+            ("ab", "Abacus"),
+            ("xyz", "Save"),
+            ("toolong", "tool"),
+            ("ete", "Été"),
+        ] {
+            assert_eq!(
+                match_ranges(query, text).is_some(),
+                fuzzy_score(query, text).is_some(),
+                "{query} in {text}"
+            );
+        }
+        let text = "Été";
+        let ranges = match_ranges("été", text).unwrap();
+        assert_eq!(ranges.as_slice(), std::slice::from_ref(&(0..text.len())));
+        assert_eq!(match_ranges("", "Save"), Some(Vec::new()));
+    }
+
+    #[test]
+    fn the_count_reads_as_words() {
+        assert_eq!(count_label(0).as_ref(), super::EMPTY);
+        assert_eq!(count_label(1).as_ref(), "1 command");
+        assert_eq!(count_label(8).as_ref(), "8 commands");
+    }
 
     fn ranked<'a>(query: &str, texts: &[&'a str]) -> Vec<&'a str> {
         rank(query, texts.iter().map(|text| (*text, *text)))

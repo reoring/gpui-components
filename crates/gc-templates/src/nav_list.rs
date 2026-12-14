@@ -41,11 +41,22 @@
 //!   skips the heading of a section without items, which a collapsed section is, so it is not
 //!   used here; one plain, testable projection ([`visible_rows`], [`navigate`]) owns the filter
 //!   and the movement, as in the `file-tree` template.
+//! - Type and geometry: titles are `ITEM_TEXT` rems, headings `HEADING_TEXT` (semibold, muted)
+//!   and badges `BADGE_TEXT` with tabular figures, so counts keep their width as they change.
+//!   Icons are `ICON_SIZE` in an `ICON_SLOT`. Rows are inset by the Kit's `px_2` and rounded by
+//!   the theme's `radius`.
+//! - Colours are the sidebar's: the active item takes the sidebar accent for its fill, its
+//!   title, its icon and its badge, and a medium weight, all switched together with its
+//!   accessible selected state. A row under the pointer gets a faint wash of the sidebar's text
+//!   colour (`HOVER_OPACITY`), so hover never reads as selection. The keyboard cursor is a
+//!   separate `ring` outline, drawn over either.
 //! - Icons: an item without one keeps an empty icon slot when another item of the list has one,
 //!   so titles stay aligned, and shows its [`monogram`] in the compact form. A list without any
 //!   icon has no icon column.
-//! - Badges are short texts at the end of a row (a count, `new`); the compact form puts them in
-//!   the item's tooltip ([`compact_tooltip`]).
+//! - Badges are short texts at the end of a row (a count, `new`); they are also the row's
+//!   accessible description, and in the compact form they go to the item's tooltip
+//!   ([`compact_tooltip`]). A title too long for its row is cut at its end; the tooltip and the
+//!   accessible name keep it whole.
 //! - Filtering is a case-insensitive substring over item titles: only sections with matches
 //!   remain, and they are shown open while the filter is set; clearing it restores the collapsed
 //!   sections. The compact form has no filter and shows every section open, with a short rule
@@ -53,6 +64,10 @@
 //! - The filter field is the owner's choice: a list too short to need one hides it
 //!   ([`NavOptions::hide_filter`], [`NavList::set_filter_hidden`]); a hidden filter filters
 //!   nothing, and its text comes back with it.
+//! - Accessibility: the list is a `tree` named `LIST_LABEL`. Headings are level-1 items with
+//!   their expanded state that also answer an assistive technology's Expand and Collapse; items
+//!   carry their level and selected state, and the cursor's row is reported as the focused node
+//!   while the list has focus.
 //!
 //! # Keys
 //!
@@ -65,7 +80,9 @@
 
 use std::collections::BTreeSet;
 use std::ops::Range;
+use std::sync::{Arc, LazyLock};
 
+use gpui_kit::accesskit::Action;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -74,23 +91,35 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
-    FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    Role, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
-    UniformListScrollHandle, Window, div, px, uniform_list,
+    FontFeatures, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement as _, Render, Role, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, UniformListScrollHandle, Window, div,
+    px, rems, uniform_list,
 };
 
-const ROW_HEIGHT: f32 = 28.;
+/// A row of the full form, as in a sidebar of notes or mailboxes.
+const ROW_HEIGHT: f32 = 27.;
 const COMPACT_ROW_HEIGHT: f32 = 36.;
 /// The square an item's icon sits in, in the compact form.
 const COMPACT_CELL: f32 = 30.;
 const ICON_SLOT: f32 = 16.;
+const ICON_SIZE: f32 = 15.;
+/// Item titles, in rems: 13 px at the Kit's 16 px rem.
+const ITEM_TEXT: f32 = 0.8125;
+/// Section headings and badges, in rems: 11 px at the Kit's 16 px rem.
+const HEADING_TEXT: f32 = 0.6875;
+const BADGE_TEXT: f32 = 0.6875;
 /// The rule between headed sections in the compact form.
 const COMPACT_RULE: f32 = 16.;
-/// How much of the active fill a hovered row gets.
-const HOVER_OPACITY: f32 = 0.6;
+/// How much of the sidebar's text colour washes a row under the pointer.
+const HOVER_OPACITY: f32 = 0.06;
 const FILTER_PLACEHOLDER: &str = "Filter";
 const NO_MATCH: &str = "Nothing matches the filter";
 const LIST_LABEL: &str = "Navigation";
+
+/// Digits of one width (OpenType `tnum`), so a badge that counts keeps its width.
+static TABULAR_FIGURES: LazyLock<FontFeatures> =
+    LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
 
 /// One section of the list, e.g. Library. `id` is unique in the list. An empty `title` makes the
 /// section headless: its items show at the top level and cannot be collapsed.
@@ -415,13 +444,18 @@ impl NavList {
     ) -> AnyElement {
         let section = &self.sections[s];
         let theme = cx.theme();
-        let (radius, hover) = (theme.radius, theme.sidebar_foreground);
+        let (radius, muted, hover) = (
+            theme.radius,
+            theme.muted_foreground,
+            theme.sidebar_foreground,
+        );
         let filtering = self.filtering();
         let chevron = if open {
             IconName::ChevronDown
         } else {
             IconName::ChevronRight
         };
+        let list = cx.entity().downgrade();
         h_flex()
             .id(("nav-row", ix))
             .role(Role::TreeItem)
@@ -429,6 +463,7 @@ impl NavList {
             .aria_label(section.title.clone())
             .aria_level(1)
             .aria_expanded(open)
+            .when(cursor, |el| el.aria_active_descendant())
             .relative()
             .w_full()
             .h(px(ROW_HEIGHT))
@@ -439,11 +474,22 @@ impl NavList {
             .px_2()
             .gap_1()
             .rounded(radius)
-            .text_xs()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.muted_foreground)
+            .text_size(rems(HEADING_TEXT))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(muted)
             .when(!filtering, |el| {
-                el.cursor_pointer().hover(move |el| el.text_color(hover))
+                el.cursor_pointer()
+                    .hover(move |el| el.text_color(hover))
+                    .on_a11y_action(
+                        if open {
+                            Action::Collapse
+                        } else {
+                            Action::Expand
+                        },
+                        move |_, _, cx| {
+                            list.update(cx, |this, cx| this.toggle(s, cx)).ok();
+                        },
+                    )
             })
             .child(
                 h_flex()
@@ -479,13 +525,16 @@ impl NavList {
         let active = self.active == Some((s, i));
         let colors = RowColors::new(active, cx);
         let headless = section.title.is_empty();
+        let tooltip = compact_tooltip(item);
         h_flex()
             .id(("nav-row", ix))
             .role(Role::TreeItem)
             .accessibility_id(item_accessibility_id(section, item))
             .aria_label(item.title.clone())
+            .when_some(item.badge.clone(), |row, badge| row.aria_description(badge))
             .aria_level(if headless { 1 } else { 2 })
             .aria_selected(active)
+            .when(cursor, |row| row.aria_active_descendant())
             .relative()
             .w_full()
             .h(px(ROW_HEIGHT))
@@ -493,7 +542,7 @@ impl NavList {
             .px_2()
             .gap_2()
             .rounded(cx.theme().radius)
-            .text_sm()
+            .text_size(rems(ITEM_TEXT))
             .cursor_pointer()
             .map(|row| colors.paint(row, active))
             .when(self.icons, |row| {
@@ -502,10 +551,11 @@ impl NavList {
                         .w(px(ICON_SLOT))
                         .flex_shrink_0()
                         .justify_center()
-                        .children(
-                            item.icon
-                                .map(|icon| Icon::new(icon).small().text_color(colors.icon)),
-                        ),
+                        .children(item.icon.map(|icon| {
+                            Icon::new(icon)
+                                .with_size(px(ICON_SIZE))
+                                .text_color(colors.icon)
+                        })),
                 )
             })
             .child(
@@ -518,11 +568,13 @@ impl NavList {
             .children(item.badge.clone().map(|badge| {
                 div()
                     .flex_shrink_0()
-                    .text_xs()
+                    .text_size(rems(BADGE_TEXT))
+                    .font_features(TABULAR_FIGURES.clone())
                     .text_color(colors.icon)
                     .child(badge)
             }))
             .when(cursor, |row| row.child(cursor_ring(cx)))
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
                 this.activate(s, i, cx);
@@ -553,7 +605,7 @@ impl NavList {
         });
         let mark = match item.icon {
             Some(icon) => Icon::new(icon)
-                .small()
+                .with_size(px(ICON_SIZE))
                 .text_color(colors.icon)
                 .into_any_element(),
             None => div()
@@ -577,7 +629,9 @@ impl NavList {
             .role(Role::TreeItem)
             .accessibility_id(item_accessibility_id(section, item))
             .aria_label(item.title.clone())
+            .when_some(item.badge.clone(), |row, badge| row.aria_description(badge))
             .aria_selected(active)
+            .when(cursor, |row| row.aria_active_descendant())
             .relative()
             .w_full()
             .h(px(COMPACT_ROW_HEIGHT))
@@ -615,7 +669,8 @@ impl RowColors {
         let theme = cx.theme();
         Self {
             fill: theme.sidebar_accent,
-            hover: theme.sidebar_accent.opacity(HOVER_OPACITY),
+            // A wash of the text colour rather than of the accent: hover is not selection.
+            hover: theme.sidebar_foreground.opacity(HOVER_OPACITY),
             text: if active {
                 theme.sidebar_accent_foreground
             } else {
@@ -629,7 +684,7 @@ impl RowColors {
         }
     }
 
-    /// The active row is filled; the others are filled lightly under the pointer.
+    /// The active row is filled and heavier; the others are washed lightly under the pointer.
     fn paint<E: Styled + InteractiveElement>(&self, row: E, active: bool) -> E {
         let row = row.text_color(self.text);
         if active {

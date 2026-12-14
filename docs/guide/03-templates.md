@@ -22,6 +22,7 @@ shows. [Getting Started](getting-started#add-a-template) walks through a complet
 | `app-shell` | page | Shell |
 | `tab-strip` | block | Shell |
 | `nav-list` | block | Shell |
+| `workspace-header` | block | Shell |
 | `settings-page` | page | Settings |
 | `profile-page` | page | Settings |
 | `shortcuts-page` | page | Settings |
@@ -39,11 +40,15 @@ shows. [Getting Started](getting-started#add-a-template) walks through a complet
 | `sign-in-page` | page | Sign-in |
 | `chat-panel` | page | AI Chat |
 | `qa-thread` | block | AI Chat |
+| `agent-card` | block | AI Chat |
 | `welcome-page` | page | Content |
 | `notification-center` | page | Content |
 | `page-header` | block | Content |
 | `property-sheet` | block | Content |
 | `empty-and-error-states` | block | Content |
+| `document-page` | page | Content |
+| `activity-feed` | block | Content |
+| `backlink-list` | block | Content |
 | `find-bar` | block | Tools |
 | `code-view` | block | Tools |
 | `file-tree` | block | Tools |
@@ -82,6 +87,36 @@ they rest on: the unit is an exchange (an ask and what came of it), only the new
 and earlier ones are a row each, the answer runs the column's full width with its sources and
 the steps that made it folded under it, and while an answer is being made the steps are what
 is shown.
+
+### A document workspace
+
+Five templates make up a knowledge workspace: a document in the middle, with what refers to it
+and who worked on it beside it. Each is a file of its own; none imports another, and the host
+places them and passes data between them.
+
+- `workspace-header` is the bar above the content: back and forward, the crumbs of the current
+  path, a switch between modes such as Edit and Read, and actions. It emits the navigation or
+  selection the person made; the host keeps the history.
+- `document-page` is the page itself: title, byline, properties (status, owner, due date,
+  people) with task progress, and a body view the host supplies. Editing belongs to the host;
+  the page emits requests to expand the properties or to select a person.
+- `agent-card` is one agent with its status and, when the host allows it, a stop request. It
+  never decides on its own whether stopping is permitted.
+- `activity-feed` is a list of what happened, with stable ids, actors and times the host
+  formats. It asks for more rather than fetching it.
+- `backlink-list` lists the notes that link to the current one, with an excerpt whose link is
+  highlighted, and asks the host to open the source at that reference.
+
+The `document-workspace` showcase is the composition: a file tree, the header and the page in
+the middle, and a graph above the backlinks at the side, all over one fixture state, so checking
+a task in one view shows in the others. `document-workspace-narrow` (inner width 820) tucks the
+related information away and `document-workspace-compact` (639) the navigation too, each with
+controls to bring them back. It is designed for the Quartz theme:
+
+```bash
+gpc gallery document-workspace
+gpc render document-workspace --pack quartz --theme dark
+```
 
 ## What a template gives you
 
@@ -146,12 +181,18 @@ The authoritative text is the module documentation of `crates/gc-templates/src/l
    that the application formats should not differ from its template.
 2. Register it with one line of the `templates!` list in `crates/gc-templates/src/lib.rs`:
    `<module>: "<id>", "<Title>", <Page|Overlay|Block>, "<Category>";`
-3. Write its showcase, `crates/gc-gallery/src/showcases/<module>.rs`, with
-   `subject: Subject::Template("<id>")`, and list it in `showcases/mod.rs` and in `all()`.
-4. Run `scripts/check-templates.sh`. It copies every template into a crate whose only dependency
-   is `gpui-kit` and builds it, which is what proves rule 1.
+3. Write its showcase, `crates/gc-gallery/src/showcases/<module>.rs`, with the template's id
+   and `subject: Subject::Template("<id>")`, and list it in `showcases/mod.rs` and in `all()`.
+   The gallery's tests fail when a template has no showcase of its own id.
+4. Run `scripts/check-templates.sh`. It copies every template into a crate of its own whose only
+   dependency is `gpui-kit` and builds them, which is what proves rule 1: a reference to a
+   sibling template or to anything outside `std` and `gpui_kit` fails that template's crate. The
+   crates share the workspace's `target/` and a lockfile pruned from its `Cargo.lock` (the check
+   fails if a version moved), so the Kit compiles at most once. On the build VM the builds go
+   through `scripts/cargo.sh`; elsewhere, such as on the Mac, Cargo runs directly. Both are
+   `--locked` and `--offline`.
 5. Render the showcase in both modes and in a theme with a large radius and one with none, and
-   look at the result.
+   in `quartz`, and look at the result.
 
 ## Where they came from
 
@@ -171,3 +212,8 @@ returned its list toolbar (`list-toolbar`), page header (`page-header`), propert
 The harness app, a native window over an agent engine, returned the thread in which a person
 asks about a standing question (`qa-thread`); it was written here from that application's
 design before the application drew it.
+
+The five workspace templates (`workspace-header`, `document-page`, `agent-card`,
+`activity-feed`, `backlink-list`) were written here for Amethyst, a Markdown knowledge base,
+together with the Quartz theme, and are composed in the `document-workspace` showcase before
+the application adopts them.

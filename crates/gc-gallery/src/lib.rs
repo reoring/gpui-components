@@ -14,6 +14,7 @@ pub fn all() -> Vec<Showcase> {
         showcases::input_basic::showcase(),
         showcases::form_controls::showcase(),
         showcases::tag_variants::showcase(),
+        showcases::quartz_controls::showcase(),
         showcases::settings_page::showcase(),
         showcases::app_shell::showcase(),
         showcases::app_shell_rail::showcase(),
@@ -111,6 +112,16 @@ pub fn all() -> Vec<Showcase> {
         showcases::log_view_following::showcase(),
         showcases::log_view_ended::showcase(),
         showcases::log_view_marks::showcase(),
+        showcases::workspace_header::showcase(),
+        showcases::workspace_header_narrow::showcase(),
+        showcases::document_page::showcase(),
+        showcases::document_workspace::showcase(),
+        showcases::document_workspace_narrow::showcase(),
+        showcases::document_workspace_compact::showcase(),
+        showcases::agent_card::showcase(),
+        showcases::activity_feed::showcase(),
+        showcases::activity_feed_loading::showcase(),
+        showcases::backlink_list::showcase(),
         showcases::terminal::showcase(),
         showcases::terminal_colors::showcase(),
         showcases::terminal_fullscreen::showcase(),
@@ -349,5 +360,42 @@ mod tests {
         let unique: BTreeSet<&str> = board.iter().copied().collect();
         assert_eq!(unique.len(), board.len());
         assert!(unique.is_subset(&ids), "{:?}", unique.difference(&ids));
+    }
+
+    #[test]
+    fn showcase_ids_are_unique_and_every_template_has_one() {
+        let showcases = all();
+        let ids: BTreeSet<&str> = showcases.iter().map(|showcase| showcase.id).collect();
+        assert_eq!(
+            ids.len(),
+            showcases.len(),
+            "a showcase id is registered twice"
+        );
+        let registered: BTreeSet<&str> = gc_templates::TEMPLATES
+            .iter()
+            .map(|template| template.id)
+            .collect();
+        let shown: BTreeSet<&str> = showcases
+            .iter()
+            .filter_map(|showcase| match showcase.subject {
+                Subject::Template(id) => Some(id),
+                Subject::Component(_) => None,
+            })
+            .collect();
+        assert_eq!(shown, registered);
+        for template in gc_templates::TEMPLATES {
+            assert!(
+                ids.contains(template.id),
+                "{}: no showcase with the template's own id",
+                template.id
+            );
+        }
+        for id in [
+            "document-workspace",
+            "document-workspace-narrow",
+            "document-workspace-compact",
+        ] {
+            assert!(ids.contains(id), "{id} is not registered");
+        }
     }
 }

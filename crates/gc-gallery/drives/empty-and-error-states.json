@@ -1,0 +1,71 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "name": "No projects yet",
+      "role": "group"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "No results",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Couldn't load projects",
+      "role": "alert"
+    },
+    "absent": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Retry",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Last pressed: Retry",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Clear filter",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Last pressed: Clear filter",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "New project",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Last pressed: New project",
+      "role": "status"
+    },
+    "absent": false
+  }
+]

@@ -19,6 +19,18 @@
     "absent": false
   },
   {
+    "do": "key",
+    "keys": "enter"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Delete",
+      "role": "button"
+    },
+    "absent": false
+  },
+  {
     "do": "press",
     "target": {
       "name": "Delete",

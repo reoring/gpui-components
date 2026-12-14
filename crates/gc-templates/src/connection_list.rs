@@ -37,15 +37,18 @@
 //!   clusters). [`state_label`] and [`state_action`]: the words of each state and its action.
 //!   Connect, Open and Retry all ask the owner to open the connection; a connecting one has no
 //!   action. Only a connected one's action is a primary button.
-//! - The indicator: a filled dot in the theme's success colour for a connected row and its
-//!   danger colour for a failed one, a hollow dot for a disconnected one, the Kit's spinner while
-//!   connecting. Everything else stays in the text colours.
+//! - The indicator: a filled dot in the theme's success colour for a connected row, a cross in
+//!   its danger colour for a failed one (a shape, so the state does not rest on colour alone), a
+//!   hollow dot for a disconnected one, the Kit's spinner while connecting. Everything else stays
+//!   in the text colours; what a connected end reported (its version) follows the state's word
+//!   as secondary text.
 //! - [`summary_label`]: the header's count, with how many are connected or failed. It is computed
-//!   when the connections are set, not per frame.
+//!   when the connections are set, not per frame. Counts and versions use tabular figures.
 //! - Rows are a `uniform_list` of one height, `ROW_HEIGHT`, under a column header; a failure
 //!   reason longer than the state column is cut, shown whole in a tooltip, and copied with the
-//!   button beside it. The list is at most `CONTENT_WIDTH` wide and as tall as its rows, so one
-//!   connection reads as a list and a hundred scroll. `STATE_WIDTH`, `ACTION_WIDTH`.
+//!   button beside it. An empty address takes no line. The list is at most `CONTENT_WIDTH` wide
+//!   and as tall as its rows, so one connection reads as a list and a hundred scroll.
+//!   `STATE_WIDTH`, `ACTION_WIDTH`, `FAILED_MARK`.
 //!
 //! # Keys
 //!
@@ -53,6 +56,7 @@
 //! Space presses them.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -66,8 +70,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Div, EventEmitter, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, Role, SharedString,
+    AnyElement, App, ClickEvent, Context, Div, EventEmitter, FontFeatures, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window, div, px,
     uniform_list,
 };
@@ -78,6 +82,8 @@ const STATE_WIDTH: f32 = 260.;
 const ACTION_WIDTH: f32 = 96.;
 const INDICATOR_WIDTH: f32 = 16.;
 const DOT: f32 = 8.;
+/// The failed state's cross: a little larger than the dot, so its shape reads.
+const FAILED_MARK: f32 = 12.;
 /// The empty state's icon frame and icon.
 const MEDIA_SIZE: f32 = 40.;
 const MEDIA_ICON: f32 = 20.;
@@ -129,11 +135,10 @@ pub enum ConnectionListEvent {
 /// The text of a state.
 pub fn state_label(state: &ConnectionState) -> SharedString {
     match state {
-        ConnectionState::Disconnected => "Disconnected".into(),
-        ConnectionState::Connecting => "Connecting…".into(),
-        ConnectionState::Connected { detail } if detail.is_empty() => "Connected".into(),
-        ConnectionState::Connected { detail } => format!("Connected · {detail}").into(),
-        ConnectionState::Failed { .. } => "Failed".into(),
+        ConnectionState::Connected { detail } if !detail.is_empty() => {
+            format!("{} · {detail}", state_word(state)).into()
+        }
+        _ => state_word(state).into(),
     }
 }
 
@@ -319,6 +324,7 @@ impl ConnectionList {
                                     div()
                                         .text_sm()
                                         .text_color(muted)
+                                        .font_features(tabular_figures())
                                         .child(self.summary.clone()),
                                 )
                             }),
@@ -418,14 +424,18 @@ fn inner_radius(outer: Pixels) -> Pixels {
     (outer - px(BORDER)).max(px(0.))
 }
 
-/// The quiet state mark at the start of a row.
+/// The quiet state mark at the start of a row. A failure is a cross, not a dot of another
+/// colour, so the mark does not rest on colour alone.
 fn indicator(state: &ConnectionState, cx: &App) -> Div {
     let theme = cx.theme();
     let dot = || div().size(px(DOT)).rounded_full();
     let mark = match state {
         ConnectionState::Connecting => Spinner::new().xsmall().into_any_element(),
         ConnectionState::Connected { .. } => dot().bg(theme.success).into_any_element(),
-        ConnectionState::Failed { .. } => dot().bg(theme.danger).into_any_element(),
+        ConnectionState::Failed { .. } => Icon::new(IconName::CircleX)
+            .with_size(px(FAILED_MARK))
+            .text_color(theme.danger)
+            .into_any_element(),
         ConnectionState::Disconnected => dot()
             .border_1()
             .border_color(theme.muted_foreground)
@@ -438,9 +448,17 @@ fn indicator(state: &ConnectionState, cx: &App) -> Div {
         .child(mark)
 }
 
-/// The name, the profile beside it, and the address under them.
+/// The name, the profile beside it, and the address under them; an empty address takes no line.
 fn identity(connection: &Connection, cx: &App) -> Div {
     let theme = cx.theme();
+    let address = (!connection.address.is_empty()).then(|| {
+        div()
+            .truncate()
+            .text_xs()
+            .font_family(theme.mono_font_family.clone())
+            .text_color(theme.muted_foreground)
+            .child(connection.address.clone())
+    });
     v_flex()
         .flex_1()
         .min_w_0()
@@ -466,18 +484,22 @@ fn identity(connection: &Connection, cx: &App) -> Div {
                         .child(profile)
                 })),
         )
-        .child(
-            div()
-                .truncate()
-                .text_xs()
-                .font_family(theme.mono_font_family.clone())
-                .text_color(theme.muted_foreground)
-                .child(connection.address.clone()),
-        )
+        .children(address)
 }
 
-/// The state column: the state's words, and under a failed one its reason, cut to the column
-/// with the whole reason in a tooltip and a copy button.
+/// The word of a state, without what the other end reported.
+fn state_word(state: &ConnectionState) -> &'static str {
+    match state {
+        ConnectionState::Disconnected => "Disconnected",
+        ConnectionState::Connecting => "Connecting…",
+        ConnectionState::Connected { .. } => "Connected",
+        ConnectionState::Failed { .. } => "Failed",
+    }
+}
+
+/// The state column: the state's word, what a connected end reported beside it as secondary
+/// text (a version reads in tabular figures), and under a failed one its reason, cut to the
+/// column with the whole reason in a tooltip and a copy button.
 fn state_cell(ix: usize, state: &ConnectionState, cx: &App) -> Div {
     let theme = cx.theme();
     let color = match state {
@@ -485,15 +507,40 @@ fn state_cell(ix: usize, state: &ConnectionState, cx: &App) -> Div {
         ConnectionState::Connected { .. } => theme.foreground,
         ConnectionState::Disconnected | ConnectionState::Connecting => theme.muted_foreground,
     };
+    let detail = match state {
+        ConnectionState::Connected { detail } if !detail.is_empty() => Some(detail.clone()),
+        _ => None,
+    };
     let reason = match state {
         ConnectionState::Failed { reason } => Some(reason.clone()),
         _ => None,
     };
+    let failed = reason.is_some();
     v_flex()
         .w(px(STATE_WIDTH))
         .flex_shrink_0()
         .gap_0p5()
-        .child(div().text_sm().text_color(color).child(state_label(state)))
+        .child(
+            h_flex()
+                .min_w_0()
+                .gap_1()
+                .text_sm()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(color)
+                        .when(failed, |word| word.font_weight(FontWeight::MEDIUM))
+                        .child(state_word(state)),
+                )
+                .children(detail.map(|detail| {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.muted_foreground)
+                        .font_features(tabular_figures())
+                        .child(SharedString::from(format!("· {detail}")))
+                })),
+        )
         .children(reason.map(|reason| {
             let tooltip = reason.clone();
             h_flex()
@@ -520,6 +567,11 @@ fn state_cell(ix: usize, state: &ConnectionState, cx: &App) -> Div {
                         .value(reason),
                 )
         }))
+}
+
+/// Digits of one width (OpenType `tnum`), so counts and versions line up and do not jitter.
+fn tabular_figures() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
 }
 
 impl Render for ConnectionList {

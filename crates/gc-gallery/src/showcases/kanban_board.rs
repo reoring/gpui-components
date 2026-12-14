@@ -1,8 +1,11 @@
-//! A four-column release board. Move menus apply changes; Add creates a draft in that column.
+//! A five-column release board. Move menus apply changes; Add creates a draft in that column.
+//! "In progress" is over its limit, "Blocked" has no cards, and the columns are wider than the
+//! board, so they scroll sideways.
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, v_flex};
 use gc_showcase::gpui_kit::{
-    AnyView, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div,
+    AnyView, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div,
 };
 use gc_showcase::{Showcase, Subject, stage};
 use gc_templates::kanban_board::{BoardEvent, Card, Column, KanbanBoard};
@@ -35,6 +38,9 @@ impl Render for Demo {
                 .child(div().flex_1().min_h_0().child(self.board.clone()))
                 .child(
                     div()
+                        .id("board-status")
+                        .role(Role::Status)
+                        .aria_label(self.status.clone())
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
                         .child(self.status.clone()),
@@ -81,6 +87,12 @@ fn build(_: &mut Window, cx: &mut App) -> AnyView {
                     Some("GH"),
                 ),
             ],
+        },
+        Column {
+            id: 5,
+            title: "Blocked".into(),
+            limit: None,
+            cards: Vec::new(),
         },
         Column {
             id: 4,

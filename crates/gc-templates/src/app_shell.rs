@@ -92,11 +92,15 @@
 //!   narrows it shrinks first, down to `SEARCH_MIN_WIDTH` (its icon), before the breadcrumb is
 //!   cut. Pressing it emits [`AppShellEvent::SearchRequested`]; the application opens its
 //!   search or command palette. The key hint is only shown: the application binds the keys.
-//! - Surfaces and type: the bars are the chrome tier (the Kit's `title_bar` and `status_bar`
-//!   fills), the side columns and the rail the side tier (`sidebar`), the main region and the
-//!   bottom region the content tier; they meet at hairlines and none is framed. A panel header
-//!   sits on its column's fill with a hairline under it, its title the `heading` role (`text_sm`,
-//!   medium, muted).
+//! - Surfaces and type, by role: the bars are the chrome tier (the Kit's `title_bar` and
+//!   `status_bar` fills); the left column and the rail are navigation (`sidebar` fill and
+//!   `sidebar_foreground` text); the right column is related information (`group_box` fill and
+//!   `group_box_foreground` text); the main region and the bottom region are the content tier.
+//!   They meet at single hairlines and none is framed. A panel header is a quiet label on its
+//!   column's fill, not a bar: `HEADER_TEXT` rems, semibold, muted, with no rule under it, so the
+//!   only rule in a column is the one between two panels. The breadcrumb is `CRUMB_TEXT` rems,
+//!   the place the window is at in semibold. The status bar draws digits at one width, so counts
+//!   and positions do not shift as they change.
 //! - Bottom region: it spans the main region only, between the side columns and above the
 //!   status bar, so a list above it and a detail column beside it stay in view. A headless panel
 //!   fills it (a tab strip over a log view, a terminal); panels with headers stack as in a
@@ -138,6 +142,7 @@
 //! [`AppShellEvent::SearchRequested`] does.
 
 use std::ops::Range;
+use std::sync::{Arc, LazyLock};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -152,8 +157,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity,
-    EventEmitter, FontWeight, InteractiveElement as _, IntoElement, Keystroke, OperatingSystem,
-    ParentElement as _, Pixels, Render, Role, SharedString, Stateful,
+    EventEmitter, FontFeatures, FontWeight, Hsla, InteractiveElement as _, IntoElement, Keystroke,
+    OperatingSystem, ParentElement as _, Pixels, Render, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, WeakEntity, Window, div, px,
     rems,
 };
@@ -169,7 +174,13 @@ const MIN_BOTTOM_HEIGHT: f32 = 120.;
 /// The main region's lowest while the bottom region is shown.
 const MIN_MAIN_HEIGHT: f32 = 160.;
 const RAIL_WIDTH: f32 = 48.;
-const HEADER_HEIGHT: f32 = 30.;
+const HEADER_HEIGHT: f32 = 28.;
+/// Panel header titles, in rems: 11 px at the Kit's 16 px rem.
+const HEADER_TEXT: f32 = 0.6875;
+/// Breadcrumb steps, in rems: 13 px at the Kit's 16 px rem.
+const CRUMB_TEXT: f32 = 0.8125;
+/// How much of the muted colour the breadcrumb's separators keep.
+const SEPARATOR_OPACITY: f32 = 0.6;
 /// A collapsed panel: its header and the panel's bottom border.
 const COLLAPSED_HEIGHT: f32 = HEADER_HEIGHT + 1.;
 const MIN_PANEL_HEIGHT: f32 = 80.;
@@ -197,6 +208,11 @@ const LEFT_ID: &str = "app-shell-left";
 const RIGHT_ID: &str = "app-shell-right";
 const BOTTOM_ID: &str = "app-shell-bottom";
 const RAIL_ID: &str = "app-shell-rail";
+
+/// Digits of one width (OpenType `tnum`), so a count or a position in the status bar keeps its
+/// width as it changes.
+static TABULAR_FIGURES: LazyLock<FontFeatures> =
+    LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
 
 /// One panel of a side. `id` must be unique in the shell. A panel with an empty `title` and no
 /// `actions` is headless: its body fills the panel and it cannot be collapsed.
@@ -749,6 +765,7 @@ impl AppShell {
             theme.secondary_hover,
             theme.radius,
         );
+        let separator = muted.opacity(SEPARATOR_OPACITY);
         let last = self.crumbs.len() - 1;
         let steps = self.crumbs.iter().enumerate().map(|(ix, crumb)| {
             let step = h_flex()
@@ -769,7 +786,7 @@ impl AppShell {
             let step = if ix == last {
                 step.role(Role::Label)
                     .text_color(foreground)
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(FontWeight::SEMIBOLD)
             } else {
                 let id = crumb.id.clone();
                 step.role(Role::Link)
@@ -783,7 +800,11 @@ impl AppShell {
             h_flex()
                 .min_w_0()
                 .gap_0p5()
-                .child(Icon::new(IconName::ChevronRight).xsmall().text_color(muted))
+                .child(
+                    Icon::new(IconName::ChevronRight)
+                        .xsmall()
+                        .text_color(separator),
+                )
                 .child(step)
         });
         Some(
@@ -793,7 +814,7 @@ impl AppShell {
                 .aria_label("Breadcrumb")
                 .min_w_0()
                 .gap_0p5()
-                .text_sm()
+                .text_size(rems(CRUMB_TEXT))
                 .children(steps)
                 .into_any_element(),
         )
@@ -802,6 +823,8 @@ impl AppShell {
     fn render_panel(&self, side: Side, ix: usize, cx: &mut Context<Self>) -> Div {
         let panel = &self.column(side).panels[ix];
         let theme = cx.theme();
+        let (border, muted) = (theme.border, theme.muted_foreground);
+        let (_, foreground) = side_colors(side, cx);
         let folded = panel.folded();
         let header = (!panel.headless()).then(|| {
             let chevron = if folded {
@@ -824,17 +847,16 @@ impl AppShell {
                         })
                     }))
             });
+            // A label on the column's fill rather than a bar: no rule under it (see `# Adapt`).
             h_flex()
                 .h(px(HEADER_HEIGHT))
                 .flex_shrink_0()
                 .gap_1()
                 .pl_2()
                 .pr_1()
-                .when(!folded, |el| el.border_b_1())
-                .border_color(theme.border)
-                .text_sm()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.muted_foreground)
+                .text_size(rems(HEADER_TEXT))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(muted)
                 .child(
                     h_flex()
                         .id(SharedString::from(format!("panel-title-{}", panel.id)))
@@ -847,6 +869,7 @@ impl AppShell {
                         .h_full()
                         .gap_1()
                         .cursor_pointer()
+                        .hover(move |title| title.text_color(foreground))
                         .child(Icon::new(chevron).xsmall())
                         .child(div().min_w_0().truncate().child(panel.title.clone()))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -859,7 +882,7 @@ impl AppShell {
         let last = ix + 1 == self.column(side).panels.len();
         let element = v_flex()
             .when(!last, |el| el.border_b_1())
-            .border_color(theme.border)
+            .border_color(border)
             .children(header);
         if folded {
             element.flex_none()
@@ -910,15 +933,12 @@ impl AppShell {
             Side::Right => RIGHT_ID,
             Side::Bottom => BOTTOM_ID,
         };
-        let theme = cx.theme();
-        // The columns are the side tier, the bottom region the content tier (see `# Adapt`).
-        let surface = match side {
-            Side::Left | Side::Right => theme.sidebar,
-            Side::Bottom => theme.background,
-        };
+        // Each side is painted by its role (see `# Adapt`).
+        let (surface, foreground) = side_colors(side, cx);
         landmark(id, side, self.column_label(side))
             .size_full()
             .bg(surface)
+            .text_color(foreground)
             .child(body)
             .into_any_element()
     }
@@ -945,6 +965,7 @@ impl AppShell {
                 .h_full()
                 .flex_shrink_0()
                 .bg(theme.sidebar)
+                .text_color(theme.sidebar_foreground)
                 .border_r_1()
                 .border_color(theme.sidebar_border)
                 .child(rail.cached(fill())),
@@ -997,7 +1018,9 @@ impl AppShell {
     fn render_status(&self, cx: &mut Context<Self>) -> StatusBar {
         let (left, right) = &self.status;
         let bar = left.iter().chain(self.message.as_ref()).enumerate().fold(
-            StatusBar::new().h(px(STATUS_BAR_HEIGHT)),
+            StatusBar::new()
+                .h(px(STATUS_BAR_HEIGHT))
+                .font_features(TABULAR_FIGURES.clone()),
             |bar, (ix, item)| bar.left(self.status_item(item, ix == left.len(), cx)),
         );
         right.iter().fold(bar, |bar, item| {
@@ -1013,6 +1036,17 @@ fn key_hint(keys: &str, os: OperatingSystem) -> Vec<Keystroke> {
         .map(|key| Keystroke::parse_with_os(key, os))
         .collect::<Result<_, _>>()
         .unwrap_or_default()
+}
+
+/// The fill and the text colour of a side by its role: navigation on the left, related
+/// information on the right, content below the main region (see `# Adapt`).
+fn side_colors(side: Side, cx: &App) -> (Hsla, Hsla) {
+    let theme = cx.theme();
+    match side {
+        Side::Left => (theme.sidebar, theme.sidebar_foreground),
+        Side::Right => (theme.group_box, theme.group_box_foreground),
+        Side::Bottom => (theme.background, theme.foreground),
+    }
 }
 
 /// A status item's icon in its tone's colour; `Normal` keeps the status bar's text colour.

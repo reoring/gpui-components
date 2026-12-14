@@ -1,0 +1,71 @@
+[
+  {
+    "do": "press",
+    "target": {
+      "id": "file-tree.node.6"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "file-tree.node.6"
+    },
+    "selected": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "file-tree.node.4"
+    },
+    "selected": false
+  },
+  {
+    "do": "collapse",
+    "target": {
+      "id": "file-tree.node.3"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "file-tree.node.3"
+    },
+    "expanded": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "file-tree.node.5"
+    },
+    "absent": true
+  },
+  {
+    "do": "key",
+    "keys": "up"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "file-tree.node.3"
+    },
+    "selected": true
+  },
+  {
+    "do": "key",
+    "keys": "right"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "file-tree.node.3"
+    },
+    "expanded": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "file-tree.node.5"
+    },
+    "absent": false
+  }
+]

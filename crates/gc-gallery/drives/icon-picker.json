@@ -1,0 +1,65 @@
+[
+  {
+    "do": "focus",
+    "target": {
+      "name": "Search icons",
+      "role": "textInput"
+    }
+  },
+  {
+    "do": "setValue",
+    "target": {
+      "name": "Search icons",
+      "role": "textInput"
+    },
+    "value": "book"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "rocket",
+      "role": "listBoxOption"
+    },
+    "absent": true
+  },
+  {
+    "do": "key",
+    "keys": "down"
+  },
+  {
+    "do": "key",
+    "keys": "right"
+  },
+  {
+    "do": "key",
+    "keys": "enter"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "bookmark",
+      "role": "listBoxOption"
+    },
+    "selected": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "book-open",
+      "role": "listBoxOption"
+    },
+    "selected": false
+  },
+  {
+    "do": "key",
+    "keys": "escape"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Search icons",
+      "role": "textInput"
+    },
+    "focused": true
+  }
+]

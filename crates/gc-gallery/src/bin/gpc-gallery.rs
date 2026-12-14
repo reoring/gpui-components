@@ -1,8 +1,8 @@
 //! `gpc-gallery`: the windowed showcase viewer, an external `gpc` command (`gpc gallery <id>`).
 //!
 //! `gpc-gallery describe` prints its `CommandManifest`, `gpc-gallery --list` prints one
-//! `id<TAB>kind<TAB>title` line per showcase, and `gpc-gallery <id> [--theme light|dark]` opens
-//! the showcase in one window of its logical size; the process exits when the window closes.
+//! `id<TAB>kind<TAB>title` line per showcase, and `gpc-gallery <id> [--theme light|dark] [--pack id]`
+//! opens the showcase in one window of its logical size; the process exits when the window closes.
 //! On Unix, `--drive` explicitly exposes that window to Drive for the life of the app.
 
 use std::cell::RefCell;
@@ -44,6 +44,9 @@ struct Cli {
     /// Theme mode the showcase is drawn in.
     #[arg(long, value_enum, default_value_t = ThemeArg::Light)]
     theme: ThemeArg,
+    /// Registered theme to use instead of the Kit's built-in theme.
+    #[arg(long, conflicts_with = "list")]
+    pack: Option<String>,
     /// Let agents read and operate this window through its local Drive socket.
     #[cfg(unix)]
     #[arg(long, conflicts_with = "list")]
@@ -101,9 +104,22 @@ fn run(cli: Cli) -> Result<(), GpcError> {
         )
     })?;
     let showcase = find(showcases, &id)?;
+    let pack = cli
+        .pack
+        .map(|id| {
+            gc_themes::THEMES
+                .iter()
+                .find(|theme| theme.id == id)
+                .map(|theme| theme.source)
+                .ok_or_else(|| {
+                    GpcError::new(ErrorCode::UnknownTheme, format!("Unknown theme '{id}'"))
+                })
+        })
+        .transpose()?;
     open(
         showcase,
         cli.theme,
+        pack,
         #[cfg(unix)]
         cli.drive,
     )
@@ -143,7 +159,12 @@ fn find(showcases: Vec<Showcase>, id: &str) -> Result<Showcase, GpcError> {
 /// Runs the windowed app until the showcase's window closes. Host duties as `gc-showcase`
 /// documents them: init the Kit, select the theme, open a window of the showcase's size, and
 /// wrap the built view in the Kit's `Root`.
-fn open(showcase: Showcase, theme: ThemeArg, #[cfg(unix)] drive: bool) -> Result<(), GpcError> {
+fn open(
+    showcase: Showcase,
+    theme: ThemeArg,
+    pack: Option<&'static str>,
+    #[cfg(unix)] drive: bool,
+) -> Result<(), GpcError> {
     let failure: Rc<RefCell<Option<GpcError>>> = Rc::default();
     let failed = failure.clone();
     #[cfg(unix)]
@@ -158,7 +179,18 @@ fn open(showcase: Showcase, theme: ThemeArg, #[cfg(unix)] drive: bool) -> Result
                 ThemeArg::Light => ThemeMode::Light,
                 ThemeArg::Dark => ThemeMode::Dark,
             };
-            Theme::change(mode, None, cx);
+            if let Some(source) = pack {
+                let result = cx.text_system().add_fonts(gc_themes::fonts())
+                    .map_err(|err| GpcError::new(ErrorCode::ThemeInvalid, format!("Cannot load fonts: {err:#}")))
+                    .and_then(|()| gc_showcase::apply_theme(source, mode, None, cx));
+                if let Err(error) = result {
+                    *failed.borrow_mut() = Some(error);
+                    cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+                    return;
+                }
+            } else {
+                Theme::change(mode, None, cx);
+            }
 
             let (width, height) = showcase.size;
             let options = WindowOptions {
@@ -252,6 +284,13 @@ fn describe() -> CommandManifest {
                 default: Some("light".to_owned()),
                 description: "Theme mode the showcase is drawn in.".to_owned(),
             },
+            OptionManifest {
+                flag: "--pack <id>".to_owned(),
+                kind: OptionType::Enum,
+                choices: gc_themes::THEMES.iter().map(|theme| theme.id.to_owned()).collect(),
+                default: None,
+                description: "Registered theme to apply to the whole window.".to_owned(),
+            },
             #[cfg(unix)]
             OptionManifest {
                 flag: "--drive".to_owned(),
@@ -267,6 +306,7 @@ fn describe() -> CommandManifest {
         examples: vec![
             "gpc gallery --list".to_owned(),
             "gpc gallery settings-page --theme dark".to_owned(),
+            "gpc gallery document-workspace --pack quartz".to_owned(),
         ],
         exit_codes: vec![
             ExitCodeDoc {
@@ -275,7 +315,7 @@ fn describe() -> CommandManifest {
             },
             ExitCodeDoc {
                 code: exit::FAILED,
-                when: "Unknown showcase id (ERR_UNKNOWN_SHOWCASE), no display server (ERR_DISPLAY_UNAVAILABLE), or the window could not be opened."
+                when: "Unknown showcase or theme, invalid theme, no display server, or the window could not be opened."
                     .to_owned(),
             },
             ExitCodeDoc {

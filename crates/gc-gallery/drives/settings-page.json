@@ -75,6 +75,14 @@
     "selected": true
   },
   {
+    "do": "expect",
+    "target": {
+      "name": "Save",
+      "role": "button"
+    },
+    "disabled": true
+  },
+  {
     "do": "press",
     "target": {
       "name": "Privacy",
@@ -103,5 +111,21 @@
       "role": "switch"
     },
     "toggled": "false"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Save",
+      "role": "button"
+    },
+    "disabled": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "1 unsaved change",
+      "role": "status"
+    },
+    "absent": false
   }
 ]

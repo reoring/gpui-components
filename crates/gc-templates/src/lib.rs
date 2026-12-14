@@ -120,6 +120,11 @@ templates! {
     property_sheet: "property-sheet", "Property sheet", Block, "Content";
     log_view: "log-view", "Log view", Block, "Tools";
     code_view: "code-view", "Code view", Block, "Tools";
+    workspace_header: "workspace-header", "Workspace header", Block, "Shell";
+    document_page: "document-page", "Document page", Page, "Content";
+    agent_card: "agent-card", "Agent card", Block, "AI Chat";
+    activity_feed: "activity-feed", "Activity feed", Block, "Content";
+    backlink_list: "backlink-list", "Backlink list", Block, "Content";
 }
 
 #[cfg(test)]

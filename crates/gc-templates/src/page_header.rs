@@ -53,9 +53,17 @@
 //!
 //! One band across the top of the page, square, a hairline under it: Back on the left, the
 //! title beside it with the copy button, under it the meta line as a muted caption
-//! (`Job · billing · ◷ 2d4h`), then the status and the notice. Actions are small outline buttons
-//! at the right end, top-aligned with the title, in the order given. A long title is cut at the
-//! end and shown whole in its tooltip and accessible name.
+//! (`Job · billing · ◷ 2d4h`), then the status and the notice. The title is the one heading of
+//! the band, semibold in the text colour; everything under it is smaller or muted, so it reads
+//! first. Actions are small outline buttons at the right end, top-aligned with the title, in the
+//! order given.
+//!
+//! Nothing is clipped at a narrow width. A long title wraps onto `TITLE_LINES` lines and is then
+//! cut at the end, shown whole in its tooltip, its accessible name and what the copy button
+//! copies. The meta line wraps between its parts, never inside a part's icon and word; the
+//! status and the notice wrap under their first word, the dot on the first line. When the band
+//! cannot hold `TITLE_MIN_WIDTH` of title beside the actions, the actions move to a line of
+//! their own under the title, still at the right end, and wrap there.
 //!
 //! A destructive action ([`HeaderAction::destructive`], e.g. Delete) is the Kit's outline danger
 //! button: its word and frame in the danger colour on a faint danger tint. It is not moved or set
@@ -66,7 +74,8 @@
 //! # Keys
 //!
 //! Back, the copy button and the actions are Kit buttons: Tab moves through them, Enter or Space
-//! presses them. A disabled action takes no press; the pointer still shows its reason.
+//! presses them (the copy button copies the whole title). A disabled action takes no press; the
+//! pointer still shows its reason.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -75,7 +84,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Context, Div, EventEmitter, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    App, Context, EventEmitter, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window, div, rems,
 };
@@ -86,6 +95,13 @@ const COPY_TITLE: &str = "Copy the title";
 pub const META_SEPARATOR: &str = "·";
 /// Diameter of a tone's dot, in rems.
 const DOT: f32 = 0.5;
+/// The line box of the status and the notice, in rems: the dot is centred on its first line.
+const LINE: f32 = 1.5;
+/// Lines of the title before it is cut.
+const TITLE_LINES: usize = 2;
+/// The narrowest the title's column gets beside the actions, in rems; narrower, the actions go
+/// under it.
+const TITLE_MIN_WIDTH: f32 = 12.;
 
 /// What the header shows.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -240,28 +256,26 @@ fn text_color(tone: Tone, cx: &App) -> Hsla {
     }
 }
 
-/// A line of a dot and a word: the status or the notice.
+/// A line of a dot and a word: the status or the notice. The text wraps; the dot stays on its
+/// first line.
 fn toned_line(
     id: &'static str,
     text: &SharedString,
     tone: Tone,
     cx: &App,
 ) -> impl IntoElement + use<> {
+    let dot = div().size(rems(DOT)).rounded_full().bg(dot_color(tone, cx));
     h_flex()
         .id(id)
         .role(Role::Status)
         .aria_label(text.clone())
+        .items_start()
         .gap_2()
         .min_w_0()
+        .line_height(rems(LINE))
         .text_color(text_color(tone, cx))
-        .child(
-            div()
-                .size(rems(DOT))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(dot_color(tone, cx)),
-        )
-        .child(div().min_w_0().truncate().child(text.clone()))
+        .child(h_flex().h(rems(LINE)).flex_shrink_0().child(dot))
+        .child(div().min_w_0().whitespace_normal().child(text.clone()))
 }
 
 /// The header. See the module documentation.
@@ -290,6 +304,7 @@ impl PageHeader {
         let header = cx.weak_entity();
         let tooltip = title.clone();
         h_flex()
+            .items_start()
             .gap_1()
             .min_w_0()
             .child(
@@ -299,62 +314,75 @@ impl PageHeader {
                     .aria_level(1)
                     .aria_label(title.clone())
                     .min_w_0()
-                    .truncate()
+                    .whitespace_normal()
+                    .line_clamp(TITLE_LINES)
+                    .text_ellipsis()
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
                     .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
                     .child(title.clone()),
             )
             .child(
-                Clipboard::new("page-copy-title")
-                    .xsmall()
-                    .tooltip(COPY_TITLE)
-                    .accessibility_label(COPY_TITLE)
-                    .value(title)
-                    .on_copied(move |value, _, cx| {
-                        // Fails only once the header is gone, when nobody is left to tell.
-                        header
-                            .update(cx, |_, cx| cx.emit(PageHeaderEvent::Copied(value)))
-                            .ok();
-                    }),
+                div().flex_shrink_0().pt_0p5().child(
+                    Clipboard::new("page-copy-title")
+                        .xsmall()
+                        .tooltip(COPY_TITLE)
+                        .accessibility_label(COPY_TITLE)
+                        .value(title)
+                        .on_copied(move |value, _, cx| {
+                            // Fails only once the header is gone, when nobody is left to tell.
+                            header
+                                .update(cx, |_, cx| cx.emit(PageHeaderEvent::Copied(value)))
+                                .ok();
+                        }),
+                ),
             )
     }
 
-    fn render_meta(&self, cx: &App) -> Option<Div> {
+    /// The meta line: its parts wrap as units, each separator with the part after it.
+    fn render_meta(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let meta = &self.header.meta;
         shown_meta(meta).next()?;
-        let line = h_flex()
-            .id("page-meta")
-            .role(Role::Label)
-            .aria_label(meta_label(meta))
-            .gap_2()
-            .min_w_0()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground);
         let parts = shown_meta(meta).enumerate().map(|(ix, part)| {
             h_flex()
                 .gap_2()
-                .flex_shrink_0()
+                .min_w_0()
+                .max_w_full()
                 .when(ix > 0, |part| part.child(META_SEPARATOR))
                 .child(
                     h_flex()
                         .gap_1()
-                        .when_some(part.icon, |line, icon| line.child(Icon::new(icon).xsmall()))
-                        .child(part.text.clone()),
+                        .min_w_0()
+                        .when_some(part.icon, |line, icon| {
+                            line.child(Icon::new(icon).xsmall().flex_shrink_0())
+                        })
+                        .child(div().min_w_0().whitespace_normal().child(part.text.clone())),
                 )
         });
         Some(
-            div()
+            h_flex()
+                .id("page-meta")
+                .role(Role::Label)
+                .aria_label(meta_label(meta))
+                .flex_wrap()
+                .gap_x_2()
+                .gap_y_0p5()
                 .min_w_0()
-                .overflow_hidden()
-                .child(line.children(parts)),
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .children(parts),
         )
     }
 
+    /// The actions, at the right end of the title's line, or of a line of their own when they
+    /// move under the title; they wrap there.
     fn render_actions(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         h_flex()
+            .flex_wrap()
+            .justify_end()
             .gap_1()
-            .flex_shrink_0()
+            .ml_auto()
+            .max_w_full()
             .children(self.header.actions.iter().map(|action| {
                 let id = action.id.clone();
                 Button::new(SharedString::from(format!("page-action-{}", action.id)))
@@ -388,11 +416,14 @@ impl Render for PageHeader {
         let meta = self.render_meta(cx);
         let actions = self.render_actions(cx);
         let theme = cx.theme();
+        // The band wraps: below `TITLE_MIN_WIDTH` of title beside them, the actions take a line
+        // of their own.
         h_flex()
             .id("page-header")
             .role(Role::Group)
             .aria_label(self.header.title.clone())
             .w_full()
+            .flex_wrap()
             .items_start()
             .gap_2()
             .pl_2()
@@ -406,6 +437,7 @@ impl Render for PageHeader {
                 Button::new("page-back")
                     .ghost()
                     .small()
+                    .flex_shrink_0()
                     .icon(IconName::ArrowLeft)
                     .tooltip(BACK)
                     .accessibility_label(BACK)
@@ -416,7 +448,7 @@ impl Render for PageHeader {
             .child(
                 v_flex()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(rems(TITLE_MIN_WIDTH))
                     .gap_1()
                     .child(title)
                     .children(meta)

@@ -6,6 +6,14 @@
 //! page updates its own copy and emits one event per change, so the application stores the
 //! choice the moment it is made, and Finish Setup (or its key) emits [`WelcomePageEvent::Finished`].
 //!
+//! The heading is the page's title (`Heading`, level 1); sections are set apart by space, not
+//! rules. A card group is a radio group named after its section, and each card a radio button
+//! named after its title. The selected card has a primary border and a filled "Selected" strip
+//! with a check; the keyboard focus draws a separate ring around the card, so focus and
+//! selection never look alike. At narrow widths nothing is cut off: a row's control moves under
+//! its text, cards wrap onto further rows, and Finish Setup wraps under the footer's note while
+//! staying at the right.
+//!
 //! # Use
 //!
 //! ```ignore
@@ -34,6 +42,8 @@
 //! - [`CardChoice::optional`]: whether clicking the selected card clears the choice.
 //! - `FINISH_LABEL` and the binding in [`bind_keys`].
 //! - The heading shows a Kit icon; an application logo is `Icon::empty().path(…)`.
+//! - `COLUMN_WIDTH`, `CARD_MIN_WIDTH`, `ROW_TEXT_MIN_WIDTH`, `HEADING_ICON_SIZE`, `TITLE_SIZE`
+//!   and `RING_OUTSET`.
 //!
 //! # Keys
 //!
@@ -52,8 +62,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, actions, div, px,
+    IntoElement, KeyBinding, ParentElement as _, Render, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Toggled, Window, actions, div, px, rems,
+    transparent_black,
 };
 
 actions!(welcome_page, [FinishSetup]);
@@ -63,11 +74,15 @@ pub const KEY_CONTEXT: &str = "WelcomePage";
 const FINISH_LABEL: &str = "Finish Setup";
 /// Widest the column gets; narrower windows shrink it.
 const COLUMN_WIDTH: f32 = 640.;
-/// Narrowest a card gets before its row wraps.
+/// Narrowest a card gets before the cards wrap onto another row.
 const CARD_MIN_WIDTH: f32 = 160.;
 /// Narrowest a row's text gets before its control moves below it.
 const ROW_TEXT_MIN_WIDTH: f32 = 240.;
 const HEADING_ICON_SIZE: f32 = 40.;
+/// The page title's size, in rems: 28 px at the 16 px rem.
+const TITLE_SIZE: f32 = 1.75;
+/// How far the focus ring sits outside a card: a 2 px gap and the 2 px ring.
+const RING_OUTSET: f32 = 4.;
 
 /// Bind Finish Setup's key: Cmd+Enter on macOS, Ctrl+Enter elsewhere. Call once at startup.
 pub fn bind_keys(cx: &mut App) {
@@ -247,15 +262,23 @@ impl WelcomePage {
             .child(
                 Icon::new(self.welcome.icon.clone())
                     .with_size(px(HEADING_ICON_SIZE))
+                    .flex_shrink_0()
                     .text_color(theme.primary),
             )
             .child(
+                // Long titles wrap beside the icon instead of running past the column.
                 v_flex()
+                    .flex_1()
+                    .min_w_0()
                     .gap_1()
                     .child(
                         div()
-                            .text_2xl()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .id("welcome-title")
+                            .role(Role::Heading)
+                            .aria_level(1)
+                            .aria_label(self.welcome.title.clone())
+                            .text_size(rems(TITLE_SIZE))
+                            .font_weight(FontWeight::BOLD)
                             .child(self.welcome.title.clone()),
                     )
                     .child(
@@ -269,7 +292,7 @@ impl WelcomePage {
 
     fn render_section(&self, ix: usize, cx: &mut Context<Self>) -> Div {
         let section = &self.welcome.sections[ix];
-        let title = div().text_lg().font_weight(FontWeight::SEMIBOLD);
+        let title = div().text_base().font_weight(FontWeight::SEMIBOLD);
         v_flex()
             .gap_4()
             .child(titled(
@@ -279,9 +302,18 @@ impl WelcomePage {
             ))
             .children((0..section.rows.len()).map(|row| self.render_row(ix, row, cx)))
             .children(section.cards.as_ref().map(|choice| {
-                h_flex().w_full().flex_wrap().gap_3().children(
-                    (0..choice.cards.len()).map(|card| self.render_card(ix, choice, card, cx)),
-                )
+                // Pulled out by the ring's outset, so the cards' faces line up with the text.
+                h_flex()
+                    .id(SharedString::from(format!("welcome-{}-choices", choice.id)))
+                    .role(Role::RadioGroup)
+                    .aria_label(section.title.clone())
+                    .mx(px(-RING_OUTSET))
+                    .flex_wrap()
+                    .items_stretch()
+                    .gap_2()
+                    .children(
+                        (0..choice.cards.len()).map(|card| self.render_card(ix, choice, card, cx)),
+                    )
             }))
     }
 
@@ -348,14 +380,18 @@ impl WelcomePage {
                     Some(row.description.clone()),
                     cx,
                 )
-                .flex_1()
-                .min_w(px(ROW_TEXT_MIN_WIDTH)),
+                // Shares the line with the control while it keeps `ROW_TEXT_MIN_WIDTH`, and
+                // can still shrink below it in a column narrower than that.
+                .flex_basis(px(ROW_TEXT_MIN_WIDTH))
+                .flex_grow(1.)
+                .min_w_0(),
             )
             .child(control)
     }
 
     /// A card: icon, title and description on top, a strip below that says "Select" or, on the
     /// selected card, shows a check and "Selected" on the primary colour, with a primary border.
+    /// The keyboard focus rings the card from `RING_OUTSET` outside it.
     fn render_card(
         &self,
         section: usize,
@@ -367,7 +403,12 @@ impl WelcomePage {
         let selected = choice.selected == Some(ix);
         let theme = cx.theme();
         let radius = theme.radius_lg;
-        let (primary, border, hover_border) = (theme.primary, theme.border, theme.muted_foreground);
+        let (primary, border, hover_border, ring) = (
+            theme.primary,
+            theme.border,
+            theme.muted_foreground,
+            theme.ring,
+        );
         let strip = h_flex()
             .h_8()
             .justify_center()
@@ -392,10 +433,8 @@ impl WelcomePage {
                         .child("Select")
                 }
             });
-        v_flex()
-            .id((SharedString::from(format!("welcome-{}", choice.id)), ix))
+        let face = v_flex()
             .flex_1()
-            .min_w(px(CARD_MIN_WIDTH))
             .rounded(radius)
             .border_1()
             .bg(theme.background)
@@ -403,20 +442,24 @@ impl WelcomePage {
             .when(!selected, |card| {
                 card.hover(|style| style.border_color(hover_border))
             })
-            .tab_index(0)
-            .focus_visible(|style| style.border_color(theme.ring))
-            .cursor_pointer()
             .child(
                 v_flex()
+                    .flex_1()
                     .items_center()
                     .gap_1()
                     .p_4()
                     .child(
                         h_flex()
+                            .max_w_full()
                             .gap_2()
-                            .child(Icon::new(card.icon.clone()).text_color(theme.foreground))
+                            .child(
+                                Icon::new(card.icon.clone())
+                                    .flex_shrink_0()
+                                    .text_color(theme.foreground),
+                            )
                             .child(
                                 div()
+                                    .min_w_0()
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(card.title.clone()),
                             ),
@@ -429,7 +472,29 @@ impl WelcomePage {
                             .child(card.description.clone()),
                     ),
             )
-            .child(strip)
+            .child(strip);
+        // The focusable frame around the face: clear until the keyboard focus rings it.
+        v_flex()
+            .id((SharedString::from(format!("welcome-{}", choice.id)), ix))
+            .role(Role::RadioButton)
+            .aria_label(card.title.clone())
+            .aria_description(card.description.clone())
+            .aria_toggled(if selected {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+            .flex_basis(px(CARD_MIN_WIDTH + 2. * RING_OUTSET))
+            .flex_grow(1.)
+            .min_w_0()
+            .p(px(RING_OUTSET / 2.))
+            .rounded(radius + px(RING_OUTSET))
+            .border_2()
+            .border_color(transparent_black())
+            .tab_index(0)
+            .focus_visible(move |style| style.border_color(ring))
+            .cursor_pointer()
+            .child(face)
             .on_click(cx.listener(move |this, _, _, cx| this.pick(section, ix, cx)))
     }
 
@@ -446,13 +511,18 @@ impl WelcomePage {
             .gap_3()
             .child(
                 div()
+                    .flex_basis(px(ROW_TEXT_MIN_WIDTH))
+                    .flex_grow(1.)
+                    .min_w_0()
                     .text_sm()
                     .text_color(theme.muted_foreground)
                     .child(self.welcome.footer_note.clone()),
             )
             .child(
+                // Stays at the right, also when it wraps under the note.
                 Button::new("welcome-finish")
                     .primary()
+                    .ml_auto()
                     .label(FINISH_LABEL)
                     .when_some(finish_key, |button, key| {
                         button.child(div().text_color(key_color).child(key.appearance(false)))

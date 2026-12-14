@@ -1,8 +1,10 @@
 //! Usage example of the `review-dialog` template with a long change: applying a ConfigMap's YAML
-//! changes 200 keys. Short values sit beside their path; long ones stack under it, and the
-//! longest are cut to three lines with the whole value in a tooltip. The lines scroll inside the
-//! dialog, which stays within the window with its title and buttons in view. Every answer returns
-//! the focus to what had it before.
+//! changes 200 keys. A caption over the lines counts them by what they do (160 changed, 20 added,
+//! 20 removed). Short values sit beside their path; long ones stack under it, and the longest are
+//! cut to three lines with the whole value in a tooltip. The lines scroll inside the dialog,
+//! which stays within the window with its title and buttons in view; in a narrower window fewer
+//! values fit beside their path and more lines stack. Every answer returns the focus to what had
+//! it before.
 
 use gc_showcase::gpui_kit::component::button::Button;
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};

@@ -12,6 +12,35 @@
       "name": "Find",
       "role": "textInput"
     },
+    "value": "render"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Match 3 of 6",
+      "role": "status"
+    }
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Next match",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Match 4 of 6",
+      "role": "status"
+    }
+  },
+  {
+    "do": "setValue",
+    "target": {
+      "name": "Find",
+      "role": "textInput"
+    },
     "value": "window"
   },
   {
@@ -21,6 +50,13 @@
       "role": "textInput"
     },
     "value": "window"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Match 1 of 1",
+      "role": "status"
+    }
   },
   {
     "do": "key",

@@ -36,5 +36,43 @@
       "role": "switch"
     },
     "toggled": "false"
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Anthropic",
+      "role": "radioButton"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Anthropic",
+      "role": "radioButton"
+    },
+    "toggled": "true"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Ollama",
+      "role": "radioButton"
+    },
+    "toggled": "false"
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Anthropic",
+      "role": "radioButton"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Anthropic",
+      "role": "radioButton"
+    },
+    "toggled": "false"
   }
 ]

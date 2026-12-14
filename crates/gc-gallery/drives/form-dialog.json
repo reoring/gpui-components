@@ -2,7 +2,7 @@
   {
     "do": "setValue",
     "target": {
-      "name": "name@example.com",
+      "name": "Email",
       "role": "textInput"
     },
     "value": "ada@example.com"
@@ -17,7 +17,7 @@
   {
     "do": "expect",
     "target": {
-      "name": "name@example.com",
+      "name": "Email",
       "role": "textInput"
     },
     "absent": true
@@ -32,10 +32,42 @@
   {
     "do": "expect",
     "target": {
-      "name": "name@example.com",
+      "name": "Email",
       "role": "textInput"
     },
     "value": "grace@example.com"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Role: Editor",
+      "role": "button"
+    },
+    "absent": false
+  },
+  {
+    "do": "setValue",
+    "target": {
+      "name": "Email",
+      "role": "textInput"
+    },
+    "value": "grace@"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Enter a complete email address, like name@example.com.",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Send invite",
+      "role": "button"
+    },
+    "disabled": true
   },
   {
     "do": "key",
@@ -44,7 +76,7 @@
   {
     "do": "expect",
     "target": {
-      "name": "name@example.com",
+      "name": "Email",
       "role": "textInput"
     },
     "absent": true

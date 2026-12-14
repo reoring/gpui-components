@@ -1,0 +1,118 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "id": "document.progress"
+    },
+    "value": "2/4"
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Check Color Tokens contrast on the invite sheet",
+      "role": "checkBox"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Check Color Tokens contrast on the invite sheet",
+      "role": "checkBox"
+    },
+    "toggled": "true"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "document.progress"
+    },
+    "value": "3/4"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "document.property.budget"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "document.property.area"
+    },
+    "absent": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "document.properties.toggle"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "document.properties.toggle"
+    },
+    "expanded": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "document.property.area"
+    },
+    "value": "Onboarding"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "document-page.last"
+    },
+    "name": "Properties shown"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "document.property.owner.mina"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "document-page.last"
+    },
+    "name": "Selected Mina Kato"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "document.byline.research-agent"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "document-page.last"
+    },
+    "name": "Selected Research Agent"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "document.action.share"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "document-page.last"
+    },
+    "name": "Action share"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "document.action.publish"
+    },
+    "disabled": true
+  }
+]

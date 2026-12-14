@@ -1,10 +1,11 @@
 //! The `detail-panel` block with more than it holds and values longer than its width: a name
 //! longer than the panel, a long warning status, artifacts with digests in the mono font, a
-//! whole JSON payload, values without a value, an event whose message is cut after three lines
-//! and labels with one chip too long to show whole (its start, and all of it in its tooltip).
-//! The groups scroll under the header; long values wrap. Rerun is an action without an icon: a
-//! button with its word beside the copy and close buttons. Every control answers on the line
-//! under the panel; close it and this example offers it again.
+//! whole JSON payload, values without a value, an event whose message folds after three lines
+//! until its Show more (Show less folds it again) and labels with one chip too long to show
+//! whole (its start, and all of it in its tooltip). The groups scroll under the header; long
+//! values and the status wrap. Rerun is an action without an icon: a button with its word beside
+//! the copy and close buttons. Every control answers on the line under the panel; close it and
+//! this example offers it again.
 
 use gc_showcase::gpui_kit::{AnyView, App, AppContext as _, Window};
 use gc_showcase::{Showcase, Subject};

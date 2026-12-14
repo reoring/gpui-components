@@ -1,5 +1,28 @@
 [
   {
+    "do": "expect",
+    "target": {
+      "name": "All tabs",
+      "role": "button"
+    },
+    "absent": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Close app.rs",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "app.rs",
+      "role": "tab"
+    },
+    "absent": true
+  },
+  {
     "do": "press",
     "target": {
       "name": "README.md",
@@ -17,7 +40,7 @@
   {
     "do": "expect",
     "target": {
-      "name": "app.rs",
+      "name": "main.rs",
       "role": "tab"
     },
     "selected": false

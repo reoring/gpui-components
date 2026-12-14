@@ -1,11 +1,14 @@
-//! File navigation with folders, icons and selection. The footer observes the template's events.
-use gc_showcase::gpui_kit::component::{ActiveTheme as _, IconName, v_flex};
+//! The file tree with a filter typed: only matches and their ancestors remain, held open. The
+//! text beside it observes the template's events.
+use gc_showcase::gpui_kit::component::{ActiveTheme as _, IconName, h_flex};
 use gc_showcase::gpui_kit::{
-    AnyView, App, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Subscription, Window, div,
+    AnyView, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Window, div, px,
 };
 use gc_showcase::{Showcase, Subject, stage};
 use gc_templates::file_tree::{FileTree, FileTreeEvent, Node, TreeOptions};
+
+const SIDEBAR_WIDTH: f32 = 260.;
 
 struct Demo {
     tree: Entity<FileTree>,
@@ -30,21 +33,28 @@ fn folder(id: u64, name: &'static str, children: Vec<Node>) -> Node {
 }
 impl Render for Demo {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
         stage(cx).child(
-            v_flex()
+            h_flex()
                 .size_full()
-                .gap_4()
+                .items_start()
+                .gap_6()
                 .child(
                     div()
-                        .text_xl()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Project files"),
+                        .w(px(SIDEBAR_WIDTH))
+                        .h_full()
+                        .flex_shrink_0()
+                        .p_2()
+                        .rounded(theme.radius_lg)
+                        .bg(theme.sidebar)
+                        .child(self.tree.clone()),
                 )
-                .child(div().flex_1().min_h_0().child(self.tree.clone()))
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
                         .child(self.status.clone()),
                 ),
         )

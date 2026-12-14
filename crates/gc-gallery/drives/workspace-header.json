@@ -1,0 +1,264 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.crumb.atlas"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.forward"
+    },
+    "disabled": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace-header.back"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.crumb.weekly"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.back"
+    },
+    "disabled": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.mode.source"
+    },
+    "disabled": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.status"
+    },
+    "name": "Read-only"
+  },
+  {
+    "do": "focus",
+    "target": {
+      "id": "workspace-header.forward"
+    }
+  },
+  {
+    "do": "key",
+    "keys": "enter"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.crumb.atlas"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header-demo.last"
+    },
+    "name": "Forward to Project Atlas"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace-header.mode.source"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.mode.source"
+    },
+    "toggled": "true"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.mode.read"
+    },
+    "toggled": "false"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace-header.action.files"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.action.files"
+    },
+    "name": "Show files"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace-header.action.related"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.action.related"
+    },
+    "toggled": "false"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace-header.crumb.projects"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header-demo.last"
+    },
+    "name": "Revealed Projects in Files"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace-header.action.reload"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.action.reload"
+    },
+    "disabled": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.status"
+    },
+    "name": "Reloading…"
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Fail reload",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.status"
+    },
+    "name": "Couldn't reload"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.action.reload"
+    },
+    "disabled": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "22 rem",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.crumbs-more"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.crumb.space"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.crumb.projects"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.crumb.atlas"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.status"
+    },
+    "absent": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace-header.crumbs-more"
+    }
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Design Team",
+      "role": "menuItem"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header-demo.last"
+    },
+    "name": "Revealed Design Team in Files"
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Open Onboarding Flow",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.crumb.onboarding"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.forward"
+    },
+    "disabled": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header-demo.last"
+    },
+    "name": "Opened Onboarding Flow"
+  }
+]

@@ -26,7 +26,8 @@
 //! cx.subscribe(&bar, |this, _, event: &FindBarEvent, cx| match event {
 //!     FindBarEvent::QueryChanged { current, .. } => this.select(current.clone(), cx),
 //!     FindBarEvent::Stepped(range) => this.select(Some(range.clone()), cx),
-//!     FindBarEvent::Closed => this.close_find(cx), // stop rendering the bar, refocus the text
+//!     // Stop rendering the bar; it has already given the focus back.
+//!     FindBarEvent::Closed => this.close_find(cx),
 //! })
 //! .detach();
 //! // Ctrl+F: seed with the selection (optional), then focus.
@@ -60,8 +61,10 @@
 //! bar.update(cx, |bar, cx| bar.set_found(Some(Found { current: Some(4), total: 17 }), cx));
 //! ```
 //!
-//! The bar is open while the application renders it; it never hides itself. Kit components need
-//! the window's root to be the Kit's `Root`; `gpui_kit::open_window` sets that up.
+//! The bar is open while the application renders it; it never hides itself. [`FindBar::focus`]
+//! remembers what had the focus (the text), and closing gives the focus back to it before
+//! [`FindBarEvent::Closed`] is emitted. Kit components need the window's root to be the Kit's
+//! `Root`; `gpui_kit::open_window` sets that up.
 //!
 //! # Adapt
 //!
@@ -73,33 +76,55 @@
 //!   [`Found`] when it is done, and again after each step.
 //! - [`find_matches`] and [`ignores_case`]: replace to change the rule (whole words, regular
 //!   expressions).
-//! - `PLACEHOLDER`, `SEARCHING`, `NO_RESULTS` and the tooltips: the application's wording.
+//! - `PLACEHOLDER`, `FIND_LABEL`, `SEARCHING`, `NO_RESULTS`, the button names and
+//!   [`counter_label`]: the application's wording. The key hints in the tooltips follow the
+//!   platform's spelling of the keys (`⇧⏎` on macOS, `Shift+Enter` elsewhere).
 //!
 //! # Keys
 //!
-//! Typing searches as you type. Enter goes to the next match, Shift+Enter to the previous one
-//! (the bar searches: both wrapping; the application searches: [`FindStep`], and the application
-//! decides). Escape closes. The previous / next buttons give the keyboard back to the input.
+//! Typing searches as you type. While an input method composes, nothing is searched: the query
+//! changes when the composition is committed, and Enter and Escape belong to the input method
+//! until then. Enter goes to the next match, Shift+Enter to the previous one (the bar searches:
+//! both wrapping; the application searches: [`FindStep`], and the application decides). Escape
+//! closes, from the input or from any of the bar's buttons, and the focus returns to what had it
+//! before [`FindBar::focus`]. The previous / next buttons give the keyboard back to the input.
+//! The counter is a status: a screen reader hears `Match 4 of 17` or `No results` as it changes,
+//! and every button is named, not only described by its tooltip.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex,
 };
 use gpui_kit::{
-    AppContext as _, ClickEvent, Context, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
-    px,
+    AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
+    FontFeatures, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke,
+    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, rems,
 };
 
 const PLACEHOLDER: &str = "Find";
+/// The accessible name of the query field (a screen reader does not read the placeholder once
+/// a query is typed).
+const FIND_LABEL: &str = "Find";
+/// The accessible name of the whole bar, a search region.
+const BAR_LABEL: &str = "Find bar";
 /// The counter while the application's search runs.
 const SEARCHING: &str = "Searching…";
 const NO_RESULTS: &str = "No results";
-/// Room for the counter, so the buttons do not move as it changes.
-const COUNTER_MIN_WIDTH: f32 = 72.;
+/// The buttons' names, which their tooltips repeat with the key that does the same.
+const PREVIOUS: &str = "Previous match";
+const NEXT: &str = "Next match";
+const CLOSE: &str = "Close find";
+const PREVIOUS_KEYS: &str = "shift-enter";
+const NEXT_KEYS: &str = "enter";
+const CLOSE_KEYS: &str = "escape";
+/// Room for the counter in rems, so the buttons do not move as it changes.
+const COUNTER_MIN_WIDTH: f32 = 4.5;
 
 pub enum FindBarEvent {
     /// The query was edited (typing, [`FindBar::set_query`]): the query, and, when the bar
@@ -113,7 +138,8 @@ pub enum FindBarEvent {
     },
     /// The bar searches: Enter, Shift+Enter or a button moved to this match.
     Stepped(Range<usize>),
-    /// Escape or the close button: stop rendering the bar and refocus the text.
+    /// Escape or the close button: stop rendering the bar. The focus is already back where it
+    /// was before [`FindBar::focus`]; an owner that never called it refocuses the text itself.
     Closed,
 }
 
@@ -152,6 +178,10 @@ pub struct FindBar {
     matches: Vec<Range<usize>>,
     current: Option<usize>,
     counting: Counting,
+    /// What had the focus when [`FindBar::focus`] moved it into the bar; closing returns it.
+    restore_focus: Option<FocusHandle>,
+    /// Tabular figures, so `9/17` and `10/17` line up and the counter does not jitter.
+    tabular: FontFeatures,
     _input_events: Subscription,
 }
 
@@ -170,6 +200,8 @@ impl FindBar {
             matches: Vec::new(),
             current: None,
             counting: Counting::Own,
+            restore_focus: None,
+            tabular: FontFeatures(Arc::new(vec![("tnum".into(), 1)])),
             _input_events,
         }
     }
@@ -196,8 +228,13 @@ impl FindBar {
         self.search(query, cx);
     }
 
-    /// Focus the input with its text selected, so typing replaces the query.
-    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Focus the input with its text selected, so typing replaces the query. What had the focus
+    /// before (the text the bar searches) gets it back when the bar closes.
+    pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.input.focus_handle(cx);
+        if let Some(previous) = window.focused(cx).filter(|focused| *focused != input) {
+            self.restore_focus = Some(previous);
+        }
         self.input.update(cx, |input, cx| {
             input.focus(window, cx);
             input.select_all(window, cx);
@@ -305,7 +342,12 @@ impl FindBar {
         }
     }
 
-    fn close(&mut self, cx: &mut Context<Self>) {
+    /// Give the focus back to what had it before [`Self::focus`], then tell the owner to stop
+    /// rendering the bar.
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(previous) = self.restore_focus.take() {
+            window.focus(&previous, cx);
+        }
         cx.emit(FindBarEvent::Closed);
     }
 }
@@ -326,6 +368,36 @@ fn counter_text(query: &str, found: Option<Found>) -> SharedString {
             current: None,
             total,
         }) => format!("–/{total}").into(),
+    }
+}
+
+/// What a screen reader hears of the counter: nothing for an empty query, `Searching`,
+/// `No results`, `Match 4 of 17`, or `17 matches` with none current.
+pub fn counter_label(query: &str, found: Option<Found>) -> SharedString {
+    match found {
+        _ if query.is_empty() => SharedString::default(),
+        None => SEARCHING.trim_end_matches('…').to_owned().into(),
+        Some(Found { total: 0, .. }) => NO_RESULTS.into(),
+        Some(Found {
+            current: Some(ix),
+            total,
+        }) => format!("Match {} of {total}", ix + 1).into(),
+        Some(Found {
+            current: None,
+            total: 1,
+        }) => "1 match".into(),
+        Some(Found {
+            current: None,
+            total,
+        }) => format!("{total} matches").into(),
+    }
+}
+
+/// A button's tooltip: its name and the key that does the same, spelled the platform's way.
+fn key_hint(name: &str, keys: &'static str) -> SharedString {
+    match Keystroke::parse(keys) {
+        Ok(keystroke) => format!("{name} ({})", Kbd::format(&keystroke)).into(),
+        Err(_) => SharedString::from(name.to_owned()),
     }
 }
 
@@ -388,12 +460,18 @@ impl Render for FindBar {
         let found = self.found();
         let none_found = !self.query.is_empty() && found.is_some_and(|found| found.total == 0);
         let can_step = self.can_step();
-        let step = |id: &'static str, icon: IconName, tooltip: &'static str, forward: bool| {
+        // The small size, as tall as the small input: one line of controls, nothing taller.
+        let step = |id: &'static str,
+                    icon: IconName,
+                    name: &'static str,
+                    keys: &'static str,
+                    forward: bool| {
             Button::new(id)
                 .ghost()
-                .xsmall()
+                .small()
                 .icon(icon)
-                .tooltip(tooltip)
+                .accessibility_label(name)
+                .tooltip(key_hint(name, keys))
                 .disabled(!can_step)
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.step(forward, cx);
@@ -403,6 +481,8 @@ impl Render for FindBar {
 
         h_flex()
             .id("find-bar")
+            .role(Role::Search)
+            .aria_label(BAR_LABEL)
             .flex_shrink_0()
             .gap_1()
             .px_2()
@@ -411,40 +491,60 @@ impl Render for FindBar {
             .border_b_1()
             .border_color(theme.border)
             // The input lets an Escape it does not use bubble up to here.
-            .on_action(cx.listener(|this, _: &Escape, _, cx| this.close(cx)))
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.close(window, cx)))
+            // A focused button has no Escape binding of its own: its Escape arrives as a key.
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let escape =
+                    event.keystroke.key == "escape" && !event.keystroke.modifiers.modified();
+                if escape && !this.input.focus_handle(cx).is_focused(window) {
+                    cx.stop_propagation();
+                    this.close(window, cx);
+                }
+            }))
             .child(
                 div().flex_1().min_w_0().child(
                     Input::new(&self.input)
                         .small()
+                        .aria_label(FIND_LABEL)
                         .prefix(Icon::new(IconName::Search).small().text_color(muted)),
                 ),
             )
             .child(
                 div()
-                    .min_w(px(COUNTER_MIN_WIDTH))
+                    .id("find-bar-counter")
+                    .role(Role::Status)
+                    .aria_label(counter_label(&self.query, found))
+                    .flex_none()
+                    .min_w(rems(COUNTER_MIN_WIDTH))
                     .text_xs()
+                    .font_features(self.tabular.clone())
                     .text_color(if none_found { theme.danger } else { muted })
                     .child(counter_text(&self.query, found)),
             )
             .child(step(
                 "find-previous",
                 IconName::ChevronUp,
-                "Previous match (Shift+Enter)",
+                PREVIOUS,
+                PREVIOUS_KEYS,
                 false,
             ))
             .child(step(
                 "find-next",
                 IconName::ChevronDown,
-                "Next match (Enter)",
+                NEXT,
+                NEXT_KEYS,
                 true,
             ))
             .child(
                 Button::new("find-close")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(IconName::Close)
-                    .tooltip("Close (Escape)")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close(cx))),
+                    .accessibility_label(CLOSE)
+                    .tooltip(key_hint(CLOSE, CLOSE_KEYS))
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| this.close(window, cx)),
+                    ),
             )
     }
 }
@@ -453,7 +553,8 @@ impl Render for FindBar {
 mod tests {
     // Not `super::*`: the glob would bring in GPUI's `test` attribute in place of the built-in one.
     use super::{
-        Found, NO_RESULTS, SEARCHING, counter_text, find_matches, first_at_or_after, ignores_case,
+        Found, NO_RESULTS, SEARCHING, counter_label, counter_text, find_matches, first_at_or_after,
+        ignores_case,
     };
 
     #[test]
@@ -484,6 +585,34 @@ mod tests {
             total: 17,
         };
         assert_eq!(counter_text("x", Some(none_current)).as_ref(), "–/17");
+    }
+
+    #[test]
+    fn the_counter_reads_out_in_words() {
+        assert!(counter_label("", Some(Found::default())).is_empty());
+        assert_eq!(counter_label("x", None).as_ref(), "Searching");
+        assert_eq!(
+            counter_label("x", Some(Found::default())).as_ref(),
+            NO_RESULTS
+        );
+        let fourth = Found {
+            current: Some(3),
+            total: 17,
+        };
+        assert_eq!(counter_label("x", Some(fourth)).as_ref(), "Match 4 of 17");
+        let one = Found {
+            current: None,
+            total: 1,
+        };
+        assert_eq!(counter_label("x", Some(one)).as_ref(), "1 match");
+        let none_current = Found {
+            current: None,
+            total: 17,
+        };
+        assert_eq!(
+            counter_label("x", Some(none_current)).as_ref(),
+            "17 matches"
+        );
     }
 
     #[test]

@@ -30,6 +30,8 @@ impl ChatPanelEmptyDemo {
                 }
                 // A real application cancels its request first.
                 ChatPanelEvent::Stop => panel.end_reply(true, cx),
+                // A real application asks again for the failed reply.
+                ChatPanelEvent::Retry => panel.begin_reply(cx),
                 ChatPanelEvent::RemoveChip(index) => {
                     this.chips.remove(*index);
                     panel.set_context(this.chips.clone(), cx);

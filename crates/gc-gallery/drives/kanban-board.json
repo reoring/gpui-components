@@ -1,0 +1,75 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "name": "8 cards in 5 columns · 1 over its limit",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "In progress: 3 cards, over its limit of 2",
+      "role": "heading"
+    },
+    "absent": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Add card to Blocked",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Draft task 9",
+      "role": "listItem",
+      "within": {
+        "name": "Blocked",
+        "role": "list"
+      }
+    },
+    "absent": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Add card to Review",
+      "role": "button"
+    }
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Add card to Review",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Review: 4 cards, over its limit of 3",
+      "role": "heading"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Move Draft task 11",
+      "role": "button"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "11 cards in 5 columns · 2 over their limits",
+      "role": "status"
+    },
+    "absent": false
+  }
+]

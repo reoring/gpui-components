@@ -1,0 +1,71 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "id": "backlinks"
+    },
+    "value": "7"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "backlinks.row.recovery-keys"
+    },
+    "name": "Recovery Keys"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "backlinks.row.onboarding-flow"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "backlink-list.last"
+    },
+    "name": "Open Onboarding Flow"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "backlinks.row.onboarding-flow"
+    },
+    "selected": true
+  },
+  {
+    "do": "focus",
+    "target": {
+      "id": "backlinks"
+    }
+  },
+  {
+    "do": "key",
+    "keys": "down"
+  },
+  {
+    "do": "key",
+    "keys": "enter"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "backlink-list.last"
+    },
+    "name": "Open Q1 Roadmap"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "backlinks.row.q1-roadmap"
+    },
+    "selected": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "backlinks.row.onboarding-flow"
+    },
+    "selected": false
+  }
+]

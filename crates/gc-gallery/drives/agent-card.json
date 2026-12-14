@@ -1,0 +1,122 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "id": "agent-card.research.status"
+    },
+    "name": "Working: Summarizing 3 new calls"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "agent-card.research"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "agent-card-demo.last"
+    },
+    "name": "Opened Research Agent"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "agent-card.research.stop"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "agent-card.research.status"
+    },
+    "name": "Stopping…"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "agent-card.research.stop"
+    },
+    "disabled": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Settle",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "agent-card.research.stop"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "agent-card.research.status"
+    },
+    "name": "Ready"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "agent-card.importer.status"
+    },
+    "name": "Failed: Couldn't reach the calendar service"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "agent-card.review.status"
+    },
+    "name": "Connecting…"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "agent-card.archive"
+    },
+    "disabled": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "agent-card.shared.stop"
+    },
+    "disabled": true
+  },
+  {
+    "do": "focus",
+    "target": {
+      "id": "agent-card.assistant"
+    }
+  },
+  {
+    "do": "key",
+    "keys": "enter"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "agent-card-demo.last"
+    },
+    "name": "Opened Assistant"
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Run again",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "agent-card.research.stop"
+    },
+    "disabled": false
+  }
+]

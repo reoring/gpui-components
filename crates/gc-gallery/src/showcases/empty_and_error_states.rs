@@ -6,8 +6,9 @@
 use gc_showcase::gpui_kit::assets::IconName;
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gc_showcase::gpui_kit::{
-    AnyView, App, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Subscription, Window, div,
+    AnyView, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div,
 };
 use gc_showcase::{Showcase, Subject, stage};
 use gc_templates::empty_and_error_states::{
@@ -109,6 +110,9 @@ impl Render for StatesDemo {
                 .child(h_flex().flex_1().items_stretch().gap_4().children(panels))
                 .child(
                     div()
+                        .id("last-pressed")
+                        .role(Role::Status)
+                        .aria_label(self.last.clone())
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(self.last.clone()),

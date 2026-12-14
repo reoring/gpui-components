@@ -1,0 +1,112 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "name": "Ana Lima changed Recovery Keys, 3 h ago",
+      "role": "listItem"
+    },
+    "absent": false
+  },
+  {
+    "do": "focus",
+    "target": {
+      "id": "activity-feed.item.atlas-edit"
+    }
+  },
+  {
+    "do": "key",
+    "keys": "down"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "activity-feed.item.synthesis-tags"
+    },
+    "focused": true
+  },
+  {
+    "do": "key",
+    "keys": "enter"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "activity-feed.item.synthesis-tags"
+    },
+    "selected": true
+  },
+  {
+    "do": "key",
+    "keys": "end"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "activity-feed.item.onboarding-screens"
+    },
+    "focused": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Mina Kato edited Project Atlas, 2 min ago",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "activity-feed.item.atlas-edit"
+    },
+    "selected": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "activity-feed.more"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "activity-feed.more"
+    },
+    "name": "Retry"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "You are offline. Older activity will load when you reconnect.",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "activity-feed.more"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Ana Lima wrote up Design Sync · Dec 7, Dec 7",
+      "role": "button"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "activity-feed.more"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "activity-feed.item.synthesis-tags"
+    },
+    "selected": false
+  }
+]

@@ -12,6 +12,41 @@
     "absent": true
   },
   {
+    "do": "expect",
+    "target": {
+      "name": "Answered Cancel.",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Close document",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Don't Save",
+      "role": "button"
+    },
+    "absent": false
+  },
+  {
+    "do": "key",
+    "keys": "enter"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Answered Save.",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
     "do": "press",
     "target": {
       "name": "Close document",

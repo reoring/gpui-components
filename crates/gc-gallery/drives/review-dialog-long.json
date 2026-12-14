@@ -10,6 +10,14 @@
   {
     "do": "expect",
     "target": {
+      "name": "Changes, 200 lines: 160 changed, 20 added, 20 removed",
+      "role": "label"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
       "name": "Apply",
       "role": "button"
     },

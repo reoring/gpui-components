@@ -4,8 +4,13 @@
 //!
 //! The footer compares the saved [`Profile`] with the fields as typed ([`changes`]). Save, enabled
 //! while something changed and [`problems`] finds nothing, stores the values [`trimmed`] and
-//! emits [`ProfilePageEvent::Saved`]; Cancel puts the saved values back. Delete account only
-//! emits [`ProfilePageEvent::DeleteAccount`]: the application confirms (`confirm-dialog`).
+//! emits [`ProfilePageEvent::Saved`]; Cancel puts the saved values back. While either is disabled
+//! its tooltip says why. Delete account only emits [`ProfilePageEvent::DeleteAccount`]: the
+//! application confirms (`confirm-dialog`).
+//!
+//! Every field keeps one line under its control, so the form does not move as it is edited: what
+//! keeps the value from being saved, else how it changed ([`change_note`]), else a hint. Name
+//! and Email are marked required.
 //!
 //! # Use
 //!
@@ -25,10 +30,16 @@
 //!
 //! # Adapt
 //!
-//! - [`Profile`] and the rows of `render`'s form: one `Field` per value; `read` takes each value
-//!   from its control and `set_fields` puts it back.
+//! - [`Profile`] and the rows of `render`'s form: one `Field` per value with its hint (`HINT_*`);
+//!   `read` takes each value from its control and `set_fields` puts it back.
 //! - [`problems`]: which values the page refuses to save.
-//! - The danger zone's copy (`DANGER_*`), `COLUMN_WIDTH`.
+//! - The wording: [`change_note`], [`status`], `NOTHING_TO_SAVE`, `FIX_FIRST`, `NOTHING_TO_UNDO`,
+//!   the danger zone's copy (`DANGER_*`); `COLUMN_WIDTH`, in rems.
+//!
+//! # Keys
+//!
+//! Tab moves through the fields, Delete account and the footer's buttons; disabled buttons are
+//! skipped. The time-zone select opens with Enter or Space and filters as you type.
 
 use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -42,12 +53,24 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
-    px,
+    IntoElement, ParentElement as _, Render, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, rems,
 };
 
-const COLUMN_WIDTH: f32 = 640.;
+/// The width of the form column and of the footer's row, in rems.
+const COLUMN_WIDTH: f32 = 40.;
 const BIO_ROWS: (usize, usize) = (3, 6);
+/// The longest saved value a change note quotes, in characters.
+const NOTE_QUOTE: usize = 32;
+const HINT_NAME: &str = "Shown on your work and in mentions.";
+const HINT_EMAIL: &str = "Where sign-in links and notices go.";
+const HINT_JOB_TITLE: &str = "Optional; shown under your name.";
+const HINT_TIME_ZONE: &str = "Used for dates and reminders.";
+const HINT_BIO: &str = "A few sentences for people who look you up.";
+const UNNAMED: &str = "No name";
+const NOTHING_TO_SAVE: &str = "Nothing to save: every value is as saved.";
+const FIX_FIRST: &str = "Fix the marked fields to save.";
+const NOTHING_TO_UNDO: &str = "Nothing to undo: every value is as saved.";
 const DANGER_TITLE: &str = "Delete account";
 const DANGER_TEXT: &str =
     "Permanently remove your account and everything in it. This cannot be undone.";
@@ -77,6 +100,13 @@ pub enum ProfilePageEvent {
 pub struct Problems {
     pub name: Option<&'static str>,
     pub email: Option<&'static str>,
+}
+
+impl Problems {
+    /// How many values cannot be saved as they are.
+    pub fn count(&self) -> usize {
+        [self.name, self.email].iter().flatten().count()
+    }
 }
 
 /// A name is required; an email address must look like one. Surrounding whitespace is ignored,
@@ -127,6 +157,35 @@ pub fn changes(saved: &Profile, edited: &Profile) -> usize {
     .into_iter()
     .filter(|same| !same)
     .count()
+}
+
+/// What a field says about its change from `saved` to `edited`, compared as typed: `None` when
+/// unchanged, the saved value in quotes when it is short and on one line, else that it changed.
+pub fn change_note(saved: &str, edited: &str) -> Option<SharedString> {
+    if saved == edited {
+        return None;
+    }
+    Some(if saved.trim().is_empty() {
+        "Changed; was empty".into()
+    } else if saved.contains('\n') || saved.chars().count() > NOTE_QUOTE {
+        "Changed".into()
+    } else {
+        format!("Changed from “{saved}”").into()
+    })
+}
+
+/// The footer's report: how many values are unsaved and how many of them keep Save disabled.
+pub fn status(changes: usize, problems: usize) -> SharedString {
+    let changed = match changes {
+        0 => return "All changes saved".into(),
+        1 => "1 unsaved change".to_owned(),
+        n => format!("{n} unsaved changes"),
+    };
+    match problems {
+        0 => changed.into(),
+        1 => format!("{changed} · 1 field to fix").into(),
+        n => format!("{changed} · {n} fields to fix").into(),
+    }
 }
 
 pub struct ProfilePage {
@@ -245,34 +304,92 @@ impl ProfilePage {
     }
 }
 
-/// A titled section of the column.
+/// A titled section of the column; the title is a heading to assistive technology.
 fn section(title: &'static str) -> Div {
     v_flex().gap_3().child(
         div()
+            .id(title)
+            .role(Role::Heading)
+            .aria_level(2)
+            .aria_label(title)
             .text_sm()
             .font_weight(FontWeight::SEMIBOLD)
             .child(title),
     )
 }
 
-/// A labelled field with its problem, if any, under the control.
-fn field(label: &'static str, control: impl IntoElement, problem: Option<&'static str>) -> Field {
+/// What a field says under its control, in order of precedence.
+enum Note {
+    /// What keeps the value from being saved.
+    Problem(&'static str),
+    /// How the value differs from the saved one.
+    Changed(SharedString),
+    /// What the value is for.
+    Hint(&'static str),
+}
+
+impl Note {
+    fn new(
+        hint: &'static str,
+        problem: Option<&'static str>,
+        change: Option<SharedString>,
+    ) -> Self {
+        match (problem, change) {
+            (Some(problem), _) => Note::Problem(problem),
+            (None, Some(change)) => Note::Changed(change),
+            (None, None) => Note::Hint(hint),
+        }
+    }
+}
+
+/// A labelled field with one line under the control, so the form keeps its shape as notes come
+/// and go: a problem in the danger colour, a change in the text colour, a hint muted. Each says
+/// what it is in words too.
+fn field(label: &'static str, control: impl IntoElement, note: Note) -> Field {
     Field::new()
         .label(label)
         .child(control)
-        .when_some(problem, |field, problem| {
-            field.description_fn(move |_, cx| div().text_color(cx.theme().danger).child(problem))
+        .description_fn(move |_, cx| {
+            let theme = cx.theme();
+            let (text, color): (SharedString, _) = match &note {
+                Note::Problem(problem) => ((*problem).into(), theme.danger),
+                Note::Changed(change) => (change.clone(), theme.foreground),
+                Note::Hint(hint) => ((*hint).into(), theme.muted_foreground),
+            };
+            div().min_w_0().truncate().text_color(color).child(text)
         })
+}
+
+/// The footer's report of the page's state, read out when it changes.
+fn status_line(text: SharedString, changed: bool, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    div()
+        .id("profile-status")
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .min_w_0()
+        .truncate()
+        .text_sm()
+        .text_color(if changed {
+            theme.foreground
+        } else {
+            theme.muted_foreground
+        })
+        .child(text)
 }
 
 impl Render for ProfilePage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let edited = self.read(cx);
-        let changed = changes(&self.saved, &edited);
+        let saved = &self.saved;
+        let changed = changes(saved, &edited);
         let problems = problems(&edited);
-        let blocked = changed == 0 || problems != Problems::default();
+        let unfixed = problems.count();
+        let blocked = changed == 0 || unfixed > 0;
+        let status = status_line(status(changed, unfixed), changed > 0, cx);
         let theme = cx.theme();
 
+        let name = edited.name.trim();
         let header = h_flex()
             .gap_4()
             .child(Avatar::new().name(edited.name.clone()).large())
@@ -280,27 +397,68 @@ impl Render for ProfilePage {
                 v_flex()
                     .min_w_0()
                     .gap_0p5()
-                    .child(
+                    .child(if name.is_empty() {
                         div()
                             .text_xl()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(edited.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
                             .text_color(theme.muted_foreground)
-                            .child(edited.job_title.clone()),
-                    ),
+                            .child(UNNAMED)
+                    } else {
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(SharedString::from(name.to_owned()))
+                    })
+                    // Missing information takes no space.
+                    .when(!edited.job_title.trim().is_empty(), |names| {
+                        names.child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(edited.job_title.clone()),
+                        )
+                    }),
             );
+        let note = |hint, problem, saved: &SharedString, edited: &SharedString| {
+            Note::new(hint, problem, change_note(saved, edited))
+        };
         let details = section("Details").child(
             Form::new()
                 .columns(2)
-                .child(field("Name", Input::new(&self.name), problems.name))
-                .child(field("Email", Input::new(&self.email), problems.email))
-                .child(field("Job title", Input::new(&self.job_title), None))
-                .child(field("Time zone", Select::new(&self.time_zone), None))
-                .child(field("Bio", Textarea::new(&self.bio), None).col_span(2)),
+                .child(
+                    field(
+                        "Name",
+                        Input::new(&self.name),
+                        note(HINT_NAME, problems.name, &saved.name, &edited.name),
+                    )
+                    .required(true),
+                )
+                .child(
+                    field(
+                        "Email",
+                        Input::new(&self.email),
+                        note(HINT_EMAIL, problems.email, &saved.email, &edited.email),
+                    )
+                    .required(true),
+                )
+                .child(field(
+                    "Job title",
+                    Input::new(&self.job_title),
+                    note(HINT_JOB_TITLE, None, &saved.job_title, &edited.job_title),
+                ))
+                .child(field(
+                    "Time zone",
+                    Select::new(&self.time_zone),
+                    note(HINT_TIME_ZONE, None, &saved.time_zone, &edited.time_zone),
+                ))
+                .child(
+                    field(
+                        "Bio",
+                        Textarea::new(&self.bio),
+                        note(HINT_BIO, None, &saved.bio, &edited.bio),
+                    )
+                    .col_span(2),
+                ),
         );
         let danger = section("Danger zone").child(
             h_flex()
@@ -336,42 +494,51 @@ impl Render for ProfilePage {
                         ),
                 ),
         );
-        let status = match changed {
-            0 => "All changes saved".to_owned(),
-            1 => "1 unsaved change".to_owned(),
-            n => format!("{n} unsaved changes"),
+        let save_reason = if changed == 0 {
+            NOTHING_TO_SAVE
+        } else {
+            FIX_FIRST
         };
+        // The footer's row is as wide as the column above it, so Save sits under the form.
         let footer = h_flex()
             .flex_shrink_0()
-            .justify_between()
-            .px_4()
+            .justify_center()
+            .px_6()
             .py_3()
+            .bg(theme.background)
             .border_t_1()
             .border_color(theme.border)
             .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(status),
-            )
-            .child(
                 h_flex()
-                    .gap_2()
+                    .w_full()
+                    .max_w(rems(COLUMN_WIDTH))
+                    .justify_between()
+                    .gap_4()
+                    .child(status)
                     .child(
-                        Button::new("profile-cancel")
-                            .label("Cancel")
-                            .disabled(changed == 0)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let saved = this.saved.clone();
-                                this.set_fields(&saved, window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("profile-save")
-                            .primary()
-                            .label("Save")
-                            .disabled(blocked)
-                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                        h_flex()
+                            .flex_shrink_0()
+                            .gap_2()
+                            .child(
+                                Button::new("profile-cancel")
+                                    .label("Cancel")
+                                    .disabled(changed == 0)
+                                    .when(changed == 0, |cancel| cancel.tooltip(NOTHING_TO_UNDO))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let saved = this.saved.clone();
+                                        this.set_fields(&saved, window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("profile-save")
+                                    .primary()
+                                    .label("Save")
+                                    .disabled(blocked)
+                                    .when(blocked, |save| save.tooltip(save_reason))
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.save(window, cx)),
+                                    ),
+                            ),
                     ),
             );
 
@@ -388,7 +555,7 @@ impl Render for ProfilePage {
                         v_flex().w_full().items_center().px_6().py_6().child(
                             v_flex()
                                 .w_full()
-                                .max_w(px(COLUMN_WIDTH))
+                                .max_w(rems(COLUMN_WIDTH))
                                 .gap_6()
                                 .child(header)
                                 .child(details)
@@ -403,7 +570,7 @@ impl Render for ProfilePage {
 
 #[cfg(test)]
 mod tests {
-    use super::{Problems, Profile, changes, problems, trimmed};
+    use super::{Problems, Profile, change_note, changes, problems, status, trimmed};
 
     fn ada() -> Profile {
         Profile {
@@ -450,5 +617,31 @@ mod tests {
         });
         assert_eq!(found.name, Some("Enter your name."));
         assert_eq!(found.email, Some("Enter a complete email address."));
+        assert_eq!(found.count(), 2);
+        assert_eq!(problems(&ada()).count(), 0);
+    }
+
+    #[test]
+    fn a_change_note_quotes_short_saved_values_only() {
+        assert_eq!(change_note("Analyst", "Analyst"), None);
+        assert_eq!(
+            change_note("Analyst", "Mathematician").as_deref(),
+            Some("Changed from “Analyst”")
+        );
+        assert_eq!(
+            change_note("", "Analyst").as_deref(),
+            Some("Changed; was empty")
+        );
+        assert_eq!(change_note("Two\nlines", "One").as_deref(), Some("Changed"));
+        let long = "Writes notes on the Analytical Engine.";
+        assert_eq!(change_note(long, "").as_deref(), Some("Changed"));
+    }
+
+    #[test]
+    fn the_status_counts_changes_and_what_blocks_saving() {
+        assert_eq!(status(0, 1).as_ref(), "All changes saved");
+        assert_eq!(status(1, 0).as_ref(), "1 unsaved change");
+        assert_eq!(status(2, 1).as_ref(), "2 unsaved changes · 1 field to fix");
+        assert_eq!(status(3, 2).as_ref(), "3 unsaved changes · 2 fields to fix");
     }
 }

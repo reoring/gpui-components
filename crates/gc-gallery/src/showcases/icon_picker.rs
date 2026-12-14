@@ -1,7 +1,8 @@
 //! Usage example of the `icon-picker` template: a document header whose icon the picker beside it
-//! sets, the way a popover under the header's icon would. The current icon (rocket) is marked in
+//! sets, the way a popover under the header's icon would. The current icon (rocket) is filled in
 //! the grid and leads the Recent row; choosing a cell changes the header and, if new, joins the
-//! front of the Recent row.
+//! front of the Recent row. Down from the search field enters the grid, where the arrow keys move
+//! a focus ring that never looks like the current icon's fill, and Enter or Space chooses.
 
 use gc_showcase::gpui_kit::assets::IconName;
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};

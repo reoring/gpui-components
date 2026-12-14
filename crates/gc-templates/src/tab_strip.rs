@@ -37,14 +37,20 @@
 //! # Adapt
 //!
 //! - [`TabItem`]: add what a tab shows (a read-only lock, a colour) next to `pinned` and
-//!   `modified`, and draw it in `prefix`.
+//!   `modified`, and draw it in `prefix`; name it in [`tab_description`] too, so it is not told
+//!   by colour alone.
 //! - `tab_menu`: the right-click menu's items, each emitting one [`TabStripEvent`].
 //! - `TAB_MAX_WIDTH`: where long titles start to truncate.
+//! - Accessibility: each tab is named by its title; its accessible description says where it
+//!   lives when the strip shows that, and whether it is pinned or has unsaved changes
+//!   (`PINNED`, `MODIFIED`). The overflow menu's button is named `OVERFLOW_LABEL`.
 //!
 //! # Keys
 //!
-//! A middle click closes an unpinned tab. Keyboard tab switching is the application's keymap:
-//! bind its actions to [`TabStrip::set_tabs`] with the next active id.
+//! A middle click closes an unpinned tab. The active tab's close button is a tab stop; the
+//! others show under the pointer only and are left out of the tab order, so Tab never lands on
+//! a button that cannot be seen. Keyboard tab switching is the application's keymap: bind its
+//! actions to [`TabStrip::set_tabs`] with the next active id.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -55,11 +61,15 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, App, ClickEvent, Context, ElementId, EventEmitter, InteractiveElement as _,
     IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement as _, Render,
-    ScrollHandle, SharedString, Styled as _, WeakEntity, Window, div, px,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    div, px,
 };
 
 /// Longest title a tab shows before truncating; the overflow menu shows it whole.
 const TAB_MAX_WIDTH: f32 = 240.;
+const OVERFLOW_LABEL: &str = "All tabs";
+const PINNED: &str = "Pinned";
+const MODIFIED: &str = "Unsaved changes";
 
 /// One tab. `id` is the application's key for the document and must be unique in the strip.
 #[derive(Clone, PartialEq)]
@@ -185,6 +195,21 @@ fn shows_detail(tabs: &[TabItem]) -> Vec<bool> {
         .collect()
 }
 
+/// What a tab's title alone does not say, for assistive technologies: the detail the strip
+/// shows after the title, then pinned and unsaved changes, which the strip draws as marks.
+/// `None` when there is nothing to add.
+pub fn tab_description(item: &TabItem, shows_detail: bool) -> Option<SharedString> {
+    let parts: Vec<&str> = item
+        .detail
+        .as_deref()
+        .filter(|_| shows_detail)
+        .into_iter()
+        .chain(item.pinned.then_some(PINNED))
+        .chain(item.modified.then_some(MODIFIED))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(", ").into())
+}
+
 /// The right-click menu of the tab `id`.
 fn tab_menu(
     menu: PopupMenu,
@@ -224,6 +249,8 @@ fn overflow_menu(
         .xsmall()
         .ghost()
         .dropdown_caret(true)
+        .accessibility_label(OVERFLOW_LABEL)
+        .tooltip(OVERFLOW_LABEL)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             let entries = entries.iter().enumerate();
             entries.fold(menu.scrollable(true), |menu, (position, entry)| {
@@ -290,18 +317,29 @@ impl Render for TabStrip {
                 let (activate, close, middle) = (id.clone(), id.clone(), id.clone());
                 Tab::new()
                     .label(item.title.clone())
+                    .when_some(tab_description(item, details[ix]), |tab, description| {
+                        tab.aria_description(description)
+                    })
                     .group(group.clone())
                     .when_some(Self::prefix(item, cx), |tab, prefix| tab.prefix(prefix))
                     .when_some(
                         item.detail.clone().filter(|_| details[ix]),
                         |tab, detail| {
-                            tab.child(div().flex_shrink_0().ml_1().text_color(muted).child(detail))
+                            tab.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .ml_1()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(detail),
+                            )
                         },
                     )
                     .when(!item.pinned, |tab| {
                         tab.suffix(
                             div()
                                 .pr_1()
+                                // Hidden but holding its room: showing it never moves the title.
                                 .when(!active, |el| {
                                     el.invisible().group_hover(group, |style| style.visible())
                                 })
@@ -311,6 +349,8 @@ impl Render for TabStrip {
                                         .xsmall()
                                         .icon(IconName::Close)
                                         .tooltip("Close tab")
+                                        .accessibility_label(format!("Close {}", item.title))
+                                        .tab_stop(active)
                                         .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                                             // The tab underneath would activate otherwise.
                                             cx.stop_propagation();
@@ -376,7 +416,7 @@ impl Render for TabStrip {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: the glob would bring in GPUI's `test` attribute in place of the built-in one.
-    use super::{TabItem, display_order, neighbour, shows_detail};
+    use super::{TabItem, display_order, neighbour, shows_detail, tab_description};
 
     fn tab(title: &'static str, detail: Option<&'static str>, pinned: bool) -> TabItem {
         TabItem {
@@ -425,5 +465,28 @@ mod tests {
             tab("mod.rs", None, false),
         ];
         assert_eq!(shows_detail(&tabs), [true, true, false, false]);
+    }
+
+    #[test]
+    fn the_description_says_where_a_tab_lives_and_what_its_marks_mean() {
+        let plain = tab("main.rs", Some("src"), false);
+        assert_eq!(tab_description(&plain, false), None);
+        assert_eq!(tab_description(&plain, true).as_deref(), Some("src"));
+        let marked = TabItem {
+            modified: true,
+            ..tab("README.md", None, true)
+        };
+        assert_eq!(
+            tab_description(&marked, false).as_deref(),
+            Some("Pinned, Unsaved changes")
+        );
+        let colliding = TabItem {
+            modified: true,
+            ..tab("mod.rs", Some("src/core"), false)
+        };
+        assert_eq!(
+            tab_description(&colliding, true).as_deref(),
+            Some("src/core, Unsaved changes")
+        );
     }
 }

@@ -1,7 +1,8 @@
 //! Code view: read-only text on the Kit's code editor — highlighted as the language the
 //! application names, line numbers in the gutter, no wrapping — under a slim bar with the number
 //! of lines and a Copy button. The text can be searched with the editor's own search, selected
-//! and copied in part, or copied whole with the button.
+//! and copied in part, or copied whole with the button. Before the first text, or for an empty
+//! one, the bar says nothing and offers no Copy: there is nothing to count or copy.
 //!
 //! [`CodeView`] is plain data in, events out: the application hands it the finished text with
 //! [`CodeView::set_text`] whenever the text changes, and hears [`CodeViewEvent::Copied`] after
@@ -41,7 +42,8 @@
 //!   application), give the bar the same text, and show its current match with
 //!   [`CodeView::select`].
 //! - `BAR_HEIGHT`, `COPY_ALL`, `TEXT_LABEL`, and [`lines_caption`] for the count: geometry and
-//!   wording.
+//!   wording. The count is secondary text in tabular figures, so a refreshed text that changes it
+//!   does not make the bar's text jitter.
 //!
 //! # Keys
 //!
@@ -50,14 +52,15 @@
 //! Copy is a Kit button: Tab reaches it, Enter or Space presses it.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, rems,
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, FontFeatures,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, rems,
 };
 
 /// Height of the bar above the text, in rems.
@@ -94,6 +97,11 @@ pub fn lines_caption(lines: usize) -> SharedString {
     }
     let noun = if lines == 1 { LINE } else { LINES };
     format!("{grouped} {noun}").into()
+}
+
+/// Digits of one width (OpenType `tnum`), so counts line up and do not jitter as they change.
+fn tabular_figures() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
 }
 
 /// The view: the bar and the read-only editor. See the module documentation.
@@ -168,7 +176,8 @@ impl Render for CodeView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.weak_entity();
         let theme = cx.theme();
-        let copy = (!self.text.is_empty()).then(|| {
+        let shown = !self.text.is_empty();
+        let copy = shown.then(|| {
             Clipboard::new("code-view-copy")
                 .xsmall()
                 .tooltip(COPY_ALL)
@@ -178,6 +187,17 @@ impl Render for CodeView {
                     // Fails only once the view is gone, when nobody is left to tell.
                     view.update(cx, |_, cx| cx.emit(CodeViewEvent::Copied)).ok();
                 })
+        });
+        // Nothing to count takes no room: the bar keeps its height, so the text does not move
+        // when the first text arrives.
+        let caption = shown.then(|| {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .font_features(tabular_figures())
+                .text_color(theme.muted_foreground)
+                .child(self.caption.clone())
         });
         let bar = h_flex()
             .id("code-view-bar")
@@ -190,15 +210,8 @@ impl Render for CodeView {
             .pr_2()
             .border_b_1()
             .border_color(theme.border)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(self.caption.clone()),
-            )
+            .children(caption)
+            .child(div().flex_1())
             .children(copy);
         v_flex()
             .id("code-view")

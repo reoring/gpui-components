@@ -1,0 +1,56 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "name": "Labels, 5",
+      "role": "heading"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Show more: Labels",
+      "role": "button"
+    },
+    "expanded": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Show more: Labels",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Show less: Labels",
+      "role": "button"
+    },
+    "expanded": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Show more: kubectl.kubernetes.io/last-applied-configuration",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Show less: kubectl.kubernetes.io/last-applied-configuration",
+      "role": "button"
+    },
+    "expanded": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "api-gateway-5f7c9b8d6",
+      "role": "link"
+    },
+    "absent": false
+  }
+]

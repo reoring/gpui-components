@@ -1,7 +1,11 @@
 //! Usage example of the `dashboard-page` template: a shop's dashboard over the last 30 days.
-//! Choosing another period sends the page that period's numbers, which this example derives
-//! from one fixture by scaling; a real application queries them. Export and the activity rows
-//! are reported in the corner.
+//! Choosing another period marks the numbers as loading and answers after `ANSWER_AFTER`
+//! (simulated time off screen) with that period's numbers, which this example derives from one
+//! fixture by scaling; a real application queries them. The first request for 90 days fails, so
+//! the failure and Retry can be seen; Retry asks again and succeeds. Export, the cards and the
+//! activity rows are reported in the corner.
+
+use std::time::Duration;
 
 use gc_showcase::gpui_kit::assets::IconName;
 use gc_showcase::gpui_kit::component::ActiveTheme as _;
@@ -11,8 +15,14 @@ use gc_showcase::gpui_kit::{
 };
 use gc_showcase::{Showcase, Subject, stage};
 use gc_templates::dashboard_page::{
-    Activity, Dashboard, DashboardPage, DashboardPageEvent, Point, Series, Stat,
+    Activity, Dashboard, DashboardPage, DashboardPageEvent, Freshness, Point, Series, Stat,
 };
+
+/// How long the simulated query takes.
+const ANSWER_AFTER: Duration = Duration::from_millis(600);
+/// The period whose first request fails, and what the page says then.
+const FAILING_PERIOD: usize = 2;
+const FAILURE: &str = "Couldn't load the 90-day numbers: the report server didn't answer.";
 
 const PERIODS: [&str; 3] = ["7 days", "30 days", "90 days"];
 /// Revenue per period, in dollars, and how the other numbers scale with it.
@@ -150,16 +160,26 @@ fn dashboard(period: usize) -> Dashboard {
 struct DashboardDemo {
     page: Entity<DashboardPage>,
     last: Option<SharedString>,
+    /// The period last asked for, and that request's number: an answer to an older request,
+    /// overtaken by a quicker choice, is dropped.
+    period: usize,
+    request: u64,
+    /// Whether the failing period has failed once; Retry then succeeds.
+    failed: bool,
     _events: Subscription,
 }
 
 impl DashboardDemo {
     fn new(cx: &mut Context<Self>) -> Self {
         let page = cx.new(|_| DashboardPage::new(dashboard(1)));
-        let _events = cx.subscribe(&page, |this, page, event: &DashboardPageEvent, cx| {
+        let _events = cx.subscribe(&page, |this, _, event: &DashboardPageEvent, cx| {
             match event {
                 DashboardPageEvent::PeriodChanged(period) => {
-                    page.update(cx, |page, cx| page.set_dashboard(dashboard(*period), cx));
+                    this.load(*period, cx);
+                    this.last = None;
+                }
+                DashboardPageEvent::Retry => {
+                    this.load(this.period, cx);
                     this.last = None;
                 }
                 DashboardPageEvent::ActionPressed => this.last = Some("Export pressed".into()),
@@ -185,8 +205,39 @@ impl DashboardDemo {
         Self {
             page,
             last: None,
+            period: 1,
+            request: 0,
+            failed: false,
             _events,
         }
+    }
+
+    /// Ask for `period`'s numbers: the page shows the earlier ones as loading until the answer.
+    fn load(&mut self, period: usize, cx: &mut Context<Self>) {
+        self.period = period;
+        self.request += 1;
+        let request = self.request;
+        let fail = period == FAILING_PERIOD && !self.failed;
+        self.failed |= fail;
+        self.page
+            .update(cx, |page, cx| page.set_freshness(Freshness::Loading, cx));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ANSWER_AFTER).await;
+            this.update(cx, |this, cx| {
+                if this.request != request {
+                    return;
+                }
+                this.page.update(cx, |page, cx| {
+                    if fail {
+                        page.set_freshness(Freshness::Failed(FAILURE.into()), cx);
+                    } else {
+                        page.set_dashboard(dashboard(period), cx);
+                    }
+                });
+            })
+            .ok();
+        })
+        .detach();
     }
 }
 

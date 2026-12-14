@@ -1,6 +1,7 @@
 //! Usage example of the `about-dialog` template: a plain application page with the About dialog
 //! open over it — mark, name and version, three build lines, two links, the licence, and Copy
-//! Details beside OK. The page puts copied details on the clipboard and notes link requests;
+//! Details beside OK. The page puts copied details on the clipboard and notes link requests in a
+//! status line; Enter on a focused Copy Details or link presses it and keeps the dialog open.
 //! "About Quartz" opens the dialog again after it is closed, and gets the focus back when the
 //! keyboard pressed it.
 
@@ -9,8 +10,8 @@ use gc_showcase::gpui_kit::component::button::Button;
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
 use gc_showcase::gpui_kit::{
     AnyView, App, AppContext as _, ClipboardItem, Context, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Window, div,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use gc_showcase::{Showcase, Subject, stage};
 use gc_templates::about_dialog::{About, AboutAction, AboutLink, open_about};
@@ -89,6 +90,9 @@ impl Render for AboutDialogDemo {
                 )
                 .child(
                     div()
+                        .id("about-status")
+                        .role(Role::Status)
+                        .aria_label(status.clone())
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
                         .child(status),

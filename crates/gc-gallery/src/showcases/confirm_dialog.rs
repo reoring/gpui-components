@@ -1,13 +1,16 @@
 //! Usage example of the `confirm-dialog` template: a document page asks Save / Don't Save / Cancel
-//! before closing a document with unsaved changes. Every answer returns the focus to what had it:
-//! the Close document button when the keyboard pressed it, otherwise the page, which takes the
-//! focus before asking. The page notes the answer where a real application would save or close.
+//! before closing a document with unsaved changes. Don't Save stands apart on the leading edge;
+//! Enter without a focused button saves. Every answer returns the focus to what had it: the Close
+//! document button when the keyboard pressed it, otherwise the page, which takes the focus before
+//! asking. The page notes the answer in a status line where a real application would save or
+//! close.
 
 use gc_showcase::gpui_kit::component::button::Button;
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
 use gc_showcase::gpui_kit::{
     AnyView, App, AppContext as _, Context, FocusHandle, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
+    IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div,
 };
 use gc_showcase::{Showcase, Subject, stage};
 use gc_templates::confirm_dialog::{Question, UnsavedChoice, ask_unsaved_changes};
@@ -57,6 +60,9 @@ impl Render for ConfirmDialogDemo {
                 )
                 .child(
                     div()
+                        .id("answer")
+                        .role(Role::Status)
+                        .aria_label(status.clone())
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
                         .child(status),

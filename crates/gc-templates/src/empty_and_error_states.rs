@@ -1,15 +1,24 @@
 //! Empty and error states: the full-region states an application shows in place of its content —
 //! loading (nothing to show yet, with the spinner), empty (nothing created or picked yet, with
 //! the one action that moves on), no results (a search or filter matched nothing, with Clear
-//! filter) and error (what failed, the technical detail with a copy button, and Retry).
+//! filter) and error (what failed, Retry, and the technical detail with a copy button).
 //!
 //! One view, [`StateRegion`], draws whichever [`RegionState`] it holds with the Kit's `Empty`
-//! parts, in one visual language for every state: an icon in the Kit's icon frame (the Kit's
-//! spinner while loading; the danger colour only for an error), a one-line title, one sentence,
-//! at most one action, and for an error the detail as the application reported it, in a framed
-//! block with a copy button. It fills its parent and centres itself, so it replaces a list, a
-//! table or a whole page body. Buttons only emit [`StateRegionEvent`]s; the application acts,
-//! clears or retries and then renders its content again (or calls [`StateRegion::set_state`]).
+//! parts: a mark, a one-line title, one sentence and at most one action. The states differ in
+//! more than colour, so they read apart at a glance and to a screen reader:
+//!
+//! - **Loading** has the Kit's spinner without a frame and no action, and is a `Status` region:
+//!   it is under way, not finished.
+//! - **Empty** and **no results** have their icon in the Kit's quiet icon frame. Empty is a
+//!   `Group` named by its title; no results is a `Status`, because it answers what was typed.
+//! - **Error** has a warning icon in a danger-tinted frame and is an `Alert`. Retry comes right
+//!   under the sentence; the detail, as the application reported it, follows in a framed block
+//!   with a copy button that scrolls on its own when it is long, so Retry stays in reach.
+//!
+//! It fills its parent and centres itself, so it replaces a list, a table or a whole page body;
+//! when the parent is shorter than the state, the region scrolls rather than clipping its action.
+//! Buttons only emit [`StateRegionEvent`]s; the application acts, clears or retries and then
+//! renders its content again (or calls [`StateRegion::set_state`]).
 //!
 //! # Use
 //!
@@ -46,15 +55,15 @@
 //!   technical cause and stays out of the sentence.
 //! - [`no_results_description`] and `QUERY_MAX_CHARS`: how a query is quoted back.
 //! - `NO_RESULTS_TITLE`, `CLEAR_FILTER`, `RETRY`, `DETAIL_HEADING`, `COPY_DETAIL`,
-//!   `ERROR_ICON`, `NO_RESULTS_ICON`, `MEDIA_SIZE` (the icon frame), `MEDIA_ICON` and
-//!   `DETAIL_WIDTH`.
+//!   `ERROR_ICON`, `NO_RESULTS_ICON`, `MEDIA_SIZE` (the icon frame), `MEDIA_ICON`,
+//!   `ERROR_TINT`, `DETAIL_WIDTH` and `DETAIL_MAX_HEIGHT`.
 //! - The empty state's action and Retry move forward and are primary buttons; Clear filter is
 //!   an outline button.
 //!
 //! # Keys
 //!
 //! The actions are Kit buttons and the copy button a Kit clipboard button: Tab reaches them,
-//! Enter or Space presses them.
+//! Enter or Space presses them. Retry comes before the detail in the Tab order.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -62,12 +71,14 @@ use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::empty::{
     Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
 };
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, EventEmitter, FontWeight, Hsla, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Window, div, px,
+    App, Context, EventEmitter, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, div, px,
 };
 
 const NO_RESULTS_TITLE: &str = "No results";
@@ -80,8 +91,12 @@ const ERROR_ICON: IconName = IconName::TriangleAlert;
 /// The icon frame and the icon (or spinner) in it.
 const MEDIA_SIZE: f32 = 40.;
 const MEDIA_ICON: f32 = 20.;
+/// Opacity of the danger colour behind an error's icon.
+const ERROR_TINT: f32 = 0.12;
 /// The widest the framed detail of an error grows.
 const DETAIL_WIDTH: f32 = 440.;
+/// The tallest the detail's text grows before it scrolls inside its frame.
+const DETAIL_MAX_HEIGHT: f32 = 160.;
 /// Longest query quoted back in full; a longer one is cut with an ellipsis.
 const QUERY_MAX_CHARS: usize = 32;
 
@@ -161,22 +176,46 @@ pub fn no_results_description(query: &str) -> SharedString {
     format!("Nothing matches “{quoted}”. Check the spelling or clear the filter.").into()
 }
 
-/// The icon frame with `media` (an icon or the spinner) in `color`, the title and the
-/// description.
-fn header(
-    media: AnyElement,
-    color: Hsla,
-    title: SharedString,
-    description: SharedString,
-) -> EmptyHeader {
+/// How a state is told apart besides its looks: the accessibility role of the region.
+fn region_role(state: &RegionState) -> Role {
+    match state {
+        RegionState::Loading { .. } | RegionState::NoResults { .. } => Role::Status,
+        RegionState::Empty { .. } => Role::Group,
+        RegionState::Error { .. } => Role::Alert,
+    }
+}
+
+/// The mark above the title: the spinner on its own while loading, otherwise an icon in the
+/// Kit's icon frame, tinted with the danger colour for an error.
+enum Mark {
+    Spinner,
+    Quiet(IconName),
+    Danger(IconName),
+}
+
+fn media(mark: Mark, cx: &App) -> EmptyMedia {
+    let theme = cx.theme();
+    let frame = |name: IconName, color: Hsla| {
+        EmptyMedia::new()
+            .with_variant(EmptyMediaVariant::Icon)
+            .size(px(MEDIA_SIZE))
+            .text_color(color)
+            .child(Icon::new(name).with_size(px(MEDIA_ICON)))
+    };
+    match mark {
+        Mark::Spinner => EmptyMedia::new()
+            .size(px(MEDIA_SIZE))
+            .text_color(theme.muted_foreground)
+            .child(Spinner::new().with_size(px(MEDIA_ICON))),
+        Mark::Quiet(name) => frame(name, theme.muted_foreground),
+        Mark::Danger(name) => frame(name, theme.danger).bg(theme.danger.opacity(ERROR_TINT)),
+    }
+}
+
+/// The mark, the title and the description.
+fn header(mark: Mark, title: SharedString, description: SharedString, cx: &App) -> EmptyHeader {
     EmptyHeader::new()
-        .media(
-            EmptyMedia::new()
-                .with_variant(EmptyMediaVariant::Icon)
-                .size(px(MEDIA_SIZE))
-                .text_color(color)
-                .child(media),
-        )
+        .media(media(mark, cx))
         .title(
             EmptyTitle::new()
                 .text_base()
@@ -186,12 +225,9 @@ fn header(
         .description(EmptyDescription::new().child(description))
 }
 
-fn icon(name: IconName) -> AnyElement {
-    Icon::new(name).with_size(px(MEDIA_ICON)).into_any_element()
-}
-
 /// The detail of an error in a framed block: a heading with the copy button, then the text in
-/// the theme's monospace font.
+/// the theme's monospace font, scrolling inside the frame once it is taller than
+/// `DETAIL_MAX_HEIGHT`.
 fn detail_box(detail: &SharedString, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     v_flex()
@@ -224,11 +260,14 @@ fn detail_box(detail: &SharedString, cx: &App) -> impl IntoElement {
         )
         .child(
             div()
+                .id("region-detail")
+                .max_h(px(DETAIL_MAX_HEIGHT))
                 .px_3()
                 .py_2()
                 .text_color(theme.foreground)
                 .font_family(theme.mono_font_family.clone())
-                .child(detail.clone()),
+                .child(detail.clone())
+                .overflow_y_scrollbar(),
         )
 }
 
@@ -245,95 +284,129 @@ impl StateRegion {
             .label(label)
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(event)))
     }
-}
 
-impl Render for StateRegion {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (quiet, danger) = (theme.muted_foreground, theme.danger);
-        let empty = match &self.state {
-            RegionState::Loading { title, description } => Empty::new().header(header(
-                Spinner::new().with_size(px(MEDIA_ICON)).into_any_element(),
-                quiet,
+    /// The state's `Empty`, with the name and the sentence the region is announced by.
+    fn content(&self, cx: &mut Context<Self>) -> (Empty, SharedString, SharedString) {
+        // Actions sit 12 px under the sentence and from each other, on the 4 px scale.
+        let actions = || EmptyContent::new().gap_3();
+        match &self.state {
+            RegionState::Loading { title, description } => (
+                Empty::new().header(header(
+                    Mark::Spinner,
+                    title.clone(),
+                    description.clone(),
+                    cx,
+                )),
                 title.clone(),
                 description.clone(),
-            )),
+            ),
             RegionState::Empty {
-                icon: name,
+                icon,
                 title,
                 description,
                 action,
-            } => Empty::new()
-                .header(header(
-                    icon(*name),
-                    quiet,
-                    title.clone(),
-                    description.clone(),
-                ))
-                .when_some(action.clone(), |empty, action| {
-                    empty.content(
-                        EmptyContent::new().child(
-                            Self::button(
-                                "region-action",
-                                action.label,
-                                action.icon,
-                                StateRegionEvent::ActionPressed,
-                                cx,
-                            )
-                            .primary(),
-                        ),
-                    )
-                }),
-            RegionState::NoResults { query } => Empty::new()
-                .header(header(
-                    icon(NO_RESULTS_ICON),
-                    quiet,
-                    NO_RESULTS_TITLE.into(),
-                    no_results_description(query),
-                ))
-                .content(
-                    EmptyContent::new().child(
-                        Button::new("region-clear-filter")
-                            .outline()
-                            .label(CLEAR_FILTER)
-                            .on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(StateRegionEvent::ClearFilter)),
+            } => (
+                Empty::new()
+                    .header(header(
+                        Mark::Quiet(*icon),
+                        title.clone(),
+                        description.clone(),
+                        cx,
+                    ))
+                    .when_some(action.clone(), |empty, action| {
+                        empty.content(
+                            actions().child(
+                                Self::button(
+                                    "region-action",
+                                    action.label,
+                                    action.icon,
+                                    StateRegionEvent::ActionPressed,
+                                    cx,
+                                )
+                                .primary(),
                             ),
-                    ),
-                ),
+                        )
+                    }),
+                title.clone(),
+                description.clone(),
+            ),
+            RegionState::NoResults { query } => {
+                let description = no_results_description(query);
+                (
+                    Empty::new()
+                        .header(header(
+                            Mark::Quiet(NO_RESULTS_ICON),
+                            NO_RESULTS_TITLE.into(),
+                            description.clone(),
+                            cx,
+                        ))
+                        .content(
+                            actions().child(
+                                Button::new("region-clear-filter")
+                                    .outline()
+                                    .label(CLEAR_FILTER)
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(StateRegionEvent::ClearFilter)
+                                    })),
+                            ),
+                        ),
+                    NO_RESULTS_TITLE.into(),
+                    description,
+                )
+            }
             RegionState::Error {
                 title,
                 message,
                 detail,
-            } => Empty::new()
-                .header(header(
-                    icon(ERROR_ICON),
-                    danger,
-                    title.clone(),
-                    message.clone(),
-                ))
-                .content(
-                    EmptyContent::new()
-                        .children(detail.as_ref().map(|detail| detail_box(detail, cx)))
-                        .child(
-                            Self::button(
-                                "region-retry",
-                                RETRY.into(),
-                                IconName::RefreshCw,
-                                StateRegionEvent::Retry,
-                                cx,
+            } => (
+                Empty::new()
+                    .header(header(
+                        Mark::Danger(ERROR_ICON),
+                        title.clone(),
+                        message.clone(),
+                        cx,
+                    ))
+                    .content(
+                        actions()
+                            .child(
+                                Self::button(
+                                    "region-retry",
+                                    RETRY.into(),
+                                    IconName::RefreshCw,
+                                    StateRegionEvent::Retry,
+                                    cx,
+                                )
+                                .primary(),
                             )
-                            .primary(),
-                        ),
-                ),
-        };
-        div().size_full().flex().child(empty)
+                            .children(detail.as_ref().map(|detail| detail_box(detail, cx))),
+                    ),
+                title.clone(),
+                message.clone(),
+            ),
+        }
+    }
+}
+
+impl Render for StateRegion {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let role = region_role(&self.state);
+        let (empty, name, description) = self.content(cx);
+        // A column that scrolls: the state keeps its natural height, centred while it fits and
+        // scrolled once the parent is shorter, so nothing is cut off.
+        v_flex()
+            .id("state-region")
+            .role(role)
+            .aria_label(name)
+            .aria_description(description)
+            .size_full()
+            .child(empty)
+            .overflow_y_scrollbar()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::no_results_description;
+    use super::{RegionState, Role, no_results_description, region_role};
 
     #[test]
     fn the_query_is_quoted_back_trimmed() {
@@ -358,5 +431,26 @@ mod tests {
     #[test]
     fn without_a_query_the_filters_are_named() {
         assert!(no_results_description("   ").starts_with("Nothing matches the current filters"));
+    }
+
+    #[test]
+    fn loading_and_failure_are_announced_differently() {
+        let loading = RegionState::Loading {
+            title: "Loading".into(),
+            description: String::new().into(),
+        };
+        let error = RegionState::Error {
+            title: "Failed".into(),
+            message: String::new().into(),
+            detail: None,
+        };
+        assert_eq!(region_role(&loading), Role::Status);
+        assert_eq!(region_role(&error), Role::Alert);
+        assert_ne!(
+            region_role(&RegionState::NoResults {
+                query: String::new().into()
+            }),
+            region_role(&error)
+        );
     }
 }

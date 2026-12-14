@@ -1,6 +1,8 @@
 //! Usage example of the `chat-panel` template: a short, idle conversation with Markdown in a
-//! reply and two context chips, framed like a dock panel. The demo stands in for the application:
-//! it answers the panel's events by updating the conversation, and never calls a model.
+//! reply, a time beside each speaker and two context chips, framed like a dock panel. The last
+//! reply failed part way: what came stays, the reason is under it, and Retry asks again. The
+//! demo stands in for the application: it answers the panel's events by updating the
+//! conversation from fixed text, and never calls a model or reads a clock.
 
 use gc_showcase::gpui_kit::component::ActiveTheme as _;
 use gc_showcase::gpui_kit::{
@@ -19,6 +21,20 @@ Keep the `Subscription` instead of detaching it to stop listening early.";
 const FOLLOW_UP: &str = "And for a list that keeps growing?";
 const FOLLOW_UP_ANSWER: &str =
     "Use a virtual list and append rows as they arrive: it lays out only the rows on screen.";
+const EXAMPLE: &str = "Can you show that as code?";
+/// What came of the failed reply before the connection dropped.
+const EXAMPLE_PARTIAL: &str = "Keep the rows in the model and";
+const EXAMPLE_FAILED: &str = "The connection to Ollama was lost. The reply is incomplete.";
+/// What Retry streams in place of the failed reply.
+const EXAMPLE_ANSWER: &str = "Keep the rows in the model and tell the list how many arrived:\n\n\
+```rust\n\
+state.append(new_rows, cx);\n\
+```";
+/// When the person asked and when the retried reply came, as the application formats times.
+const EXAMPLE_AT: &str = "10:46";
+const RETRIED_AT: &str = "10:48";
+/// The time a prompt sent in the demo carries.
+const NEXT_AT: &str = "10:50";
 
 /// What Add puts in the context, the first one not there yet; a real application opens a picker.
 const ADDABLE: [&str; 3] = ["views.md", "models.md", "Open tabs"];
@@ -45,13 +61,18 @@ impl ChatPanelDemo {
             let mut panel = ChatPanel::new("Ollama · llama3.1", window, cx);
             panel.set_messages(
                 vec![
-                    ChatMessage::user(QUESTION),
-                    ChatMessage::assistant(ANSWER),
-                    ChatMessage::user(FOLLOW_UP),
-                    ChatMessage::assistant(FOLLOW_UP_ANSWER),
+                    ChatMessage::user(QUESTION).with_time("10:41"),
+                    ChatMessage::assistant(ANSWER).with_time("10:41"),
+                    ChatMessage::user(FOLLOW_UP).with_time("10:44"),
+                    ChatMessage::assistant(FOLLOW_UP_ANSWER).with_time("10:44"),
+                    ChatMessage::user(EXAMPLE).with_time(EXAMPLE_AT),
                 ],
                 cx,
             );
+            panel.begin_reply(cx);
+            panel.set_reply_time(Some(EXAMPLE_AT.into()), cx);
+            panel.append_reply(EXAMPLE_PARTIAL, cx);
+            panel.fail_reply(EXAMPLE_FAILED, cx);
             panel.set_context(chips.clone(), cx);
             panel
         });
@@ -60,10 +81,21 @@ impl ChatPanelDemo {
                 // A real application sends the prompt and streams the answer with
                 // `append_reply`, then calls `end_reply(false)`.
                 ChatPanelEvent::Submit(prompt) => {
-                    panel.push_message(ChatMessage::user(prompt.clone()), cx);
+                    panel.push_message(ChatMessage::user(prompt.clone()).with_time(NEXT_AT), cx);
                     panel.begin_reply(cx);
                 }
                 ChatPanelEvent::Stop => panel.end_reply(true, cx),
+                // A real application asks again; here the failed reply is replaced by the
+                // answer, streamed at once.
+                ChatPanelEvent::Retry => {
+                    let mut messages = panel.messages().to_vec();
+                    messages.pop();
+                    panel.set_messages(messages, cx);
+                    panel.begin_reply(cx);
+                    panel.set_reply_time(Some(RETRIED_AT.into()), cx);
+                    panel.append_reply(EXAMPLE_ANSWER, cx);
+                    panel.end_reply(false, cx);
+                }
                 ChatPanelEvent::RemoveChip(index) => {
                     this.chips.remove(*index);
                     panel.set_context(this.chips.clone(), cx);

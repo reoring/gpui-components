@@ -1,0 +1,83 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "name": "Enter a complete email address.",
+      "role": "alert"
+    },
+    "absent": false
+  },
+  {
+    "do": "setValue",
+    "target": {
+      "name": "Email",
+      "role": "emailInput"
+    },
+    "value": "ada@example.com"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Enter a complete email address.",
+      "role": "alert"
+    },
+    "absent": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Sign in",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Enter your password.",
+      "role": "alert"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Password",
+      "role": "passwordInput"
+    },
+    "focused": true
+  },
+  {
+    "do": "type",
+    "text": "hunter22"
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Sign in",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Signing in…",
+      "role": "button"
+    },
+    "absent": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Cancel",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Sign in",
+      "role": "button"
+    },
+    "absent": false
+  }
+]

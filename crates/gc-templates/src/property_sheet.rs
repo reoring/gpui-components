@@ -58,19 +58,24 @@
 //! # Adapt
 //!
 //! - A section is a Kit `GroupBox` on the theme's `group_box` surface with a hairline, its heading
-//!   and optional count above it. A section is drawn as given, even empty: leave out what the
-//!   object does not have.
+//!   and optional count above it. The heading is semibold in the text colour and its count a
+//!   muted caption, so a heading never reads as one of the muted labels under it, nor a label as
+//!   a value. A section is drawn as given, even empty: leave out what the object does not have.
 //! - [`Body::Rows`] is a Kit `DescriptionList`, labels in a column `LABEL_WIDTH` rems wide. The
 //!   value sits beside its label, the secondary text and the copy button right after the value,
 //!   never at the far edge of the sheet; [`Row::below`] is a quiet line under them. A toned row is
 //!   a dot and its word, as a table cell; a [`Row::link`] value is a link, as in [`Body::Links`].
+//!   Values, links included, wrap at the width they are given, a long word too; nothing is cut.
 //! - [`Body::Chips`] are Kit `Tag`s in the mono font; a chip longer than `CHIP_CHARS` characters
 //!   shows its start until Show more shows them all whole. An entry of [`Body::Entries`] longer
 //!   than `CLAMP_LINES` lines or `CLAMP_CHARS` characters is clamped until its own Show more.
 //! - [`Body::Links`]: a link that cannot be opened is plain text; the mark is an outlined `Tag`.
-//! - [`Body::Table`]: a column's share of the width follows its longest text ([`column_widths`]).
-//!   A toned cell is a dot and its word; the word keeps the body colour except for
-//!   [`Tone::Critical`] (danger) and [`Tone::Muted`] (muted).
+//!   A link is drawn here, in the theme's `link` colour and underlined, so that it wraps and
+//!   takes the focus; the Kit's `Link` does neither.
+//! - [`Body::Table`]: a column's share of the width follows its longest text ([`column_widths`]);
+//!   a longer header or cell wraps inside its column. A toned cell is a dot and its word; the
+//!   word keeps the body colour except for [`Tone::Critical`] (danger) and [`Tone::Muted`]
+//!   (muted).
 //! - `WIDE_AT`: where the sheet goes to two columns. [`left_column_len`] keeps the order of the
 //!   sections and balances the columns by [`section_weight`].
 //! - `WINDOW_FROM`: the longest Rows body drawn whole on every frame.
@@ -78,10 +83,11 @@
 //!
 //! # Keys
 //!
-//! Copy buttons and Show more are Kit buttons, and chips take the focus too: Tab moves through
-//! them, Enter or Space presses them (a chip copies itself). Links follow the pointer, as the
-//! Kit's `Link` does. The copy buttons of a long Rows body's rows outside its window are not
-//! drawn, so Tab moves past them.
+//! Copy buttons and Show more are Kit buttons, and chips and links take the focus too: Tab moves
+//! through them, Enter or Space presses them (a chip copies itself, a link opens). Show more and
+//! Show less say what they open or close in their accessible name and whether it is open in
+//! their expanded state. The copy buttons and links of a long Rows body's rows outside its
+//! window are not drawn, so Tab moves past them.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -92,7 +98,6 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::description_list::{DescriptionItem, DescriptionList};
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
-use gpui_kit::component::link::Link;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
@@ -111,6 +116,10 @@ const WIDE_AT: f32 = 880.;
 const LABEL_WIDTH: f32 = 9.;
 /// Diameter of a tone's dot, in rems.
 const DOT: f32 = 0.5;
+/// The line box of a table's cells, in rems: a toned cell's dot is centred on its first line.
+const CELL_LINE: f32 = 1.5;
+/// The opacity of a link's underline at rest; under the pointer it is the link's colour.
+const LINK_LINE: f32 = 0.5;
 /// A chip longer than this many characters shows its start until Show more: about what a chip
 /// holds in the mono font before it crowds its line.
 const CHIP_CHARS: usize = 56;
@@ -739,23 +748,38 @@ fn emit(sheet: &WeakEntity<PropertySheet>, event: PropertySheetEvent, cx: &mut A
     sheet.update(cx, |_, cx| cx.emit(event)).ok();
 }
 
-/// A section's heading (the `heading` role) with its count as a caption.
+/// A section's heading (the `heading` role), semibold in the text colour, with its count as a
+/// muted caption; its accessible name holds both.
 fn heading(part: &Part<'_>, count: Option<usize>, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let label = match count {
+        Some(count) => SharedString::from(format!("{}, {count}", part.title)),
+        None => part.title.clone(),
+    };
     h_flex()
         .id(part.id("heading"))
         .role(Role::Heading)
         .aria_level(2)
-        .aria_label(part.title.clone())
+        .aria_label(label)
+        .items_baseline()
         .gap_1p5()
+        .min_w_0()
         .text_sm()
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(cx.theme().muted_foreground)
-        .child(part.title.clone())
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.foreground)
+        .child(
+            div()
+                .min_w_0()
+                .whitespace_normal()
+                .child(part.title.clone()),
+        )
         .when_some(count, |heading, count| {
             heading.child(
                 div()
+                    .flex_shrink_0()
                     .text_xs()
                     .font_weight(FontWeight::NORMAL)
+                    .text_color(theme.muted_foreground)
                     .child(count.to_string()),
             )
         })
@@ -781,13 +805,60 @@ fn copy_button(
         })
 }
 
-/// Show more, or Show less while `open`.
-fn show_more(id: SharedString, open: bool, toggle: impl Fn(&mut App) + 'static) -> Button {
+/// Show more, or Show less while `open`: its accessible name says of `what`, and its expanded
+/// state whether it is open.
+fn show_more(
+    id: SharedString,
+    open: bool,
+    what: &SharedString,
+    toggle: impl Fn(&mut App) + 'static,
+) -> Button {
+    let word = if open { SHOW_LESS } else { SHOW_MORE };
     Button::new(id)
-        .link()
+        .ghost()
         .xsmall()
-        .label(if open { SHOW_LESS } else { SHOW_MORE })
+        .label(word)
+        .accessibility_label(SharedString::from(format!("{word}: {what}")))
+        .aria_expanded(open)
         .on_click(move |_, _, cx| toggle(cx))
+}
+
+/// A value that opens something: in the link colour, underlined, wrapping as a value does. It
+/// takes the focus; Enter or Space opens it as a click does, emitting `event`.
+fn link_text(
+    id: SharedString,
+    text: &SharedString,
+    mono: bool,
+    sheet: &WeakEntity<PropertySheet>,
+    event: PropertySheetEvent,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let (color, ring) = (theme.link, theme.ring);
+    let (click_sheet, key_sheet) = (sheet.clone(), sheet.clone());
+    let key_event = event.clone();
+    value_text(text, mono, cx)
+        .id(id)
+        .role(Role::Link)
+        .aria_label(text.clone())
+        .tab_index(0)
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(ring.opacity(0.))
+        .cursor_pointer()
+        .text_color(color)
+        .text_decoration_1()
+        .text_decoration_color(color.opacity(LINK_LINE))
+        .hover(move |link| link.text_decoration_color(color))
+        .focus_visible(move |link| link.border_color(ring))
+        .on_click(move |_, _, cx| emit(&click_sheet, event.clone(), cx))
+        .on_key_down(move |key: &KeyDownEvent, _, cx| {
+            if matches!(key.keystroke.key.as_str(), "enter" | "space") {
+                emit(&key_sheet, key_event.clone(), cx);
+                cx.stop_propagation();
+            }
+        })
+        .into_any_element()
 }
 
 /// A value's text: wrapping, in the mono font when `mono`.
@@ -1043,14 +1114,12 @@ fn opens(row: &Row) -> bool {
 /// A row's value: a link when it opens something, else its text after its tone's dot.
 fn row_value(part: &Part<'_>, r: usize, row: &Row, cx: &App) -> AnyElement {
     if opens(row) {
-        let (sheet, section) = (part.sheet.clone(), part.section);
-        return Link::new(part.id(&format!("row-{r}-link")))
-            .on_click(move |_, _, cx| {
-                let event = PropertySheetEvent::LinkActivated { section, index: r };
-                emit(&sheet, event, cx);
-            })
-            .child(row.value.clone())
-            .into_any_element();
+        let event = PropertySheetEvent::LinkActivated {
+            section: part.section,
+            index: r,
+        };
+        let id = part.id(&format!("row-{r}-link"));
+        return link_text(id, &row.value, row.mono, part.sheet, event, cx);
     }
     let text = value_text(&row.value, row.mono, cx);
     let Some(tone) = row.tone else {
@@ -1085,11 +1154,16 @@ fn chip_list(
         .child(h_flex().w_full().flex_wrap().gap_1p5().children(items))
         .when(long, |list| {
             let (sheet, section) = (part.sheet.clone(), part.section);
-            list.child(show_more(part.id("chips-more"), open, move |cx| {
-                sheet
-                    .update(cx, |this, cx| this.toggle_chips(section, cx))
-                    .ok();
-            }))
+            list.child(show_more(
+                part.id("chips-more"),
+                open,
+                part.title,
+                move |cx| {
+                    sheet
+                        .update(cx, |this, cx| this.toggle_chips(section, cx))
+                        .ok();
+                },
+            ))
         })
         .into_any_element()
 }
@@ -1226,6 +1300,7 @@ fn entry_view(
             el.child(show_more(
                 format!("{id}-more").into(),
                 expanded,
+                &entry.key,
                 move |cx| {
                     let key = key.clone();
                     sheet
@@ -1259,14 +1334,12 @@ fn link_list(part: &Part<'_>, links: &[LinkItem], cx: &App) -> AnyElement {
 /// A link (plain text when it cannot be opened) and its mark.
 fn link_view(part: &Part<'_>, n: usize, link: &LinkItem, cx: &App) -> AnyElement {
     let text = if link.openable {
-        let (sheet, section) = (part.sheet.clone(), part.section);
-        Link::new(part.id(&format!("link-{n}")))
-            .on_click(move |_, _, cx| {
-                let event = PropertySheetEvent::LinkActivated { section, index: n };
-                emit(&sheet, event, cx);
-            })
-            .child(link.text.clone())
-            .into_any_element()
+        let event = PropertySheetEvent::LinkActivated {
+            section: part.section,
+            index: n,
+        };
+        let id = part.id(&format!("link-{n}"));
+        link_text(id, &link.text, false, part.sheet, event, cx)
     } else {
         value_text(&link.text, false, cx).into_any_element()
     };
@@ -1313,7 +1386,7 @@ fn table_view(part: &Part<'_>, table: &Table, cx: &App) -> AnyElement {
     let headers = table
         .headers
         .iter()
-        .map(|header| div().truncate().child(header.clone()).into_any_element());
+        .map(|header| cell_text(header).into_any_element());
     let head = cells(widths, headers.collect())
         .pb_1()
         .text_sm()
@@ -1325,7 +1398,7 @@ fn table_view(part: &Part<'_>, table: &Table, cx: &App) -> AnyElement {
         v_flex()
             .id(part.id(&format!("table-row-{r}")))
             .role(Role::Row)
-            .aria_label(SharedString::from(words.join(" ")))
+            .aria_label(SharedString::from(words.join(", ")))
             .py_1()
             .border_t_1()
             .border_color(theme.border)
@@ -1350,10 +1423,10 @@ fn table_view(part: &Part<'_>, table: &Table, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// `cells` in columns of the given shares; a missing cell leaves its column empty.
+/// `cells` in columns of the given shares, top-aligned; a missing cell leaves its column empty.
 fn cells(widths: &[f32], cells: Vec<AnyElement>) -> Div {
     let mut cells = cells.into_iter();
-    h_flex().w_full().children(widths.iter().map(|width| {
+    let columns = widths.iter().map(|width| {
         div()
             .w(relative(*width))
             .flex_shrink_0()
@@ -1361,26 +1434,36 @@ fn cells(widths: &[f32], cells: Vec<AnyElement>) -> Div {
             .overflow_hidden()
             .pr_3()
             .children(cells.next())
-    }))
+    });
+    h_flex()
+        .w_full()
+        .items_start()
+        .line_height(rems(CELL_LINE))
+        .children(columns)
 }
 
-/// A cell: its text, after a dot when it has a tone.
+/// The text of a header or a cell: wrapping inside its column, a long word too.
+fn cell_text(text: &SharedString) -> Div {
+    div().min_w_0().whitespace_normal().child(text.clone())
+}
+
+/// A cell: its text, after a dot when it has a tone; the dot stays on the first line.
 fn cell_view(cell: &Cell, cx: &App) -> AnyElement {
     let Some(tone) = cell.tone else {
-        return div().truncate().child(cell.text.clone()).into_any_element();
+        return cell_text(&cell.text).into_any_element();
     };
     let (dot, text) = tone_colors(tone, cx);
     h_flex()
+        .items_start()
         .gap_1p5()
         .min_w_0()
-        .child(div().size(rems(DOT)).flex_shrink_0().rounded_full().bg(dot))
         .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_color(text)
-                .child(cell.text.clone()),
+            h_flex()
+                .h(rems(CELL_LINE))
+                .flex_shrink_0()
+                .child(div().size(rems(DOT)).rounded_full().bg(dot)),
         )
+        .child(cell_text(&cell.text).text_color(text))
         .into_any_element()
 }
 

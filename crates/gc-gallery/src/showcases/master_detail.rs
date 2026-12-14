@@ -1,6 +1,8 @@
 //! Usage example of the `master-detail` template, framed like a window region: a mail inbox with
 //! one message open. The application answers `Selected` with a body view for the message and marks
-//! it read; the header's actions are reported in the corner.
+//! it read; the header's actions are reported in the corner. Click a message, or Tab into the
+//! list and move with Up and Down: the selected row takes the accent fill, and the search keeps
+//! the open message while it hides its row.
 
 use gc_showcase::gpui_kit::assets::IconName;
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, v_flex};

@@ -10,6 +10,14 @@
   {
     "do": "expect",
     "target": {
+      "name": "Correct before confirming: Replicas.",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
       "name": "Scale",
       "role": "button"
     },
@@ -49,6 +57,14 @@
     "target": {
       "name": "A whole number from 0 to 10000.",
       "role": "alert"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Correct before confirming: Replicas.",
+      "role": "status"
     },
     "absent": true
   },

@@ -47,11 +47,13 @@
 //! # Look
 //!
 //! The title, the counts and the watch read as one line on the left: `Jobs  1,204 of 100,000
-//! | ● Live`. The title is the page's title; the counts are a caption; the watch is a dot and
-//! a word, not a badge, quiet while all is well: a failure turns its word the danger colour
-//! with Retry beside it. The filter and the scope select sit on the right; the filter's ×
-//! clears it. Every size is in rems or a Kit size helper, so the bar follows the theme's text
-//! size.
+//! | ● Live`. The title is a section heading (the body size, semibold); the counts are a caption
+//! in tabular figures, so they do not jitter as they change; the watch is a dot and a word, not
+//! a badge, quiet while all is well: a failure turns its word the danger colour with Retry
+//! beside it. A filter that hides every row reads `None of 100,000`, in words, not as a colour.
+//! The filter and the scope select sit on the right, the filter with the muted search icon every
+//! search field has; the filter's × clears it. Every size is in rems or a Kit size helper, so
+//! the bar follows the theme's text size.
 //!
 //! In a narrow region (a detail panel open beside the list) the left line is never cut: the
 //! filter and the scope select shrink first, down to their minimums; then the select keeps only
@@ -62,21 +64,26 @@
 //!
 //! # Keys
 //!
-//! The filter filters as you type; Escape in it clears it. The scope select opens with Enter or
-//! Space and is searchable. The Retry button takes Enter and Space when focused.
+//! The filter filters as you type; while an input method composes, the filter waits for the
+//! composition to be committed. Escape in a filled filter clears it; in an empty one it is left
+//! to the host (a panel or a dialog that closes on Escape still does). The scope select opens
+//! with Enter or Space and is searchable. The Retry button takes Enter and Space when focused.
+//! The counts are a status: a screen reader hears them change.
+
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IndexPath, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TextRun, Window, container_query,
-    div, font, px, rems,
+    App, AppContext as _, Context, Div, Entity, EventEmitter, Focusable as _, FontFeatures,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TextRun,
+    Window, container_query, div, font, px, rems,
 };
 
 const FILTER_PLACEHOLDER: &str = "Filter";
@@ -116,8 +123,8 @@ const WATCH_DOT: f32 = 0.375;
 const RULE_WIDTH: f32 = 1.;
 const RULE_HEIGHT: f32 = 0.875;
 /// The text sizes, in rems, of the Kit helpers the bar draws its text with: the title
-/// (`text_lg`) and the counts and the watch (`text_xs`).
-const TITLE_SIZE: f32 = 1.125;
+/// (`text_base`, a section heading) and the counts and the watch (`text_xs`).
+const TITLE_SIZE: f32 = 1.;
 const CAPTION_SIZE: f32 = 0.75;
 /// The text whose average advance sizes the left line: mixed case and digits, on average wider
 /// than the words and counts the bar shows, so the estimate has room to spare.
@@ -181,12 +188,14 @@ pub fn format_count(count: usize) -> String {
 }
 
 /// `Loading…` while the list arrives, `1,204 of 100,000` when the filter hides rows,
-/// `100,000` otherwise.
+/// `None of 100,000` when it hides them all, `100,000` otherwise.
 pub fn counts_label(counts: ListCounts) -> SharedString {
     if !counts.complete {
         LOADING.into()
     } else if counts.shown == counts.total {
         format_count(counts.total).into()
+    } else if counts.shown == 0 {
+        format!("None of {}", format_count(counts.total)).into()
     } else {
         format!(
             "{} of {}",
@@ -259,7 +268,7 @@ fn text_color(tone: Tone, cx: &App) -> Hsla {
 /// The room text takes in the font in use, in logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextMetrics {
-    /// The average advance of a character of the title (`text_lg`, semibold).
+    /// The average advance of a character of the title (`text_base`, semibold).
     pub title: f32,
     /// The average advance of a character of the counts and the watch (`text_xs`).
     pub caption: f32,
@@ -461,6 +470,8 @@ pub struct ListToolbar {
     counts: ListCounts,
     watch: WatchCondition,
     advances: Advances,
+    /// Tabular figures for the counts.
+    tabular: FontFeatures,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -475,11 +486,9 @@ impl ListToolbar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let filter = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(FILTER_PLACEHOLDER)
-                .clean_on_escape()
-        });
+        // Not the Kit's `clean_on_escape`: it keeps Escape even in an empty filter, where the
+        // host should have it.
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(FILTER_PLACEHOLDER));
         let mut subscriptions = vec![cx.subscribe(&filter, Self::on_filter_event)];
         let scope_select = scope.as_ref().map(|scope| {
             let items = scope_items(&scope.all, &scope.values, None);
@@ -509,6 +518,7 @@ impl ListToolbar {
             },
             watch: WatchCondition::Connecting,
             advances: Advances::default(),
+            tabular: FontFeatures(Arc::new(vec![("tnum".into(), 1)])),
             _subscriptions: subscriptions,
         }
     }
@@ -599,6 +609,20 @@ impl ListToolbar {
         }
     }
 
+    /// Escape in a filled filter clears it and reports the empty filter. Anywhere else (an
+    /// empty filter, the scope select's search) it goes on to the host.
+    fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.filter_text.is_empty() || !self.filter.focus_handle(cx).is_focused(window) {
+            cx.propagate();
+            return;
+        }
+        self.filter
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.filter_text = SharedString::default();
+        cx.emit(ListToolbarEvent::FilterChanged(SharedString::default()));
+        cx.notify();
+    }
+
     fn on_scope_event(
         &mut self,
         _: Entity<ScopeSelect>,
@@ -687,17 +711,18 @@ impl ListToolbar {
                     .aria_level(1)
                     .aria_label(self.title.clone())
                     .flex_none()
-                    .text_lg()
+                    .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.title.clone()),
             )
             .child(
                 div()
                     .id("list-toolbar-counts")
-                    .role(Role::Label)
+                    .role(Role::Status)
                     .aria_label(counts.clone())
                     .flex_none()
                     .text_xs()
+                    .font_features(self.tabular.clone())
                     .text_color(muted)
                     .child(counts),
             )
@@ -763,11 +788,14 @@ impl Render for ListToolbar {
             .or_else(|| self.scope.as_ref().map(|scope| scope.all.clone()))
             .unwrap_or_default();
         let rem = metrics.rem;
+        let muted = cx.theme().muted_foreground;
         // The summary on the left; what narrows the list on the right, sized to what is left.
         div()
             .id("list-toolbar")
             .role(Role::Toolbar)
             .aria_label(self.title.clone())
+            // The filter lets an Escape it does not use bubble up to here.
+            .on_action(cx.listener(Self::on_escape))
             .w_full()
             .h(rems(TOOLBAR_HEIGHT))
             .child(container_query(move |size, _, _| {
@@ -785,7 +813,7 @@ impl Render for ListToolbar {
                                 .cleanable(true)
                                 .aria_label(FILTER_LABEL)
                                 .accessibility_id("list-toolbar.filter")
-                                .prefix(Icon::new(IconName::Search).small()),
+                                .prefix(Icon::new(IconName::Search).small().text_color(muted)),
                         ),
                     )
                     .when_some(scope, |bar, (select, scope)| {
@@ -847,6 +875,9 @@ mod tests {
         );
         assert_eq!(counts_label(counts(100_000, 100_000, true)), "100,000");
         assert_eq!(counts_label(counts(0, 0, true)), "0");
+        // A filter that hides every row says so in words.
+        assert_eq!(counts_label(counts(0, 1_204, true)), "None of 1,204");
+        assert_eq!(counts_label(counts(0, 1_204, false)), "Loading…");
     }
 
     #[test]

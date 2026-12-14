@@ -16,6 +16,14 @@
 //! Change `Row`, `Column` and the cells together. Search covers name and owner. Text sorting is
 //! case-sensitive; status sorts Active / Paused / Archived. Dates are caller-supplied ISO strings
 //! (`YYYY-MM-DD`), sorted lexically, not parsed. Page sizes of zero are normalized to one.
+//! `TITLE`, `SUBTITLE` and `EMPTY_RESULTS` are the page's words.
+//!
+//! Dense values line up: counts are flush right with their thousands grouped
+//! ([`group_digits`]), and counts and dates use tabular figures. Column titles are secondary
+//! text, the sorted one in the text colour with its arrow on the side away from the cells' edge,
+//! so sorting never moves a title. A selected row takes the theme's table selection fill (as in
+//! `live-table`) beside its checked box; long names and owners end in an ellipsis. The line
+//! under the table says nothing until a row is selected ([`selection_summary`]).
 //!
 //! # Keys
 //! Kit inputs and buttons retain their normal keyboard behavior. Search updates on Change;
@@ -32,10 +40,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Subscription, Window, div, px,
+    AppContext as _, Context, Div, Entity, EventEmitter, FontFeatures, FontWeight, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 const SELECT_WIDTH: f32 = 44.;
 const OWNER_WIDTH: f32 = 152.;
@@ -43,7 +52,10 @@ const NUMBER_WIDTH: f32 = 108.;
 const STATUS_WIDTH: f32 = 120.;
 const DATE_WIDTH: f32 = 140.;
 /// Room for the result count, so the status filter beside it does not move as the count changes.
-const COUNT_WIDTH: f32 = 72.;
+const COUNT_WIDTH: f32 = 96.;
+const TITLE: &str = "Data explorer";
+const SUBTITLE: &str = "Search, organize and select your records.";
+const EMPTY_RESULTS: &str = "No matching records. Try another search or status.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Status {
@@ -177,16 +189,60 @@ pub fn select_all(
         })
         .collect()
 }
-/// "1 result", "48 results".
+/// "1 result", "48 results", "1,204 results".
 pub fn results_label(count: usize) -> String {
     match count {
         1 => "1 result".into(),
-        count => format!("{count} results"),
+        count => format!("{} results", group_digits(count as u64)),
     }
+}
+/// A count with its thousands grouped: `12`, `1,204`, `1,234,567`.
+pub fn group_digits(value: u64) -> String {
+    let digits = value.to_string();
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+/// The line under the table: nothing while nothing is selected, `3 selected` while every
+/// selected row is among the results, else how many of them are.
+pub fn selection_summary(selected: usize, in_results: usize) -> Option<String> {
+    match selected {
+        0 => None,
+        selected if in_results == selected => Some(format!("{selected} selected")),
+        selected => Some(format!(
+            "{selected} selected · {in_results} in these results"
+        )),
+    }
+}
+/// A header's tooltip (its button's description): the order shown, and what a press does.
+fn sort_hint(label: &str, sorted: Option<bool>) -> String {
+    match sorted {
+        None => format!("Sort by {label}"),
+        Some(false) => "Sorted ascending; press to sort descending".into(),
+        Some(true) => "Sorted descending; press to sort ascending".into(),
+    }
+}
+/// Numbers are flush right, so their digits line up; every other column is flush left.
+fn is_numeric(column: Column) -> bool {
+    column == Column::Records
+}
+/// Digits of one width (OpenType `tnum`), so counts and dates line up from row to row.
+fn tabular_figures() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
 }
 
 fn cell(width: f32, content: impl IntoElement) -> TableCell {
     TableCell::new().min_w_0().w(px(width)).child(content)
+}
+
+/// Text that ends with an ellipsis where its cell does.
+fn cut(text: SharedString) -> Div {
+    div().min_w_0().truncate().child(text)
 }
 
 pub struct DataTablePage {
@@ -254,33 +310,49 @@ impl DataTablePage {
         width: Option<f32>,
         cx: &Context<Self>,
     ) -> TableHead {
-        let active = self.options.sort.column == column;
+        let sort = self.options.sort;
+        let sorted = (sort.column == column).then_some(sort.descending);
+        let numeric = is_numeric(column);
+        let theme = cx.theme();
+        // Titles are secondary text; the sorted column's reads in the text colour.
+        let title_color = if sorted.is_some() {
+            theme.foreground
+        } else {
+            theme.muted_foreground
+        };
+        let arrow = sorted.map(|descending| {
+            Icon::new(if descending {
+                IconName::ArrowDown
+            } else {
+                IconName::ArrowUp
+            })
+            .xsmall()
+        });
+        // Pull the button out by its own padding (a small button's `px_2`) so its label lines up
+        // with the cell text below it. The arrow sits on the side away from that edge, so
+        // sorting never moves the label: after it on the left, before it over the numbers.
+        let button = Button::new(label)
+            .ghost()
+            .small()
+            .label(label)
+            .text_color(title_color)
+            .map(|button| {
+                if numeric {
+                    button
+                        .mr_neg_2()
+                        .when_some(arrow, |button, arrow| button.icon(arrow))
+                } else {
+                    button.ml_neg_2().children(arrow)
+                }
+            })
+            .tooltip(sort_hint(label, sorted))
+            .on_click(cx.listener(move |this, _, _, cx| this.sort(column, cx)));
         TableHead::new()
             .min_w_0()
             .when_some(width, |cell, width| cell.w(px(width)).flex_shrink_0())
             .when(width.is_none(), |cell| cell.flex_1())
-            .child(
-                // Pull the button left by its own padding (a small button's `px_2`) so its label
-                // starts where the cell text below it starts; the sort arrow follows the label so
-                // sorting never moves it.
-                Button::new(label)
-                    .ghost()
-                    .small()
-                    .ml_neg_2()
-                    .label(label)
-                    .when(active, |button| {
-                        button.child(
-                            Icon::new(if self.options.sort.descending {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronUp
-                            })
-                            .small(),
-                        )
-                    })
-                    .tooltip("Sort ascending / descending")
-                    .on_click(cx.listener(move |this, _, _, cx| this.sort(column, cx))),
-            )
+            .when(numeric, TableHead::text_right)
+            .child(button)
     }
 }
 impl Render for DataTablePage {
@@ -332,9 +404,10 @@ impl Render for DataTablePage {
                 }
                 cx.notify();
             }));
+        let figures = tabular_figures();
         let header = TableRow::new()
             .rounded_t(inner_radius)
-            .bg(theme.muted)
+            .bg(theme.table_head)
             .child(
                 TableHead::new()
                     .min_w_0()
@@ -354,7 +427,7 @@ impl Render for DataTablePage {
                 .py_8()
                 .justify_center()
                 .text_color(muted)
-                .child("No matching records. Try another search or status."),
+                .child(EMPTY_RESULTS),
         );
         let body = TableBody::new()
             .when(self.indices.is_empty(), |body| body.child(empty))
@@ -378,13 +451,32 @@ impl Render for DataTablePage {
                         });
                         cx.notify();
                     }));
+                // Selection is the table's selected fill, the same as `live-table`'s, with the
+                // checkbox beside it so colour is not the only sign; other rows answer the pointer.
                 TableRow::new()
+                    .id(("record", id))
                     .when(n == last, |row| row.rounded_b(inner_radius))
-                    .when(selected, |row| row.bg(theme.accent))
+                    .map(|row| {
+                        if selected {
+                            row.bg(theme.table_active)
+                        } else {
+                            let hover = theme.table_hover;
+                            row.hover(move |style| style.bg(hover))
+                        }
+                    })
                     .child(cell(SELECT_WIDTH, checkbox))
-                    .child(TableCell::new().min_w_0().flex_1().child(row.name.clone()))
-                    .child(cell(OWNER_WIDTH, row.owner.clone()))
-                    .child(cell(NUMBER_WIDTH, row.records.to_string()))
+                    .child(
+                        TableCell::new()
+                            .min_w_0()
+                            .flex_1()
+                            .child(cut(row.name.clone())),
+                    )
+                    .child(cell(OWNER_WIDTH, cut(row.owner.clone())))
+                    .child(
+                        cell(NUMBER_WIDTH, group_digits(row.records))
+                            .text_right()
+                            .font_features(figures.clone()),
+                    )
                     .child(cell(
                         STATUS_WIDTH,
                         tag.small()
@@ -392,14 +484,14 @@ impl Render for DataTablePage {
                             .text_color(theme.foreground)
                             .child(row.status.label()),
                     ))
-                    .child(cell(DATE_WIDTH, row.date.clone()).text_color(muted))
+                    .child(
+                        cell(DATE_WIDTH, row.date.clone())
+                            .text_color(muted)
+                            .font_features(figures.clone()),
+                    )
             }));
         let pages = page_count(self.indices.len(), self.options.page_size);
-        let summary = format!(
-            "{} selected · {} in these results",
-            self.options.selected.len(),
-            visible_selected
-        );
+        let summary = selection_summary(self.options.selected.len(), visible_selected);
         let page_label = format!(
             "Page {} of {}",
             if pages == 0 { 0 } else { self.page + 1 },
@@ -428,17 +520,15 @@ impl Render for DataTablePage {
         let title = div()
             .text_2xl()
             .font_weight(FontWeight::SEMIBOLD)
-            .child("Data explorer");
-        let subtitle = div()
-            .text_sm()
-            .text_color(muted)
-            .child("Search, organize and select your records.");
+            .child(TITLE);
+        let subtitle = div().text_sm().text_color(muted).child(SUBTITLE);
         let results = div()
             .w(px(COUNT_WIDTH))
             .flex_shrink_0()
             .text_right()
             .text_sm()
             .text_color(muted)
+            .font_features(figures.clone())
             .child(results_label(self.indices.len()));
         let table = Table::new()
             .small()
@@ -450,7 +540,7 @@ impl Render for DataTablePage {
             .child(body);
         v_flex()
             .size_full()
-            .gap_5()
+            .gap_6()
             .child(v_flex().gap_1().child(title).child(subtitle))
             .child(
                 h_flex()
@@ -463,12 +553,17 @@ impl Render for DataTablePage {
             .child(
                 h_flex()
                     .justify_between()
+                    .gap_3()
                     .text_sm()
-                    .child(div().text_color(muted).child(summary))
+                    .text_color(muted)
+                    .font_features(figures)
+                    // Nothing selected says nothing; the page controls keep their place.
+                    .child(div().min_w_0().truncate().children(summary))
                     .child(
                         h_flex()
+                            .flex_shrink_0()
                             .gap_3()
-                            .child(div().text_color(muted).child(page_label))
+                            .child(page_label)
                             .child(paging),
                     ),
             )
@@ -478,8 +573,8 @@ impl Render for DataTablePage {
 #[cfg(test)]
 mod tests {
     use super::{
-        Column, Row, Sort, Status, filter_rows, page_count, page_slice, results_label, select_all,
-        select_row, sort_rows,
+        Column, Row, Sort, Status, filter_rows, group_digits, is_numeric, page_count, page_slice,
+        results_label, select_all, select_row, selection_summary, sort_hint, sort_rows,
     };
     use std::collections::BTreeSet;
     fn rows() -> Vec<Row> {
@@ -585,5 +680,39 @@ mod tests {
         assert_eq!(results_label(0), "0 results");
         assert_eq!(results_label(1), "1 result");
         assert_eq!(results_label(48), "48 results");
+        assert_eq!(results_label(1_204), "1,204 results");
+    }
+    #[test]
+    fn counts_group_their_thousands() {
+        assert_eq!(group_digits(0), "0");
+        assert_eq!(group_digits(999), "999");
+        assert_eq!(group_digits(1_000), "1,000");
+        assert_eq!(group_digits(12_034), "12,034");
+        assert_eq!(group_digits(1_234_567), "1,234,567");
+    }
+    #[test]
+    fn the_summary_is_absent_without_a_selection_and_counts_hidden_rows_only_when_some_are() {
+        assert_eq!(selection_summary(0, 0), None);
+        assert_eq!(selection_summary(3, 3).as_deref(), Some("3 selected"));
+        assert_eq!(
+            selection_summary(3, 1).as_deref(),
+            Some("3 selected · 1 in these results")
+        );
+    }
+    #[test]
+    fn a_header_says_what_its_press_does_and_only_records_are_flush_right() {
+        assert_eq!(sort_hint("Owner", None), "Sort by Owner");
+        assert_eq!(
+            sort_hint("Owner", Some(false)),
+            "Sorted ascending; press to sort descending"
+        );
+        assert_eq!(
+            sort_hint("Owner", Some(true)),
+            "Sorted descending; press to sort ascending"
+        );
+        assert!(is_numeric(Column::Records));
+        for column in [Column::Name, Column::Owner, Column::Status, Column::Date] {
+            assert!(!is_numeric(column));
+        }
     }
 }

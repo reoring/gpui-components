@@ -1,0 +1,95 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "name": "The connection to Ollama was lost. The reply is incomplete.",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Retry",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "The connection to Ollama was lost. The reply is incomplete.",
+      "role": "status"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Retry",
+      "role": "button"
+    },
+    "absent": true
+  },
+  {
+    "do": "setValue",
+    "target": {
+      "name": "Prompt",
+      "role": "multilineTextInput"
+    },
+    "value": "Thanks. Does it keep my place when I scroll up?"
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Send",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Assistant is thinking",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Prompt",
+      "role": "multilineTextInput"
+    },
+    "value": ""
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Stop",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Assistant is thinking",
+      "role": "status"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Stopped",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Send",
+      "role": "button"
+    },
+    "disabled": true
+  }
+]

@@ -1,0 +1,54 @@
+[
+  {
+    "do": "scroll",
+    "target": {
+      "id": "detail.sections"
+    },
+    "dy": -1200
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Show more: LockWaitTimeoutWhileAcquiringTheIndexWriterLock",
+      "role": "button"
+    },
+    "expanded": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Show more: LockWaitTimeoutWhileAcquiringTheIndexWriterLock",
+      "role": "button"
+    }
+  },
+  {
+    "do": "scroll",
+    "target": {
+      "id": "detail.sections"
+    },
+    "dy": -300
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Show less: LockWaitTimeoutWhileAcquiringTheIndexWriterLock",
+      "role": "button"
+    },
+    "expanded": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Show less: LockWaitTimeoutWhileAcquiringTheIndexWriterLock",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Show more: LockWaitTimeoutWhileAcquiringTheIndexWriterLock",
+      "role": "button"
+    },
+    "expanded": false
+  }
+]

@@ -1,0 +1,290 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "id": "document.title"
+    },
+    "name": "Project Atlas"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "document.progress"
+    },
+    "value": "2/4"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "backlinks"
+    },
+    "value": "6"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "graph.summary"
+    },
+    "name": "9 notes · 19 links"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.back"
+    },
+    "disabled": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "graph.depth.1"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "graph.summary"
+    },
+    "name": "7 notes · 14 links"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "graph.node.recovery"
+    },
+    "absent": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "graph.depth.2"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "graph.node.recovery"
+    },
+    "name": "Recovery Keys"
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Check Color Tokens contrast on the invite sheet",
+      "role": "checkBox"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Check Color Tokens contrast on the invite sheet",
+      "role": "checkBox"
+    },
+    "toggled": "true"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "document.progress"
+    },
+    "value": "3/4"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "backlinks.row.onboarding"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "notes.note.onboarding"
+    },
+    "selected": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "document.title"
+    },
+    "name": "Onboarding Flow"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.forward"
+    },
+    "disabled": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace-header.back"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "notes.note.atlas"
+    },
+    "selected": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "notes.note.onboarding"
+    },
+    "selected": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "document.progress"
+    },
+    "value": "3/4"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Check Color Tokens contrast on the invite sheet",
+      "role": "checkBox"
+    },
+    "toggled": "true"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace-header.mode.markdown"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.mode.markdown"
+    },
+    "toggled": "true"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace.markdown"
+    },
+    "value": "---\nstatus: In progress\nowner: Mina Kato\ndue: Feb 3, 2027\n---\n# Project Atlas\n\nRebuild first-run onboarding so a new team reaches its first shared note in **under two minutes**. Design owns the flow; the [[Research Agent]] keeps the evidence current.\n\n## This week\n- [x] Synthesize interviews into [[Interview Synthesis]]\n- [x] Draft [[Onboarding Flow]] v2 with three screens\n- [x] Check [[Color Tokens]] contrast on the invite sheet\n- [ ] Prep the demo for [[Design Sync · Dec 14]]\n\n> **Decision:** keys never leave the device. Inviting a teammate shares the Space key, not a server password.\n\n## Goals\n- Cut time-to-first-note from 6m 40s to *under 2m*\n- Make encrypted Spaces feel effortless, not technical\n- Beta with 50 design partners before the [[Q1 Roadmap]] review\n\n## Open questions\n- Do agents get their own seat in a Space, or act on ours?\n- How do we explain recovery keys without fear?\n\n#atlas #onboarding"
+  },
+  {
+    "do": "type",
+    "text": " See [[Design Sync · Dec 7]] and [[Design Sync · Dec 7|last week]]."
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "graph.summary"
+    },
+    "name": "9 notes · 20 links"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "notes.note.sync7"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "notes.note.sync7"
+    },
+    "selected": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "backlinks"
+    },
+    "value": "1"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "backlinks.row.atlas"
+    },
+    "name": "Project Atlas"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "graph.summary"
+    },
+    "name": "9 notes · 20 links"
+  },
+  {
+    "do": "focus",
+    "target": {
+      "id": "workspace.markdown"
+    }
+  },
+  {
+    "do": "type",
+    "text": " Follow-up in [[Project Atlas]]."
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "graph.summary"
+    },
+    "name": "9 notes · 20 links"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "backlinks"
+    },
+    "value": "1"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace-header.back"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "notes.note.atlas"
+    },
+    "selected": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "backlinks"
+    },
+    "value": "7"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "backlinks.row.sync7"
+    },
+    "name": "Design Sync · Dec 7"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace-header.mode.read"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "document.title"
+    },
+    "name": "Project Atlas"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "document.progress"
+    },
+    "value": "3/4"
+  }
+]

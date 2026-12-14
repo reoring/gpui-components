@@ -35,10 +35,14 @@ To assemble the wasm remotely instead, replace its cargo/bindgen stages with
 `"$root/scripts/remote.sh" web crates/gc-viewer-web/Cargo.toml gc_viewer_web "$staging/pkg"`
 after staging-directory creation; retain the HTML/icon/licence copies and remove local-tool prechecks.
 Other caller changes, not applied:
-In `check-templates.sh`, replace each `"$runner" -- cargo` with `"$root/scripts/cargo.sh"`;
-its generated standalone manifest needs a matching lockfile first, because copied root locks
-cannot be rewritten by this entry point. In `gen-rustdoc-json.sh`, replace `cargo rustdoc`
+In `gen-rustdoc-json.sh`, replace `cargo rustdoc`
 with `"$PWD/scripts/cargo.sh" rustdoc`, retaining `RUSTC_BOOTSTRAP=1`.
+
+`check-templates.sh` builds `gpc` and then every template as its own crate through
+`scripts/cargo.sh` when the VM wrapper exists, and through plain `cargo --locked` otherwise
+(the Mac; `GPC_CARGO_TOOLCHAIN=1.100.0` selects the VM's toolchain). Its standalone workspace
+in `out/template-check/` gets a lockfile pruned from the root `Cargo.lock` by
+`cargo metadata --offline` before the locked build; the script fails if that moved any version.
 
 ## Scheduling and caches
 

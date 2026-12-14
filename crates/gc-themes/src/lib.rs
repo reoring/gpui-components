@@ -194,4 +194,60 @@ mod tests {
             "{error}"
         );
     }
+
+    /// Quartz keeps the design system's palette (DESIGN_SYSTEM §2) and sets the same colour,
+    /// editor/status and syntax keys in both variants, so neither falls back to a Kit default
+    /// the other overrides.
+    #[test]
+    fn quartz_keeps_the_design_palette_in_both_variants() {
+        use serde_json::Value;
+        use std::collections::BTreeSet;
+
+        let quartz = THEMES.iter().find(|theme| theme.id == "quartz").unwrap();
+        let file: Value = serde_json::from_str(quartz.source).unwrap();
+        let variant = |name: &str| {
+            file["themes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|variant| variant["name"] == name)
+                .unwrap_or_else(|| panic!("no variant `{name}`"))
+                .clone()
+        };
+        let (light, dark) = (variant("Quartz Light"), variant("Quartz Dark"));
+        let expected = [
+            ("background", "#FFFFFF", "#1B1923"),
+            ("foreground", "#1D1B26", "#F6F4FB"),
+            ("sidebar.background", "#F6F5FA", "#15141D"),
+            ("group_box.background", "#FBFAFE", "#201E29"),
+            ("muted.foreground", "#68647B", "#B6B1C9"),
+            ("link", "#4314DB", "#B59BFF"),
+            ("ring", "#4314DB", "#B59BFF"),
+            ("primary.background", "#4314DB", "#B59BFF"),
+            ("primary.foreground", "#FFFFFF", "#1B102F"),
+            ("sidebar.accent.background", "#E7E1FF", "#382E5A"),
+            ("sidebar.accent.foreground", "#2D168F", "#EFEAFF"),
+            ("border", "#24185414", "#E9E2FF24"),
+        ];
+        for (key, light_color, dark_color) in expected {
+            assert_eq!(light["colors"][key], light_color, "Quartz Light `{key}`");
+            assert_eq!(dark["colors"][key], dark_color, "Quartz Dark `{key}`");
+        }
+        for variant in [&light, &dark] {
+            assert_eq!(variant["font.family"], "Inter");
+            assert_eq!(variant["mono_font.family"], "IBM Plex Mono");
+            assert_eq!(variant["radius"], 6);
+            assert_eq!(variant["radius.lg"], 12);
+        }
+
+        let keys = |value: &Value| -> BTreeSet<String> {
+            value.as_object().unwrap().keys().cloned().collect()
+        };
+        assert_eq!(keys(&light["colors"]), keys(&dark["colors"]));
+        assert_eq!(keys(&light["highlight"]), keys(&dark["highlight"]));
+        assert_eq!(
+            keys(&light["highlight"]["syntax"]),
+            keys(&dark["highlight"]["syntax"])
+        );
+    }
 }

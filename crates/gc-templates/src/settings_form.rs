@@ -1,6 +1,7 @@
 //! Settings form: settings that apply as they change, each bound to a typed value with a default.
-//! A row whose value differs from its default shows a dot and a reset button; the header counts
-//! the modified settings and holds Reset All.
+//! A row whose value differs from its default shows a dot and a reset button that names the
+//! default it restores; the header counts the modified settings and holds Reset All, which says
+//! why it is disabled while every setting is at its default.
 //!
 //! The form owns the values: plain [`Setting`] descriptors go in; every edit, reset and Reset All
 //! comes out as a [`SettingsFormEvent`]. A reset puts the default back into the row's control too.
@@ -40,12 +41,14 @@
 //! - [`Setting`]: one per setting, `default` from the application's default configuration.
 //! - [`SettingKind`]: a new kind (a list, a colour) needs its control in `new` and `control`, its
 //!   text in [`parse_input`], [`settle_input`] and `value_text`, and its reset in `restore`.
-//! - `CONTROL_WIDTH`, `NUMBER_WIDTH`, `RESET`, `RESET_ALL`, `MODIFIED`: geometry and wording.
+//! - `CONTROL_WIDTH`, `NUMBER_WIDTH` (in rems, so they follow the theme's type size), `RESET`,
+//!   `RESET_ALL`, `ALL_DEFAULT`, `MODIFIED`, [`default_label`]: geometry and wording.
 //!
 //! # Keys
 //!
-//! Tab moves between the controls; Up and Down step a number input; values apply as they change.
-//! Enter or leaving a number input clamps what was typed to the range.
+//! Tab moves between the controls, each row's reset button and Reset All; a disabled Reset All is
+//! skipped. Up and Down step a number input; values apply as they change. Enter or leaving a
+//! number input clamps what was typed to the range.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
@@ -61,14 +64,20 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StyleRefinement, Styled as _, Subscription, Window, div, px,
+    StyleRefinement, Styled as _, Subscription, Window, div, rems,
 };
 
-const CONTROL_WIDTH: f32 = 168.;
-const NUMBER_WIDTH: f32 = 120.;
+/// The width of a dropdown or a text input, in rems.
+const CONTROL_WIDTH: f32 = 10.5;
+/// The width of a number input with its steppers, in rems.
+const NUMBER_WIDTH: f32 = 7.5;
 const RESET: &str = "Reset to default";
 const RESET_ALL: &str = "Reset All";
+const ALL_DEFAULT: &str = "Every setting is at its default.";
 const MODIFIED: &str = "modified";
+const ON: &str = "On";
+const OFF: &str = "Off";
+const EMPTY: &str = "empty";
 
 /// A setting's value.
 #[derive(Clone, Debug, PartialEq)]
@@ -164,6 +173,20 @@ fn value_text(value: &SettingValue) -> SharedString {
         SettingValue::Number(n) => n.to_string().into(),
         SettingValue::Text(text) => text.clone(),
         SettingValue::Bool(_) | SettingValue::Choice(_) => SharedString::default(),
+    }
+}
+
+/// How a row's reset button names `setting`'s default: `On` or `Off`, the option's label, the
+/// number, the text in quotes, or `empty`.
+pub fn default_label(setting: &Setting) -> SharedString {
+    match (&setting.default, &setting.kind) {
+        (SettingValue::Bool(on), _) => (if *on { ON } else { OFF }).into(),
+        (SettingValue::Choice(choice), SettingKind::Choice(options)) => {
+            options.get(*choice).cloned().unwrap_or_default()
+        }
+        (SettingValue::Text(text), _) if text.is_empty() => EMPTY.into(),
+        (SettingValue::Text(text), _) => format!("“{text}”").into(),
+        (value, _) => value_text(value),
     }
 }
 
@@ -336,35 +359,47 @@ impl SettingsForm {
                     this.change(ix, SettingValue::Bool(*on), cx)
                 }))
                 .into_any_element(),
-            (Control::Select(select), _) => (div().w(px(CONTROL_WIDTH)))
-                .child(Select::new(select).small())
+            (Control::Select(select), _) => (div().w(rems(CONTROL_WIDTH)))
+                .child(
+                    Select::new(select)
+                        .small()
+                        .accessibility_label(setting.title.clone()),
+                )
                 .into_any_element(),
-            (Control::Input(input), SettingKind::Number { .. }) => (div().w(px(NUMBER_WIDTH)))
-                .child(NumberInput::new(input).small())
+            (Control::Input(input), SettingKind::Number { .. }) => (div().w(rems(NUMBER_WIDTH)))
+                .child(
+                    NumberInput::new(input)
+                        .small()
+                        .accessibility_label(setting.title.clone()),
+                )
                 .into_any_element(),
-            (Control::Input(input), _) => (div().w(px(CONTROL_WIDTH)))
-                .child(Input::new(input).small())
+            (Control::Input(input), _) => (div().w(rems(CONTROL_WIDTH)))
+                .child(Input::new(input).small().aria_label(setting.title.clone()))
                 .into_any_element(),
         }
     }
 
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
-        let (muted, primary, border) = (theme.muted_foreground, theme.primary, theme.border);
+        let (muted, mark, border) = (theme.muted_foreground, theme.foreground, theme.border);
         let setting = &self.settings[ix];
         let modified = is_modified(setting);
         let reset = modified.then(|| {
+            // Named after its row, so each reset button is told apart; the tooltip, also its
+            // description, says what it restores.
             Button::new(("setting-reset", ix))
                 .ghost()
                 .xsmall()
                 .icon(IconName::Undo2)
-                .tooltip(RESET)
+                .accessibility_label(format!("Reset {}", setting.title))
+                .tooltip(format!("{RESET}: {}", default_label(setting)))
                 .on_click(cx.listener(move |this, _, window, cx| this.reset(ix, window, cx)))
         });
+        // The dot is a shape beside the title, not a colour change of it.
         let title = (h_flex().gap_1p5().text_sm().font_weight(FontWeight::MEDIUM))
             .child(setting.title.clone())
             .when(modified, |title| {
-                title.child(div().size_1p5().rounded_full().bg(primary))
+                title.child(div().flex_none().size_1p5().rounded_full().bg(mark))
             });
         let description = (div().text_xs().text_color(muted)).child(setting.description.clone());
         h_flex()
@@ -415,6 +450,7 @@ impl Render for SettingsForm {
                             .icon(IconName::Undo2)
                             .label(RESET_ALL)
                             .disabled(count == 0)
+                            .when(count == 0, |button| button.tooltip(ALL_DEFAULT))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.reset_all(window, cx)),
                             ),
@@ -441,8 +477,8 @@ impl Render for SettingsForm {
 mod tests {
     // Not `super::*`: the glob would bring in GPUI's `test` attribute in place of the built-in one.
     use super::{
-        Setting, SettingKind, SettingValue, is_modified, modified_count, parse_input, settle_input,
-        value_text,
+        Setting, SettingKind, SettingValue, default_label, is_modified, modified_count,
+        parse_input, settle_input, value_text,
     };
 
     const NUMBER: SettingKind = SettingKind::Number {
@@ -461,6 +497,22 @@ mod tests {
             default,
             value,
         }
+    }
+
+    #[test]
+    fn a_reset_button_names_the_default_it_restores() {
+        use SettingValue::{Bool, Choice, Number, Text};
+        let label = |kind, default| default_label(&setting(kind, default, Bool(true)));
+        assert_eq!(label(SettingKind::Switch, Bool(false)), "Off");
+        assert_eq!(label(SettingKind::Switch, Bool(true)), "On");
+        let choice = SettingKind::Choice(vec!["System".into(), "Light".into()]);
+        assert_eq!(label(choice, Choice(1)), "Light");
+        assert_eq!(label(NUMBER, Number(14.)), "14");
+        let text = || SettingKind::Text {
+            placeholder: "Guest".into(),
+        };
+        assert_eq!(label(text(), Text("".into())), "empty");
+        assert_eq!(label(text(), Text("Ada".into())), "“Ada”");
     }
 
     #[test]

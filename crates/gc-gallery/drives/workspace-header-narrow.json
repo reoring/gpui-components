@@ -1,0 +1,76 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.crumbs-more"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.crumb.folder"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.crumb.note"
+    },
+    "name": "新しいオンボーディング体験の設計メモ（2026年版）"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.status"
+    },
+    "name": "Offline"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace-header.crumbs-more"
+    }
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "プロジェクト",
+      "role": "menuItem"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header-narrow.last"
+    },
+    "name": "Revealed プロジェクト in Files"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace-header.mode.source"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.mode.source"
+    },
+    "toggled": "true"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace-header.action.related"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.action.related"
+    },
+    "name": "Show related"
+  }
+]

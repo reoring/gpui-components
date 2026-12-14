@@ -1,7 +1,7 @@
 //! Log view: the lines of a log the application owns and replaces as they arrive, drawn only
-//! where they are in view, under a slim bar with a title, an optional source select, the
-//! switches Follow and Time, an optional Previous switch, the line count, Copy and Find. Lines
-//! are one height and never wrap; colour sequences (ANSI SGR) in a line show as theme colours.
+//! where they are in view, under a slim bar with a title, an optional source select, the line
+//! count, the switches Follow and Time, an optional Previous switch, Copy and Find. Lines are one
+//! height and never wrap; colour sequences (ANSI SGR) in a line show as theme colours.
 //!
 //! The view never holds lines. It reads them through a [`LogSource`] the application implements
 //! over its own snapshot and hands over again whenever lines arrive ([`LogView::set_source`]),
@@ -73,7 +73,12 @@
 //!   [`expand_tabs`]: how a tab draws (`TAB_WIDTH`).
 //! - `INSET` (the bar's and the lines' horizontal padding), `LINE_HEIGHT`, `BAR_HEIGHT`,
 //!   `LIST_END` (the room under the last line, clear of the horizontal scrollbar), the tone
-//!   mark, the mark fills, and the wording in the constants; [`lines_caption`].
+//!   mark, the mark fills, and the wording in the constants; [`lines_caption`], [`find_hint`].
+//! - Where things sit: the line count follows the title in tabular figures, so as it grows the
+//!   controls on the right do not move. A warning line carries the warning mark; a critical one
+//!   the danger mark and a faint danger fill (`CRITICAL_FILL`), so the two differ in more than
+//!   hue. Selected lines take the theme's selection fill; focus from the keyboard draws the
+//!   theme's ring inside the lines' edges.
 //!
 //! # Keys
 //!
@@ -86,6 +91,7 @@
 
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::alert::{Alert, AlertVariant};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -99,9 +105,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, ClickEvent, ClipboardItem, Context, Div, Entity,
-    EventEmitter, FocusHandle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _,
-    IntoElement, KeyDownEvent, Keystroke, ListHorizontalSizingBehavior, MouseButton,
-    MouseDownEvent, OperatingSystem, ParentElement as _, Pixels, Point, Render, Role,
+    EventEmitter, FocusHandle, FontFeatures, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, ListHorizontalSizingBehavior,
+    MouseButton, MouseDownEvent, OperatingSystem, ParentElement as _, Pixels, Point, Render, Role,
     ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
     StyledText, Subscription, UniformListDecoration, UniformListScrollHandle, WeakEntity, Window,
     div, point, px, rems, uniform_list,
@@ -130,6 +136,8 @@ const TAB_WIDTH: usize = 4;
 /// The fill of a mark and of the current mark: the warning colour at these opacities.
 const MARK_FILL: f32 = 0.3;
 const CURRENT_FILL: f32 = 0.75;
+/// The fill of a critical line, under its mark: the danger colour at this opacity.
+const CRITICAL_FILL: f32 = 0.08;
 /// A scroll position within this many pixels of the end is at the end.
 const END_SLACK: f32 = 0.5;
 
@@ -141,7 +149,8 @@ const PREVIOUS: &str = "Previous";
 const PREVIOUS_TOOLTIP: &str = "Show the lines of the previous run";
 const COPY_SELECTED: &str = "Copy the selected lines";
 const COPY_ALL: &str = "Copy every line";
-const FIND: &str = "Find (Ctrl+F)";
+/// The Find button's accessible name; its tooltip adds the key ([`find_hint`]).
+const FIND: &str = "Find";
 const JUMP: &str = "Jump to latest";
 /// The source select's accessible name.
 const SOURCE_LABEL: &str = "Source";
@@ -640,6 +649,20 @@ pub fn key_command(keystroke: &Keystroke, os: OperatingSystem) -> Option<KeyComm
     }
 }
 
+/// The Find button's tooltip on `os`: its name and the key that does the same.
+pub fn find_hint(os: OperatingSystem) -> &'static str {
+    if os == OperatingSystem::Mac {
+        "Find (⌘F)"
+    } else {
+        "Find (Ctrl+F)"
+    }
+}
+
+/// Digits of one width (OpenType `tnum`), so the line count does not jitter as it grows.
+fn tabular_figures() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
+}
+
 /// The text Copy puts on the clipboard: lines `lines` of `source` without their escapes, one
 /// per line, each after its time and a space when `time` is on and it has one.
 pub fn copy_text(source: &dyn LogSource, lines: Range<usize>, time: bool) -> String {
@@ -817,6 +840,7 @@ struct LinePaint {
     danger: Hsla,
     mark: Hsla,
     current: Hsla,
+    critical: Hsla,
     ansi: [Hsla; 16],
 }
 
@@ -830,6 +854,7 @@ impl LinePaint {
             danger: theme.danger,
             mark: theme.warning.opacity(MARK_FILL),
             current: theme.warning.opacity(CURRENT_FILL),
+            critical: theme.danger.opacity(CRITICAL_FILL),
             ansi: ansi_palette(theme),
         }
     }
@@ -1232,6 +1257,16 @@ impl LogView {
                     .child(self.bar.title.clone()),
             )
             .children(select)
+            // The count sits by the title, before the spacer: as lines arrive and it grows, only
+            // the spacer gives way, and the switches and buttons stay under the pointer.
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .font_features(tabular_figures())
+                    .child(self.caption.clone()),
+            )
             .child(div().flex_1())
             .child(
                 Switch::new("log-view-follow")
@@ -1255,19 +1290,13 @@ impl LogView {
             )
             .children(previous)
             .child(
-                div()
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(self.caption.clone()),
-            )
-            .child(
                 h_flex().flex_shrink_0().gap_1().children(copy).child(
                     Button::new("log-view-find")
                         .ghost()
                         .xsmall()
                         .icon(IconName::Search)
-                        .tooltip(FIND)
+                        .accessibility_label(FIND)
+                        .tooltip(find_hint(cx.platform_info().os))
                         .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                             cx.emit(LogViewEvent::FindRequested);
                         })),
@@ -1317,6 +1346,8 @@ impl LogView {
             .map(|span| (span.range.clone(), paint.highlight(span)))
             .collect();
         let hover = paint.hover;
+        // A critical line is tinted as well as marked, so it does not rest on the mark's colour.
+        let critical = (line.tone == Tone::Critical).then_some(paint.critical);
         let mark = paint.tone(line.tone).map(|color| {
             div()
                 .absolute()
@@ -1336,7 +1367,8 @@ impl LogView {
                 if selected {
                     row.bg(paint.selection)
                 } else {
-                    row.hover(move |style| style.bg(hover))
+                    row.when_some(critical, |row, fill| row.bg(fill))
+                        .hover(move |style| style.bg(hover))
                 }
             })
             .on_mouse_down(
@@ -1363,8 +1395,17 @@ impl LogView {
             )
     }
 
-    fn render_body(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_body(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
+        // Focus reached from the keyboard draws a ring inside the edges of the lines, over them,
+        // distinct from the selection's fill; a click that focuses them draws none.
+        let ring = (self.focus.is_focused(window) && window.last_input_was_keyboard()).then(|| {
+            div()
+                .absolute()
+                .inset_0()
+                .border_1()
+                .border_color(theme.ring)
+        });
         let list = uniform_list(
             "log-lines",
             self.source.len(),
@@ -1422,6 +1463,7 @@ impl LogView {
             .child(list)
             .scrollbar(&self.scroll, ScrollbarAxis::Both)
             .children(jump)
+            .children(ring)
     }
 }
 
@@ -1439,10 +1481,10 @@ fn notice_alert(notice: &LogNotice) -> Alert {
 }
 
 impl Render for LogView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bar = self.render_bar(cx);
         let notice = self.notice.as_ref().map(notice_alert);
-        let body = (!self.source.is_empty()).then(|| self.render_body(cx));
+        let body = (!self.source.is_empty()).then(|| self.render_body(window, cx));
         let theme = cx.theme();
         v_flex()
             .id("log-view")
@@ -1465,8 +1507,8 @@ mod tests {
     use super::{
         AnsiColor, FollowStep, KeyCommand, LineSelection, LogLine, LogMark, LogSource, MarkKind,
         Marks, SgrRun, SgrStyle, Span, Tone, at_end, click_selection, copy_text, expand_tabs,
-        follow_step, frame_lines, key_command, lines_caption, offset_after_drop, parse_sgr,
-        selection_after_drop, strip_escapes, styled_spans,
+        find_hint, follow_step, frame_lines, key_command, lines_caption, offset_after_drop,
+        parse_sgr, selection_after_drop, strip_escapes, styled_spans,
     };
 
     fn red() -> SgrStyle {
@@ -1702,6 +1744,13 @@ mod tests {
         // More than were above the view: the first line left is at the top.
         assert_eq!(offset_after_drop(-200., 30, 20.), 0.);
         assert_eq!(offset_after_drop(-200., 0, 20.), -200.);
+    }
+
+    #[test]
+    fn the_find_tooltip_names_the_key_of_the_platform() {
+        assert_eq!(find_hint(OperatingSystem::Mac), "Find (⌘F)");
+        assert_eq!(find_hint(OperatingSystem::Linux), "Find (Ctrl+F)");
+        assert_eq!(find_hint(OperatingSystem::Windows), "Find (Ctrl+F)");
     }
 
     #[test]

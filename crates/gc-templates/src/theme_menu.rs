@@ -9,6 +9,10 @@
 //! [`Appearance::System`] the owner resolves light or dark with [`is_dark`] from the window's
 //! appearance, and again whenever the window reports that the appearance changed.
 //!
+//! The button's tooltip, which is also its accessible description, says what is applied
+//! ([`current_label`]), so it can be read without opening the menu. In the menu, Match system
+//! names the side the system is on now ([`appearance_item`]), and each appearance has its icon.
+//!
 //! # Use
 //!
 //! ```ignore
@@ -30,13 +34,14 @@
 //! ```
 //!
 //! The menu is a Kit popup: the window's root must be the Kit's `Root`; `gpui_kit::open_window`
-//! sets that up. The button's icon is `IconName::Palette`, outside the Kit's default set: it
-//! needs `gpui_kit::assets::AllAssets` or an `AssetSource` that adds it.
+//! sets that up. The Match system item's icon is `IconName::Monitor`, outside the Kit's default
+//! set: it needs `gpui_kit::assets::AllAssets` or an `AssetSource` that adds it.
 //!
 //! # Adapt
 //!
-//! - The wording: `BUTTON_LABEL`, `THEMES_HEADING`, `APPEARANCE_HEADING` and
-//!   [`appearance_label`]; `MENU_WIDTH`, in rems.
+//! - The wording: `BUTTON_LABEL`, `THEMES_HEADING`, `APPEARANCE_HEADING`, [`appearance_label`],
+//!   [`appearance_item`] and [`current_label`]; the icons: `appearance_icon`; `MENU_WIDTH`, in
+//!   rems.
 //! - The menu keeps nothing: a choice lasts as long as the owner keeps it. An owner that stores
 //!   the choice across runs says so where it stores it; the menu offers no item for it.
 //!
@@ -44,7 +49,9 @@
 //!
 //! A ghost icon button that sits quietly in the title bar. The menu is a Kit popup on the
 //! raised surface, anchored to the button's right edge: the themes under their heading, a
-//! separator, then the appearances under theirs.
+//! separator, then the appearances under theirs, each after its icon. The check marks sit at the
+//! right edge, so they never take an icon's place and the labels stay aligned. Without themes
+//! the menu holds the appearances only.
 //!
 //! # Keys
 //!
@@ -54,7 +61,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::component::{Icon, Side, Sizable as _};
 use gpui_kit::{
     Anchor, App, Context, EventEmitter, IntoElement, Pixels, Render, SharedString, WeakEntity,
     Window, WindowAppearance, rems,
@@ -142,6 +149,37 @@ pub fn appearance_label(appearance: Appearance) -> &'static str {
     }
 }
 
+/// An appearance's item in the menu: Match system says which side the system is on now, so
+/// picking it holds no surprise; Light and Dark are their labels.
+pub fn appearance_item(appearance: Appearance, system: WindowAppearance) -> SharedString {
+    match appearance {
+        Appearance::System => {
+            let now = if is_dark(Appearance::System, system) {
+                Appearance::Dark
+            } else {
+                Appearance::Light
+            };
+            format!(
+                "{} ({})",
+                appearance_label(appearance),
+                appearance_label(now)
+            )
+            .into()
+        }
+        _ => appearance_label(appearance).into(),
+    }
+}
+
+/// What the button's tooltip says is applied: `Theme and appearance: Slate, Match system`. A
+/// theme id that is not among `themes` leaves the theme out.
+pub fn current_label(themes: &[ThemeOption], theme: &str, appearance: Appearance) -> SharedString {
+    let appearance = appearance_label(appearance);
+    match themes.iter().find(|option| option.id.as_ref() == theme) {
+        Some(option) => format!("{BUTTON_LABEL}: {}, {appearance}", option.title).into(),
+        None => format!("{BUTTON_LABEL}: {appearance}").into(),
+    }
+}
+
 /// Whether `appearance` shows the dark variant, given what the window reports of the system.
 pub fn is_dark(appearance: Appearance, system: WindowAppearance) -> bool {
     match appearance {
@@ -154,6 +192,15 @@ pub fn is_dark(appearance: Appearance, system: WindowAppearance) -> bool {
     }
 }
 
+/// The icon before an appearance's item.
+fn appearance_icon(appearance: Appearance) -> IconName {
+    match appearance {
+        Appearance::System => IconName::Monitor,
+        Appearance::Light => IconName::Sun,
+        Appearance::Dark => IconName::Moon,
+    }
+}
+
 /// Emits `event` from the menu, if it still exists.
 fn emit(menu: &WeakEntity<ThemeMenu>, event: ThemeMenuEvent, cx: &mut App) {
     // Fails only once the menu is gone, and then nobody listens.
@@ -161,40 +208,47 @@ fn emit(menu: &WeakEntity<ThemeMenu>, event: ThemeMenuEvent, cx: &mut App) {
 }
 
 /// The menu's items, at least `width` wide: the themes under their heading, then the
-/// appearances under theirs.
+/// appearances under theirs, with the check marks at the right edge.
 fn items(
     menu: PopupMenu,
     width: Pixels,
     themes: &[ThemeOption],
     theme: &SharedString,
     appearance: Appearance,
+    system: WindowAppearance,
     owner: &WeakEntity<ThemeMenu>,
 ) -> PopupMenu {
-    let menu = themes
-        .iter()
-        .fold(menu.min_w(width).label(THEMES_HEADING), |menu, option| {
-            let (owner, id) = (owner.clone(), option.id.clone());
-            menu.item(
-                PopupMenuItem::new(option.title.clone())
-                    .checked(&option.id == theme)
-                    .on_click(move |_, _, cx| {
-                        emit(&owner, ThemeMenuEvent::ThemeChosen { id: id.clone() }, cx);
-                    }),
-            )
-        });
-    Appearance::ALL.into_iter().fold(
-        menu.separator().label(APPEARANCE_HEADING),
-        |menu, choice| {
+    let menu = menu.min_w(width).check_side(Side::Right);
+    let menu = if themes.is_empty() {
+        menu
+    } else {
+        themes
+            .iter()
+            .fold(menu.label(THEMES_HEADING), |menu, option| {
+                let (owner, id) = (owner.clone(), option.id.clone());
+                menu.item(
+                    PopupMenuItem::new(option.title.clone())
+                        .checked(&option.id == theme)
+                        .on_click(move |_, _, cx| {
+                            emit(&owner, ThemeMenuEvent::ThemeChosen { id: id.clone() }, cx);
+                        }),
+                )
+            })
+            .separator()
+    };
+    Appearance::ALL
+        .into_iter()
+        .fold(menu.label(APPEARANCE_HEADING), |menu, choice| {
             let owner = owner.clone();
             menu.item(
-                PopupMenuItem::new(appearance_label(choice))
+                PopupMenuItem::new(appearance_item(choice, system))
+                    .icon(Icon::new(appearance_icon(choice)))
                     .checked(choice == appearance)
                     .on_click(move |_, _, cx| {
                         emit(&owner, ThemeMenuEvent::AppearanceChosen(choice), cx);
                     }),
             )
-        },
-    )
+        })
 }
 
 impl Render for ThemeMenu {
@@ -207,11 +261,12 @@ impl Render for ThemeMenu {
             .ghost()
             .small()
             .icon(Icon::new(IconName::Palette))
-            .tooltip(BUTTON_LABEL)
+            .tooltip(current_label(&self.themes, &self.theme, appearance))
             .accessibility_label(BUTTON_LABEL)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
                 let width = rems(MENU_WIDTH).to_pixels(window.rem_size());
-                items(menu, width, &themes, &theme, appearance, &owner)
+                let system = window.appearance();
+                items(menu, width, &themes, &theme, appearance, system, &owner)
             })
     }
 }
@@ -219,7 +274,10 @@ impl Render for ThemeMenu {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: the glob would bring in GPUI's `test` attribute in place of the built-in one.
-    use super::{Appearance, WindowAppearance, appearance_label, is_dark};
+    use super::{
+        Appearance, ThemeOption, WindowAppearance, appearance_item, appearance_label,
+        current_label, is_dark,
+    };
 
     #[test]
     fn the_system_appearance_is_followed_only_when_asked() {
@@ -235,5 +293,36 @@ mod tests {
     fn every_appearance_has_its_own_label() {
         let labels = Appearance::ALL.map(appearance_label);
         assert_eq!(labels, ["Match system", "Light", "Dark"]);
+    }
+
+    #[test]
+    fn match_system_names_the_side_the_system_is_on() {
+        let item = |appearance, system| appearance_item(appearance, system);
+        assert_eq!(
+            item(Appearance::System, WindowAppearance::VibrantDark),
+            "Match system (Dark)"
+        );
+        assert_eq!(
+            item(Appearance::System, WindowAppearance::Light),
+            "Match system (Light)"
+        );
+        assert_eq!(item(Appearance::Light, WindowAppearance::Dark), "Light");
+        assert_eq!(item(Appearance::Dark, WindowAppearance::Light), "Dark");
+    }
+
+    #[test]
+    fn the_tooltip_names_the_applied_theme_and_appearance() {
+        let themes = [ThemeOption {
+            id: "slate".into(),
+            title: "Slate".into(),
+        }];
+        assert_eq!(
+            current_label(&themes, "slate", Appearance::System),
+            "Theme and appearance: Slate, Match system"
+        );
+        assert_eq!(
+            current_label(&themes, "gone", Appearance::Dark),
+            "Theme and appearance: Dark"
+        );
     }
 }

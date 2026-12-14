@@ -333,7 +333,9 @@ the settings bindings with reset-to-default (`settings/fields.rs`).
   exactly one catalog component is that component; when several components share the type name,
   the one whose catalog path equals the import path; anything else is not a component.
 - `scripts/check-templates.sh` proves rule 1 end to end: it writes every template with `gpc`
-  into a scratch crate whose only dependencies are `gpui-kit` and the `libc` pin, and builds it.
+  into a scratch crate of its own, whose only module is that template and whose only dependency
+  is `gpui-kit`, and builds them all in one standalone workspace sharing the root `target/` and
+  a lockfile pruned from the root `Cargo.lock`, so a sibling reference fails one crate.
 
 ### 9.4 Authoring slices (designers)
 

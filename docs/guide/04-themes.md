@@ -21,8 +21,23 @@ gpc theme paper --out themes/      # writes themes/paper.json
 | `terminal` | Monospace everywhere, square corners, no shadows, one green accent | IBM Plex Mono | 0 |
 | `sorbet` | Soft pastels, large radii, friendly | Geist | 14 |
 | `amethyst` | Deep violet, dark first | IBM Plex Sans | 6 |
+| `quartz` | White pages, faint violet navigation, one deep violet for links and focus: documents | Inter | 6 |
 
 The site's Themes page applies each one to the whole site and to a board of live templates.
+
+`quartz` is designed with the workspace templates (`workspace-header`, `document-page`,
+`agent-card`, `activity-feed`, `backlink-list`). It paints by surface role: the page on
+`background`, navigation on `sidebar.background`, related information on
+`group_box.background`, and the selected navigation row with `sidebar.accent.background` and
+`sidebar.accent.foreground`, so a template keeps the role its surface has and the theme decides
+how far apart the roles look. Headings use `foreground` and links `link`; `border` is a faint
+divider, not something text relies on. See the whole composition in it:
+
+```bash
+gpc theme quartz --out themes/
+gpc render document-workspace --pack quartz
+gpc render document-workspace-narrow --pack quartz --theme dark
+```
 
 ## Load it
 
@@ -60,8 +75,8 @@ The library bundles seven families, with their licences, in `crates/gc-themes/fo
 |---|---|
 | IBM Plex Sans | `neutral`, `amethyst` |
 | IBM Plex Serif | `paper` |
-| IBM Plex Mono | `terminal`; the monospace font of every theme except `neutral` |
-| Inter | `slate` |
+| IBM Plex Mono | `terminal`; the monospace font of every theme except `neutral` (`quartz` at 13) |
+| Inter | `slate`, `quartz` |
 | Geist | `sorbet` |
 | DejaVu Sans | GPUI's fallback for its system interface font |
 | DejaVu Sans Mono | the monospace font of `neutral` |

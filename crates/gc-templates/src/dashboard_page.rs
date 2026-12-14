@@ -7,10 +7,20 @@
 //! emits [`DashboardPageEvent::PeriodChanged`] and the application answers with that period's
 //! numbers through [`DashboardPage::set_dashboard`]; the charts then draw in again.
 //!
+//! How current the numbers are is said apart from them, with [`Freshness`]: while the chosen
+//! period's numbers load, the earlier ones stay in place, dimmed, beside an "Updating…" status;
+//! when loading fails, a message with Retry appears under the header and the earlier numbers stay
+//! dimmed, so a failure never reads as an empty period. [`DashboardPage::set_dashboard`] makes
+//! the numbers current again.
+//!
 //! A part with nothing true to show is left out through the data: no periods (no selector), no
 //! action, a stat without a change, no trend or breakdown, no activity. A stat may divide its
 //! value into [`StatPart`]s, a dot of a [`Tone`] and words each; pressing a card (a click, Enter
 //! or Space) emits [`DashboardPageEvent::StatActivated`].
+//!
+//! The values come first: each card leads with its value in large tabular figures, under a quiet
+//! label. At narrow widths nothing is cut off: the header's controls wrap under the title, the
+//! cards wrap onto further rows, the activity moves under the charts, and the body scrolls.
 //!
 //! # Use
 //!
@@ -18,9 +28,11 @@
 //! let page = cx.new(|_| DashboardPage::new(dashboard)); // a `Dashboard` of plain data
 //! cx.subscribe(&page, |this, page, event: &DashboardPageEvent, cx| match event {
 //!     DashboardPageEvent::PeriodChanged(period) => {
-//!         let dashboard = this.load(*period); // or start loading, then set it
-//!         page.update(cx, |page, cx| page.set_dashboard(dashboard, cx));
+//!         page.update(cx, |page, cx| page.set_freshness(Freshness::Loading, cx));
+//!         this.load(*period, page, cx); // later: `set_dashboard`, or on failure
+//!         // `set_freshness(Freshness::Failed("Couldn't load these numbers.".into()), cx)`
 //!     }
+//!     DashboardPageEvent::Retry => this.load(this.period, page, cx),
 //!     DashboardPageEvent::ActionPressed => this.export(cx),
 //!     DashboardPageEvent::ActivityActivated(id) => this.open(id, cx),
 //!     DashboardPageEvent::StatActivated(ix) => this.open_stat(*ix, cx),
@@ -42,28 +54,55 @@
 //! - [`Tone`]: a part's dot takes the tone's colour; its words keep the text colour, except
 //!   `Critical` (the danger colour) and `Muted` (the muted text colour).
 //! - `render`: which chart draws which series (the Kit also has `LineChart`, `PieChart`).
-//! - `ACTIVITY_TITLE`, `COMPARED_TO`, `ACTIVITY_WIDTH`, `CHART_MIN_HEIGHT`.
+//! - `ACTIVITY_TITLE`, `COMPARED_TO`, `UPDATING`, `RETRY`, `ACTIVITY_WIDTH`,
+//!   `ACTIVITY_MIN_HEIGHT`, `CHART_MIN_HEIGHT`, `CHARTS_MIN_WIDTH`, `CHARTS_GROW`,
+//!   `STAT_MIN_WIDTH`, `TITLE_MIN_WIDTH` and `STALE_OPACITY`.
+//!
+//! # Keys
+//!
+//! Tab reaches the period buttons, the action, Retry, every stat card and every activity row;
+//! Enter or Space presses the focused one. A card or row reached from the keyboard shows the
+//! focus ring.
+
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::chart::{AreaChart, BarChart};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Selectable as _, Sizable as _, Theme, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, Div, ElementId, EventEmitter, FocusHandle, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px, rems,
+    AnyElement, Context, Div, ElementId, EventEmitter, FontFeatures, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px, rems, transparent_black,
 };
 
 const ACTIVITY_WIDTH: f32 = 340.;
+/// The activity panel's least height, also when it has moved under the charts.
+const ACTIVITY_MIN_HEIGHT: f32 = 240.;
 const CHART_MIN_HEIGHT: f32 = 180.;
+/// Narrowest the charts get beside the activity before the activity moves under them.
+const CHARTS_MIN_WIDTH: f32 = 360.;
+/// How much faster the charts widen than the activity: beside the charts the activity stays
+/// close to `ACTIVITY_WIDTH`, and under them it takes the full width.
+const CHARTS_GROW: f32 = 64.;
+/// Narrowest a stat card gets before the cards wrap onto another row.
+const STAT_MIN_WIDTH: f32 = 180.;
+/// Narrowest the title gets before the header's controls wrap under it.
+const TITLE_MIN_WIDTH: f32 = 200.;
+/// Opacity of numbers that are not the chosen period's yet (loading) or any more (failed).
+const STALE_OPACITY: f32 = 0.5;
 /// After a stat's change: what it is compared with.
 const COMPARED_TO: &str = "vs previous period";
 const ACTIVITY_TITLE: &str = "Recent activity";
+/// The status beside the controls while the chosen period's numbers load.
+const UPDATING: &str = "Updating…";
+const RETRY: &str = "Retry";
 /// Diameter of a part's dot, in rems.
 const DOT: f32 = 0.5;
 
@@ -150,6 +189,19 @@ pub struct Activity {
     pub time: SharedString,
 }
 
+/// Whether the numbers shown are the chosen period's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Freshness {
+    /// They are.
+    #[default]
+    Current,
+    /// The chosen period's numbers are on their way; the earlier ones stay, dimmed.
+    Loading,
+    /// The chosen period's numbers could not be loaded; the message says so in the person's
+    /// words, beside Retry, and the earlier numbers stay, dimmed.
+    Failed(SharedString),
+}
+
 pub enum DashboardPageEvent {
     /// The period at this index of `periods` was chosen; send its numbers with `set_dashboard`.
     PeriodChanged(usize),
@@ -157,6 +209,8 @@ pub enum DashboardPageEvent {
     ActivityActivated(SharedString),
     /// The card of the stat at this index of `stats` was pressed.
     StatActivated(usize),
+    /// Retry was pressed after [`Freshness::Failed`]: load the chosen period's numbers again.
+    Retry,
 }
 
 /// Whether `change` (percent) is good news: `None` when it rounds to 0.0 %.
@@ -191,10 +245,37 @@ pub fn compact(value: f64) -> SharedString {
     }
 }
 
+/// What a stat card is announced as: its label, value and change, e.g.
+/// `"Revenue: $48.2k, +12.4% vs previous period"`.
+fn stat_summary(stat: &Stat) -> SharedString {
+    match stat.change {
+        Some(change) => format!(
+            "{}: {}, {} {COMPARED_TO}",
+            stat.label,
+            stat.value,
+            change_label(change)
+        ),
+        None => format!("{}: {}", stat.label, stat.value),
+    }
+    .into()
+}
+
+/// The activity panel's summary: `"1 event"`, `"7 events"`.
+fn events_label(count: usize) -> SharedString {
+    match count {
+        1 => "1 event".into(),
+        count => format!("{count} events").into(),
+    }
+}
+
+/// Digits of equal width, so values line up across cards and do not shift as they update.
+fn tabular() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
+}
+
 pub struct DashboardPage {
     dashboard: Dashboard,
-    /// One per stat card, made when the cards are drawn.
-    focus: Vec<FocusHandle>,
+    freshness: Freshness,
 }
 
 impl EventEmitter<DashboardPageEvent> for DashboardPage {}
@@ -203,12 +284,20 @@ impl DashboardPage {
     pub fn new(dashboard: Dashboard) -> Self {
         Self {
             dashboard,
-            focus: Vec::new(),
+            freshness: Freshness::Current,
         }
     }
 
+    /// Show `dashboard`; its numbers are current from now on.
     pub fn set_dashboard(&mut self, dashboard: Dashboard, cx: &mut Context<Self>) {
         self.dashboard = dashboard;
+        self.freshness = Freshness::Current;
+        cx.notify();
+    }
+
+    /// Say whether the numbers shown are the chosen period's, without replacing them.
+    pub fn set_freshness(&mut self, freshness: Freshness, cx: &mut Context<Self>) {
+        self.freshness = freshness;
         cx.notify();
     }
 }
@@ -225,11 +314,20 @@ fn panel(title: SharedString, summary: SharedString, theme: &Theme) -> Div {
             h_flex()
                 .justify_between()
                 .gap_2()
-                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
                         .text_xs()
                         .text_color(theme.muted_foreground)
+                        .font_features(tabular())
                         .child(summary),
                 ),
         )
@@ -267,39 +365,30 @@ fn stat_part(part: &StatPart, theme: &Theme) -> Div {
 
 /// A stat card: the label, the value, the change with an arrow in the colour of its tone, and
 /// the parts. A click, or Enter or Space while it has the focus, emits `StatActivated`.
-fn stat_card(
-    ix: usize,
-    stat: &Stat,
-    focus: Option<&FocusHandle>,
-    window: &Window,
-    cx: &Context<DashboardPage>,
-) -> Stateful<Div> {
+fn stat_card(ix: usize, stat: &Stat, cx: &Context<DashboardPage>) -> Stateful<Div> {
     let theme = cx.theme();
-    let focused = focus.is_some_and(|focus| focus.is_focused(window));
-    let hover = theme.list_hover;
+    let (hover, ring) = (theme.list_hover, theme.ring);
     v_flex()
         .id(("dashboard-stat", ix))
         .role(Role::Button)
-        .aria_label(stat.label.clone())
-        .when_some(focus, |card, focus| card.track_focus(focus))
-        .flex_1()
+        .aria_label(stat_summary(stat))
+        .tab_index(0)
+        // Cards share a row while each keeps `STAT_MIN_WIDTH`, then wrap onto the next.
+        .flex_basis(px(STAT_MIN_WIDTH))
+        .flex_grow(1.)
         .min_w_0()
         .gap_1()
         .p_4()
         .rounded(theme.radius_lg)
         .border_1()
-        .border_color(if focused { theme.ring } else { theme.border })
+        .border_color(theme.border)
         .cursor_pointer()
         .hover(move |card| card.bg(hover))
+        .focus_visible(move |card| card.border_color(ring))
         .on_click(cx.listener(move |_, _, _, cx| cx.emit(DashboardPageEvent::StatActivated(ix))))
-        .on_key_down(cx.listener(move |_, event: &KeyDownEvent, _, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                cx.emit(DashboardPageEvent::StatActivated(ix));
-                cx.stop_propagation();
-            }
-        }))
         .child(
             div()
+                .truncate()
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(stat.label.clone()),
@@ -308,6 +397,7 @@ fn stat_card(
             div()
                 .text_2xl()
                 .font_weight(FontWeight::SEMIBOLD)
+                .font_features(tabular())
                 .child(stat.value.clone()),
         )
         .when_some(stat.change, |card, change| {
@@ -321,14 +411,17 @@ fn stat_card(
                 _ if change > 0. => IconName::TrendingUp,
                 _ => IconName::TrendingDown,
             };
+            // The comparison wraps under the change rather than being cut off.
             card.child(
                 h_flex()
-                    .gap_1()
+                    .flex_wrap()
+                    .gap_x_1()
                     .text_xs()
                     .child(
                         h_flex()
                             .gap_1()
                             .text_color(color)
+                            .font_features(tabular())
                             .child(Icon::new(icon).xsmall())
                             .child(change_label(change)),
                     )
@@ -347,15 +440,24 @@ fn stat_card(
         })
 }
 
-/// An activity row: the icon in a round tile, the title over the detail, the time.
+/// An activity row: the icon in a round tile, the title over the detail, the time. Tab reaches
+/// it; a click, Enter or Space emits `ActivityActivated`.
 fn activity_row(item: &Activity, cx: &Context<DashboardPage>) -> AnyElement {
     let theme = cx.theme();
+    let ring = theme.ring;
     let id = item.id.clone();
     ListItem::new(ElementId::from(SharedString::from(format!(
         "activity-{id}"
     ))))
+    .accessibility_label(format!("{}, {}, {}", item.title, item.detail, item.time))
+    .role(Role::Button)
+    .tab_index(0)
     .rounded(theme.radius)
     .py_2()
+    // A clear border keeps the row in place when the focus ring paints it.
+    .border_1()
+    .border_color(transparent_black())
+    .focus_visible(move |row| row.border_color(ring))
     .child(
         h_flex()
             .gap_3()
@@ -387,6 +489,7 @@ fn activity_row(item: &Activity, cx: &Context<DashboardPage>) -> AnyElement {
                     .flex_shrink_0()
                     .text_xs()
                     .text_color(theme.muted_foreground)
+                    .font_features(tabular())
                     .child(item.time.clone()),
             ),
     )
@@ -436,13 +539,53 @@ fn chart_panels(dashboard: &Dashboard, theme: &Theme) -> (Option<Div>, Option<Di
     (trend, breakdown)
 }
 
+/// The failure under the header: what went wrong, in the danger colour with a warning icon, and
+/// Retry. It wraps Retry under the message rather than cutting the message off.
+fn failure_banner(message: &SharedString, cx: &Context<DashboardPage>) -> impl IntoElement {
+    let theme = cx.theme();
+    h_flex()
+        .id("dashboard-failure")
+        .role(Role::Alert)
+        .aria_label(message.clone())
+        .flex_shrink_0()
+        .flex_wrap()
+        .items_center()
+        .gap_x_3()
+        .gap_y_2()
+        .px_3()
+        .py_2()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.danger.opacity(0.4))
+        .bg(theme.danger.opacity(0.08))
+        .child(
+            h_flex()
+                .flex_basis(px(TITLE_MIN_WIDTH))
+                .flex_grow(1.)
+                .min_w_0()
+                .items_start()
+                .gap_2()
+                .text_sm()
+                .child(
+                    Icon::new(IconName::TriangleAlert)
+                        .small()
+                        .mt_0p5()
+                        .text_color(theme.danger),
+                )
+                .child(div().flex_1().min_w_0().child(message.clone())),
+        )
+        .child(
+            Button::new("dashboard-retry")
+                .outline()
+                .small()
+                .icon(Icon::new(IconName::RefreshCw).small())
+                .label(RETRY)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(DashboardPageEvent::Retry))),
+        )
+}
+
 impl Render for DashboardPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let cards = self.dashboard.stats.len();
-        self.focus.truncate(cards);
-        while self.focus.len() < cards {
-            self.focus.push(cx.focus_handle().tab_stop(true));
-        }
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dashboard = &self.dashboard;
         let theme = cx.theme();
         let period = dashboard.period;
@@ -468,15 +611,58 @@ impl Render for DashboardPage {
                     }))
             }),
         );
+        let updating = (self.freshness == Freshness::Loading).then(|| {
+            h_flex()
+                .id("dashboard-updating")
+                .role(Role::Status)
+                .aria_label(UPDATING)
+                .gap_1p5()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(Spinner::new().xsmall())
+                .child(UPDATING)
+        });
+        let controls = h_flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .children(updating)
+            .when(!dashboard.periods.is_empty(), |controls| {
+                controls.child(periods)
+            })
+            .when_some(dashboard.action.clone(), |controls, action| {
+                controls.child(
+                    Button::new("dashboard-action")
+                        .outline()
+                        .small()
+                        .icon(Icon::new(IconName::Download).small())
+                        .label(action)
+                        .on_click(
+                            cx.listener(|_, _, _, cx| cx.emit(DashboardPageEvent::ActionPressed)),
+                        ),
+                )
+            });
+        // The controls stay on the title's line while the title keeps `TITLE_MIN_WIDTH`, and
+        // wrap under it after that.
         let header = h_flex()
-            .gap_3()
+            .flex_shrink_0()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_x_4()
+            .gap_y_2()
             .child(
                 v_flex()
-                    .flex_1()
+                    .flex_basis(px(TITLE_MIN_WIDTH))
+                    .flex_grow(1.)
                     .min_w_0()
                     .child(
                         div()
-                            .text_lg()
+                            .id("dashboard-title")
+                            .role(Role::Heading)
+                            .aria_level(1)
+                            .aria_label(dashboard.title.clone())
+                            .text_xl()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(dashboard.title.clone()),
                     )
@@ -489,30 +675,29 @@ impl Render for DashboardPage {
                         )
                     }),
             )
-            .when(!dashboard.periods.is_empty(), |header| {
-                header.child(periods)
-            })
-            .when_some(dashboard.action.clone(), |header, action| {
-                header.child(
-                    Button::new("dashboard-action")
-                        .outline()
-                        .small()
-                        .icon(Icon::new(IconName::Download).small())
-                        .label(action)
-                        .on_click(
-                            cx.listener(|_, _, _, cx| cx.emit(DashboardPageEvent::ActionPressed)),
-                        ),
-                )
-            });
+            .child(controls);
+        let failure = match &self.freshness {
+            Freshness::Failed(message) => Some(failure_banner(message, cx)),
+            Freshness::Current | Freshness::Loading => None,
+        };
 
         let stats: Vec<Stateful<Div>> = dashboard
             .stats
             .iter()
             .enumerate()
-            .map(|(ix, stat)| stat_card(ix, stat, self.focus.get(ix), window, cx))
+            .map(|(ix, stat)| stat_card(ix, stat, cx))
             .collect();
 
         let (trend, breakdown) = chart_panels(dashboard, theme);
+        let charts = (trend.is_some() || breakdown.is_some()).then(|| {
+            v_flex()
+                .flex_basis(px(CHARTS_MIN_WIDTH))
+                .flex_grow(CHARTS_GROW)
+                .min_w_0()
+                .gap_4()
+                .children(trend)
+                .children(breakdown)
+        });
 
         let rows: Vec<AnyElement> = dashboard
             .activity
@@ -523,11 +708,13 @@ impl Render for DashboardPage {
         let activity = (!rows.is_empty()).then(|| {
             panel(
                 ACTIVITY_TITLE.into(),
-                format!("{} events", dashboard.activity.len()).into(),
+                events_label(dashboard.activity.len()),
                 theme,
             )
-            .w(px(ACTIVITY_WIDTH))
-            .flex_shrink_0()
+            .flex_basis(px(ACTIVITY_WIDTH))
+            .flex_grow(1.)
+            .min_w_0()
+            .min_h(px(ACTIVITY_MIN_HEIGHT))
             .px_2()
             .child(
                 div()
@@ -539,34 +726,41 @@ impl Render for DashboardPage {
             )
         });
 
-        v_flex()
-            .size_full()
+        let stale = self.freshness != Freshness::Current;
+        // The body fills the page while it fits and scrolls once the parts' least sizes do not.
+        let body = v_flex()
+            .id("dashboard-body")
+            .flex_1()
+            .min_h_0()
             .gap_4()
-            .bg(cx.theme().background)
-            .child(header)
-            .child(h_flex().items_stretch().gap_4().children(stats))
+            .when(stale, |body| body.opacity(STALE_OPACITY))
+            .when(!stats.is_empty(), |body| {
+                body.child(h_flex().flex_wrap().items_stretch().gap_4().children(stats))
+            })
             .child(
                 h_flex()
                     .flex_1()
-                    .min_h_0()
+                    .flex_wrap()
                     .items_stretch()
                     .gap_4()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_4()
-                            .children(trend)
-                            .children(breakdown),
-                    )
+                    .children(charts)
                     .children(activity),
             )
+            .overflow_y_scrollbar();
+
+        v_flex()
+            .size_full()
+            .gap_4()
+            .bg(theme.background)
+            .child(header)
+            .children(failure)
+            .child(body)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{change_label, compact, good_news};
+    use super::{Stat, change_label, compact, events_label, good_news, stat_summary};
 
     #[test]
     fn changes_carry_a_sign_and_one_decimal() {
@@ -593,5 +787,29 @@ mod tests {
         assert_eq!(compact(48_000.).as_ref(), "48k");
         assert_eq!(compact(3_100_000.).as_ref(), "3.1M");
         assert_eq!(compact(-2_500.).as_ref(), "-2.5k");
+    }
+
+    #[test]
+    fn a_card_is_announced_with_its_value_and_change() {
+        let mut stat = Stat {
+            label: "Revenue".into(),
+            value: "$48.2k".into(),
+            change: Some(12.44),
+            rising_is_good: true,
+            parts: Vec::new(),
+        };
+        assert_eq!(
+            stat_summary(&stat).as_ref(),
+            "Revenue: $48.2k, +12.4% vs previous period"
+        );
+        stat.change = None;
+        assert_eq!(stat_summary(&stat).as_ref(), "Revenue: $48.2k");
+    }
+
+    #[test]
+    fn the_event_count_agrees_in_number() {
+        assert_eq!(events_label(1).as_ref(), "1 event");
+        assert_eq!(events_label(7).as_ref(), "7 events");
+        assert_eq!(events_label(0).as_ref(), "0 events");
     }
 }

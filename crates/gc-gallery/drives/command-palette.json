@@ -14,6 +14,13 @@
   {
     "do": "expect",
     "target": {
+      "name": "2 commands",
+      "role": "status"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
       "name": "New Window",
       "role": "listBoxOption"
     },

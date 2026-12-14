@@ -1,0 +1,189 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "id": "notes"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "graph.summary"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "document.progress"
+    },
+    "value": "2/4"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace-header.action.notes"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "notes.note.atlas"
+    },
+    "selected": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "notes.note.interviews-ja"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "notes"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "document.title"
+    },
+    "name": "オンボーディング調査：東京と大阪のデザインチーム十二社へのインタビュー記録"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "document.progress"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "document.property.status"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace.length"
+    },
+    "name": "453 characters · Reading"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace-header.action.notes"
+    }
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "notes.note.budget"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "document.title"
+    },
+    "name": "Budget 2027"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.mode.markdown"
+    },
+    "disabled": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace.length"
+    },
+    "name": "No access · Reading"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace-header.action.related"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "graph.summary"
+    },
+    "name": "1 note · 0 links"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "backlinks"
+    },
+    "value": "0"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace-header.action.notes"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "graph.summary"
+    },
+    "absent": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "notes.note.sync7"
+    }
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace-header.action.related"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "backlinks"
+    },
+    "value": "0"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "graph.summary"
+    },
+    "name": "7 notes · 13 links"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace-header.back"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "document.title"
+    },
+    "name": "Budget 2027"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "graph.summary"
+    },
+    "absent": true
+  }
+]

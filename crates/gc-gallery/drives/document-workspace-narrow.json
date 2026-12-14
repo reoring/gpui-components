@@ -1,0 +1,197 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "id": "graph.summary"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.action.related"
+    },
+    "toggled": "false"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "notes.note.atlas"
+    },
+    "selected": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace-header.action.related"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.action.related"
+    },
+    "toggled": "true"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "graph.summary"
+    },
+    "name": "9 notes · 19 links"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "backlinks"
+    },
+    "value": "6"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "agent-card.research-agent"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "activity-feed.item.quotes"
+    },
+    "name": "Research Agent tagged quotes in Interview Synthesis, 25 min ago"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "activity-feed.item.atlas-edit"
+    },
+    "selected": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace.sync"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace.sync"
+    },
+    "toggled": "true"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace-header.status"
+    },
+    "name": "Offline"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "agent-card.research-agent.stop"
+    },
+    "absent": true
+  },
+  {
+    "do": "scroll",
+    "target": {
+      "id": "activity-feed"
+    },
+    "dy": -250
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "activity-feed.more"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "activity-feed.more"
+    },
+    "name": "Retry"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "activity-feed.item.sync7-notes"
+    },
+    "absent": true
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace.sync"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "workspace.sync"
+    },
+    "toggled": "false"
+  },
+  {
+    "do": "scroll",
+    "target": {
+      "id": "activity-feed"
+    },
+    "dy": -250
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "activity-feed.more"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "activity-feed.item.sync7-notes"
+    },
+    "name": "Mina Kato edited Design Sync · Dec 7, Dec 7"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "activity-feed.item.quotes"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "notes.note.synthesis"
+    },
+    "selected": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "graph.summary"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "document.title"
+    },
+    "name": "Interview Synthesis"
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "workspace-header.back"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "notes.note.atlas"
+    },
+    "selected": true
+  }
+]

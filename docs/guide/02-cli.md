@@ -91,6 +91,8 @@ gpc viewer                           # the library site as a window
 gpc viewer --theme dark
 gpc gallery --list
 gpc gallery settings-page --theme dark
+gpc gallery document-workspace --pack quartz
+gpc gallery document-workspace-compact --pack quartz --theme dark
 ```
 
 Both need a display. Without one they fail with `ERR_DISPLAY_UNAVAILABLE` instead of running

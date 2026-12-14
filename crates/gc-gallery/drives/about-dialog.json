@@ -1,0 +1,56 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "name": "Commit: 3f2a9c1",
+      "role": "label"
+    },
+    "absent": false
+  },
+  {
+    "do": "focus",
+    "target": {
+      "name": "Copy Details",
+      "role": "button"
+    }
+  },
+  {
+    "do": "key",
+    "keys": "enter"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Copied 4 lines of details.",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "OK",
+      "role": "button"
+    },
+    "absent": false
+  },
+  {
+    "do": "focus",
+    "target": {
+      "name": "OK",
+      "role": "button"
+    }
+  },
+  {
+    "do": "key",
+    "keys": "enter"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "OK",
+      "role": "button"
+    },
+    "absent": true
+  }
+]

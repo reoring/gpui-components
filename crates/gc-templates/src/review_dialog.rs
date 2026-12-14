@@ -88,6 +88,13 @@
 //!   A line whose path or values do not fit their column (`stacked`) puts the path on its own row
 //!   and each value on a row under it; a value longer than `CLAMP_CHARS` characters or
 //!   `CLAMP_LINES` lines is cut to `CLAMP_LINES` lines and shows the whole value in a tooltip.
+//! - The columns follow the dialog's width. In a window narrower than `WIDTH` the Kit narrows
+//!   the dialog, and fewer characters fit beside the path (`value_chars`); once values would have
+//!   less than `VALUE_MIN` rems there, every line stacks. A larger rem (UI scale) does the same.
+//! - Lines under `SENT` have a caption, and so do more than `SUMMARY_FROM` lines of a change
+//!   (`CHANGES`). Past `SUMMARY_FROM` lines the caption counts those that change, add and remove
+//!   a member, by sign and colour in figures of equal width, so a long change reads at a glance;
+//!   it is read as `Changes, 200 lines: 160 changed, 20 added, 20 removed` (`counted`).
 //! - The inputs and the lines sit in the Kit dialog's body, which scrolls inside the dialog once
 //!   the dialog reaches the window's height; the title, the note, the reason and the buttons stay
 //!   in view. Every line is drawn: meant for up to a few hundred lines.
@@ -98,20 +105,27 @@
 //!   `COMPACT_WIDTH` wide: the dialog is as compact as the `confirm-dialog` destructive
 //!   confirmation.
 //! - The note, then [`Review::blocked`] in the danger colour, sit above the buttons. A reason
-//!   disables the confirming button.
+//!   disables the confirming button. Without one, inputs with a problem are named there too
+//!   (`FIX`, `held`): their problems sit above the lines, which may have scrolled them away, and
+//!   a disabled button is never left unexplained.
+//! - The title keeps clear of the close button; the buttons wrap onto another row, still on the
+//!   trailing edge, when the dialog is too narrow for them.
 //! - Read by assistive technology: the title is a heading, each control is named by its input's
 //!   title (a segmented control is a group of that name, its segments toggle buttons), an input's
-//!   problem is an alert, the lines a list whose items read `spec.replicas from 3 to 5`
-//!   (`spoken`), the state a status, the reason an alert.
+//!   problem is an alert, the caption a label, the lines a list whose items read `spec.replicas
+//!   from 3 to 5` (`spoken`), the state a status, the reason an alert, the inputs to correct a
+//!   status.
 //!
 //! # Adapt
 //!
-//! - `CANCEL`, `READING`, `SENT`, `CHANGES`, and the words a line is read with (`FROM`, `TO`,
-//!   `ADDED`, `REMOVED`); [`Review`] carries the rest of the wording.
+//! - `CANCEL`, `READING`, `SENT`, `CHANGES`, `FIX`, and the words a line and the caption are read
+//!   with (`FROM`, `TO`, `CHANGED`, `ADDED`, `REMOVED`, `LINES`); [`Review`] carries the rest of
+//!   the wording.
 //! - `WIDTH` (`COMPACT_WIDTH` without a body), `PATH_WIDTH` and the characters that fit beside
-//!   it (`PATH_CHARS`, `VALUE_CHARS`): change them together. `NUMBER_WIDTH`, `CHOICE_WIDTH`, and
-//!   `SEGMENTS`, the most options drawn as segments.
-//! - The signs and their colours in `line_row`.
+//!   it at `REM` (`PATH_CHARS`, `VALUE_CHARS`): change them together; `DIALOG_PADDING` and
+//!   `LINE_CHROME` follow the Kit's dialog and `line_row`. `VALUE_MIN`, `SUMMARY_FROM`.
+//!   `NUMBER_WIDTH`, `CHOICE_WIDTH`, and `SEGMENTS`, the most options drawn as segments.
+//! - The signs and their colours in `line_sign`.
 //!
 //! # Keys
 //!
@@ -129,6 +143,7 @@
 
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::button::{
     Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _,
@@ -143,7 +158,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Div, Entity, FocusHandle, FontWeight, Hsla,
+    AnyElement, App, AppContext as _, Div, Entity, FocusHandle, FontFeatures, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rems,
 };
@@ -152,10 +167,19 @@ const WIDTH: f32 = 600.;
 /// Width of a dialog without lines, inputs or a state: `confirm-dialog`'s.
 const COMPACT_WIDTH: f32 = 420.;
 /// Width of the path column of a line that fits on one row, in rems; `PATH_CHARS` characters of
-/// the mono font fit in it, and `VALUE_CHARS` beside it.
+/// the mono font fit in it, and `VALUE_CHARS` beside it in a dialog `WIDTH` wide at `REM`.
 const PATH_WIDTH: f32 = 15.;
 const PATH_CHARS: usize = 28;
 const VALUE_CHARS: usize = 28;
+/// The rem, in px, the character counts were measured at.
+const REM: f32 = 16.;
+/// The Kit dialog's padding on both sides together, in px.
+const DIALOG_PADDING: f32 = 32.;
+/// What a one-row line spends on other than its path and values, in rems: the frame's padding
+/// (`px_3` a side), the sign, and the gaps after the sign and after the path (`gap_2` each).
+const LINE_CHROME: f32 = 1.5 + SIGN_WIDTH + 1.;
+/// The least room, in rems, values keep beside the path; with less, every line stacks.
+const VALUE_MIN: f32 = 6.;
 /// Width of a line's sign, in rems.
 const SIGN_WIDTH: f32 = 1.;
 /// Characters the arrow between two values counts as.
@@ -163,6 +187,8 @@ const ARROW_CHARS: usize = 3;
 /// A value longer than this many characters, or than `CLAMP_LINES` lines, is cut.
 const CLAMP_CHARS: usize = 180;
 const CLAMP_LINES: usize = 3;
+/// More lines than this get a caption that counts them.
+const SUMMARY_FROM: usize = 3;
 /// Widest a long value's tooltip grows before it wraps, in rems.
 const TOOLTIP_WIDTH: f32 = 30.;
 /// Width of a number input and of a select, in rems.
@@ -174,10 +200,14 @@ const CANCEL: &str = "Cancel";
 const READING: &str = "Reading what the change would do…";
 const SENT: &str = "What will be sent";
 const CHANGES: &str = "Changes";
+/// Opens the sentence naming the inputs to correct before confirming.
+const FIX: &str = "Correct before confirming:";
 const FROM: &str = "from";
 const TO: &str = "to";
+const CHANGED: &str = "changed";
 const ADDED: &str = "added";
 const REMOVED: &str = "removed";
+const LINES: &str = "lines";
 
 /// What the dialog shows; [`OpenReview::show`] replaces it while the dialog is open.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -318,9 +348,28 @@ fn spoken(line: &Line) -> String {
     }
 }
 
-/// Whether a line needs more than one row: its path or its values do not fit their column, or a
-/// value has more than one line.
-fn stacked(line: &Line) -> bool {
+/// The width the Kit gives a dialog asking for `width` px in a viewport `viewport` px wide: never
+/// wider than the viewport less `margin` on each side.
+fn shown_width(width: f32, viewport: f32, margin: f32) -> f32 {
+    width.min(viewport - 2. * margin).max(0.)
+}
+
+/// How many characters of values fit beside the path in a dialog `width` px wide at a rem of
+/// `rem` px: `VALUE_CHARS` at `WIDTH` and `REM`, in proportion to the room otherwise; `None` when
+/// values would have less than `VALUE_MIN` rems, and every line stacks.
+fn value_chars(width: f32, rem: f32) -> Option<usize> {
+    let room = |width: f32, rem: f32| (width - DIALOG_PADDING) / rem - LINE_CHROME - PATH_WIDTH;
+    let here = room(width, rem);
+    (here >= VALUE_MIN).then(|| (VALUE_CHARS as f32 * (here / room(WIDTH, REM))).floor() as usize)
+}
+
+/// Whether a line needs more than one row: its path does not fit its column, its values do not
+/// fit in `room` characters (`None`: no room beside the path at all), or a value has more than
+/// one line.
+fn stacked(line: &Line, room: Option<usize>) -> bool {
+    let Some(room) = room else {
+        return true;
+    };
     let chars = |text: &str| text.chars().count();
     let (values, multiline) = match edit(line) {
         Edit::Changed(before, after) => (
@@ -330,7 +379,51 @@ fn stacked(line: &Line) -> bool {
         Edit::Added(value) | Edit::Removed(Some(value)) => (chars(value), value.contains('\n')),
         Edit::Removed(None) => (0, false),
     };
-    chars(&line.path) > PATH_CHARS || values > VALUE_CHARS || multiline
+    chars(&line.path) > PATH_CHARS || values > room || multiline
+}
+
+/// How many of `lines` change, add and remove a member.
+fn tally(lines: &[Line]) -> (usize, usize, usize) {
+    let (mut changed, mut added, mut removed) = (0, 0, 0);
+    for line in lines {
+        match edit(line) {
+            Edit::Changed(..) => changed += 1,
+            Edit::Added(_) => added += 1,
+            Edit::Removed(_) => removed += 1,
+        }
+    }
+    (changed, added, removed)
+}
+
+/// How assistive technology reads the count of `lines`: `200 lines: 160 changed, 20 added,
+/// 20 removed`, leaving out a kind without lines.
+fn counted(lines: &[Line]) -> String {
+    let (changed, added, removed) = tally(lines);
+    let kinds = [(changed, CHANGED), (added, ADDED), (removed, REMOVED)]
+        .into_iter()
+        .filter(|&(count, _)| count > 0)
+        .map(|(count, word)| format!("{count} {word}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{} {LINES}: {kinds}", lines.len())
+}
+
+/// The sentence that names the inputs to correct before confirming; `None` without an input
+/// with a problem, or when the reason it is blocked already says why it cannot be confirmed.
+fn held(review: &Review) -> Option<String> {
+    if review.blocked.is_some() {
+        return None;
+    }
+    let titles = (review.inputs.iter())
+        .filter(|input| input.problem.is_some())
+        .map(|input| input.title.as_ref())
+        .collect::<Vec<&str>>();
+    (!titles.is_empty()).then(|| format!("{FIX} {}.", titles.join(", ")))
+}
+
+/// Digits of equal width (OpenType `tnum`), so counts line up.
+fn tabular_figures() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
 }
 
 /// Whether a value is cut to `CLAMP_LINES` lines, with the whole of it in a tooltip.
@@ -465,15 +558,23 @@ pub fn open_review_dialog(
         let review = &shown.review;
         let (on_enter, on_escape) = (answer.clone(), answer.clone());
         let (at_enter, enter_slots) = (state.clone(), slots.clone());
-        let body = body(&review.change, cx);
-        // Space between the inputs and the change under them.
-        let inputs = input_list(shown, &state, &report, cx)
-            .map(|inputs| inputs.when(body.is_some(), |inputs| inputs.pb_4()));
-        let width = if body.is_some() || inputs.is_some() {
+        // A body unless the change has no lines (a delete); without one or inputs, compact.
+        let has_body = !matches!(&review.change, Change::Lines(lines) if lines.is_empty());
+        let width = if has_body || !review.inputs.is_empty() {
             WIDTH
         } else {
             COMPACT_WIDTH
         };
+        let viewport = f32::from(window.viewport_size().width);
+        let margin = f32::from(cx.theme().spacing_tokens().lg);
+        let room = value_chars(
+            shown_width(width, viewport, margin),
+            f32::from(window.rem_size()),
+        );
+        let body = body(&review.change, room, cx);
+        // Space between the inputs and the change under them.
+        let inputs = input_list(shown, &state, &report, cx)
+            .map(|inputs| inputs.when(body.is_some(), |inputs| inputs.pb_4()));
         dialog
             .w(px(width))
             .overlay_closable(false)
@@ -665,6 +766,8 @@ fn heading(review: &Review, cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
     v_flex()
         .gap_1()
+        // Clear of the Kit's close button, which sits over the title's trailing end.
+        .pr_4()
         .child(
             div()
                 .id("review-title")
@@ -692,8 +795,9 @@ fn sentence(id: &'static str, role: Role, text: &SharedString, color: Hsla) -> S
         .child(text.clone())
 }
 
-/// The state and the lines; `None` when there is nothing to show.
-fn body(change: &Change, cx: &App) -> Option<Div> {
+/// The state and the lines, with values given `room` characters beside the path (see
+/// [`stacked`]); `None` when there is nothing to show.
+fn body(change: &Change, room: Option<usize>, cx: &App) -> Option<Div> {
     let muted = cx.theme().muted_foreground;
     // A sentence that wraps, after the spinner while reading.
     let status = |text: SharedString, reading: bool| {
@@ -712,7 +816,14 @@ fn body(change: &Change, cx: &App) -> Option<Div> {
     match change {
         Change::Reading => Some(div().child(status(READING.into(), true))),
         Change::Lines(lines) if lines.is_empty() => None,
-        Change::Lines(lines) => Some(div().child(line_list(lines, CHANGES, cx))),
+        Change::Lines(lines) => Some(
+            v_flex()
+                .gap_1()
+                .when(lines.len() > SUMMARY_FROM, |body| {
+                    body.child(caption(CHANGES, lines, cx))
+                })
+                .child(line_list(lines, CHANGES, room, cx)),
+        ),
         Change::Unavailable { reason, sent } => {
             Some(v_flex().gap_3().child(status(reason.clone(), false)).when(
                 !sent.is_empty(),
@@ -720,8 +831,8 @@ fn body(change: &Change, cx: &App) -> Option<Div> {
                     body.child(
                         v_flex()
                             .gap_1()
-                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(SENT))
-                            .child(line_list(sent, SENT, cx)),
+                            .child(caption(SENT, sent, cx))
+                            .child(line_list(sent, SENT, room, cx)),
                     )
                 },
             ))
@@ -729,8 +840,54 @@ fn body(change: &Change, cx: &App) -> Option<Div> {
     }
 }
 
-/// The lines in a frame, as a list named `label`.
-fn line_list(lines: &[Line], label: &'static str, cx: &App) -> Stateful<Div> {
+/// The caption over `lines`: `label`, and past `SUMMARY_FROM` lines how many change, add and
+/// remove a member, each count after its line's sign; read as `label` then [`counted`].
+fn caption(label: &'static str, lines: &[Line], cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let long = lines.len() > SUMMARY_FROM;
+    let (changed, added, removed) = tally(lines);
+    let kinds = [
+        (Edit::Changed("", ""), changed),
+        (Edit::Added(""), added),
+        (Edit::Removed(None), removed),
+    ];
+    let counts = (kinds.into_iter())
+        .filter(|&(_, count)| count > 0)
+        .map(|(edit, count)| {
+            let (sign, color) = line_sign(edit, cx);
+            h_flex()
+                .gap_0p5()
+                .child(div().text_color(color).child(sign))
+                .child(count.to_string())
+        });
+    let spoken = if long {
+        format!("{label}, {}", counted(lines))
+    } else {
+        label.to_owned()
+    };
+    h_flex()
+        .id("review-caption")
+        .role(Role::Label)
+        .aria_label(SharedString::from(spoken))
+        .flex_wrap()
+        .justify_between()
+        .gap_x_3()
+        .text_sm()
+        .child(div().font_weight(FontWeight::MEDIUM).child(label))
+        .when(long, |caption| {
+            caption.child(
+                h_flex()
+                    .gap_3()
+                    .text_color(theme.muted_foreground)
+                    .font_family(theme.mono_font_family.clone())
+                    .font_features(tabular_figures())
+                    .children(counts),
+            )
+        })
+}
+
+/// The lines in a frame, as a list named `label`; values get `room` characters beside the path.
+fn line_list(lines: &[Line], label: &'static str, room: Option<usize>, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     v_flex()
         .id("review-lines")
@@ -748,19 +905,25 @@ fn line_list(lines: &[Line], label: &'static str, cx: &App) -> Stateful<Div> {
             lines
                 .iter()
                 .enumerate()
-                .map(|(ix, line)| line_row(ix, line, cx)),
+                .map(|(ix, line)| line_row(ix, line, room, cx)),
         )
 }
 
-/// One line: its sign, its path and its values, on one row or stacked.
-fn line_row(ix: usize, line: &Line, cx: &App) -> Stateful<Div> {
+/// The sign of a line that makes `edit`, and its colour.
+fn line_sign(edit: Edit<'_>, cx: &App) -> (&'static str, Hsla) {
     let theme = cx.theme();
-    let (fg, muted) = (theme.foreground, theme.muted_foreground);
-    let (sign, sign_color) = match edit(line) {
-        Edit::Changed(..) => ("~", muted),
+    match edit {
+        Edit::Changed(..) => ("~", theme.muted_foreground),
         Edit::Added(_) => ("+", theme.success),
         Edit::Removed(_) => ("−", theme.danger),
-    };
+    }
+}
+
+/// One line: its sign, its path and its values, on one row or stacked (see [`stacked`]).
+fn line_row(ix: usize, line: &Line, room: Option<usize>, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let (fg, muted) = (theme.foreground, theme.muted_foreground);
+    let (sign, sign_color) = line_sign(edit(line), cx);
     let row = h_flex()
         .id(("review-line", ix))
         .role(Role::ListItem)
@@ -776,7 +939,7 @@ fn line_row(ix: usize, line: &Line, cx: &App) -> Stateful<Div> {
         );
     let path = div().min_w_0().text_color(fg).child(line.path.clone());
     let arrow = || div().flex_none().text_color(muted).child("→");
-    if !stacked(line) {
+    if !stacked(line, room) {
         let values = match edit(line) {
             Edit::Changed(before, after) => h_flex()
                 .gap_2()
@@ -954,7 +1117,7 @@ fn segments(
         .into_any_element()
 }
 
-/// The note, the reason it is blocked, and the buttons.
+/// The note, the reason it is blocked (or the inputs to correct), and the buttons.
 fn footer(review: &Review, slots: &Slots, answer: Answer, shown: &Entity<Shown>, cx: &App) -> Div {
     let theme = cx.theme();
     let on_cancel = answer.clone();
@@ -993,8 +1156,17 @@ fn footer(review: &Review, slots: &Slots, answer: Answer, shown: &Entity<Shown>,
                 .as_ref()
                 .map(|reason| sentence("review-blocked", Role::Alert, reason, theme.danger)),
         )
+        .children(held(review).map(|text| {
+            sentence(
+                "review-held",
+                Role::Status,
+                &SharedString::from(text),
+                theme.muted_foreground,
+            )
+        }))
         .child(
             DialogFooter::new()
+                .flex_wrap()
                 .child(div().track_focus(&slots.cancel).child(cancel))
                 .child(div().track_focus(&slots.confirm).child(confirm)),
         )
@@ -1003,8 +1175,9 @@ fn footer(review: &Review, slots: &Slots, answer: Answer, shown: &Entity<Shown>,
 #[cfg(test)]
 mod tests {
     use super::{
-        Change, Focused, InputKind, Line, Review, ReviewChoice, ReviewInput, clamped, confirmable,
-        enter, picked, reuse, segmented, spoken, stacked, starts_focused,
+        Change, Focused, InputKind, Line, REM, Review, ReviewChoice, ReviewInput, VALUE_CHARS,
+        WIDTH, clamped, confirmable, counted, enter, held, picked, reuse, segmented, shown_width,
+        spoken, stacked, starts_focused, tally, value_chars,
     };
 
     fn line(path: &str, before: Option<&str>, after: Option<&str>) -> Line {
@@ -1084,17 +1257,73 @@ mod tests {
 
     #[test]
     fn a_line_stacks_when_its_path_or_values_do_not_fit() {
-        assert!(!stacked(&line("spec.replicas", Some("3"), Some("5"))));
-        assert!(!stacked(&line("spec.paused", None, None)));
+        let wide = Some(VALUE_CHARS);
+        assert!(!stacked(&line("spec.replicas", Some("3"), Some("5")), wide));
+        assert!(!stacked(&line("spec.paused", None, None), wide));
         let image = "registry.example.com/shop/web:1.5.0";
-        assert!(stacked(&line("spec.image", None, Some(image))));
-        assert!(stacked(&line("spec.image", Some(image), None)));
+        assert!(stacked(&line("spec.image", None, Some(image)), wide));
+        assert!(stacked(&line("spec.image", Some(image), None), wide));
         // Each value fits alone; both with the arrow do not.
         let half = "x".repeat(14);
-        assert!(stacked(&line("spec.a", Some(&half), Some(&half))));
+        assert!(stacked(&line("spec.a", Some(&half), Some(&half)), wide));
         let path = "spec.template.spec.containers[0].image";
-        assert!(stacked(&line(path, Some("a"), Some("b"))));
-        assert!(stacked(&line("data.script", None, Some("set -e\nrun"))));
+        assert!(stacked(&line(path, Some("a"), Some("b")), wide));
+        assert!(stacked(
+            &line("data.script", None, Some("set -e\nrun")),
+            wide
+        ));
+    }
+
+    #[test]
+    fn the_kit_keeps_a_dialog_inside_the_window() {
+        assert_eq!(shown_width(600., 1280., 16.), 600.);
+        assert_eq!(shown_width(600., 500., 16.), 468.);
+        assert_eq!(shown_width(600., 20., 16.), 0.);
+    }
+
+    #[test]
+    fn a_narrower_dialog_or_a_larger_rem_fits_fewer_characters_beside_the_path() {
+        assert_eq!(value_chars(WIDTH, REM), Some(VALUE_CHARS));
+        assert_eq!(value_chars(500., REM), Some(17));
+        assert_eq!(value_chars(WIDTH, 20.), Some(16));
+        // Values would have less than `VALUE_MIN` rems: every line stacks.
+        assert_eq!(value_chars(420., REM), None);
+        let short = line("spec.a", Some(&"x".repeat(10)), Some(&"y".repeat(10)));
+        assert!(!stacked(&short, value_chars(WIDTH, REM)));
+        assert!(stacked(&short, value_chars(500., REM)));
+        let flag = line("spec.paused", Some("true"), Some("false"));
+        assert!(!stacked(&flag, value_chars(500., REM)));
+        assert!(stacked(&flag, value_chars(420., REM)));
+    }
+
+    #[test]
+    fn the_caption_counts_lines_by_what_they_do() {
+        let lines = [
+            line("spec.replicas", Some("3"), Some("5")),
+            line("metadata.labels.tier", None, Some("web")),
+            line("spec.paused", Some("true"), None),
+            line("spec.strategy", None, None),
+        ];
+        assert_eq!(tally(&lines), (1, 1, 2));
+        assert_eq!(counted(&lines), "4 lines: 1 changed, 1 added, 2 removed");
+        // A kind without lines is left out.
+        assert_eq!(counted(&lines[..2]), "2 lines: 1 changed, 1 added");
+    }
+
+    #[test]
+    fn the_footer_names_the_inputs_to_correct_unless_a_reason_says_why() {
+        let lines = || Change::Lines(vec![line("spec.replicas", Some("3"), Some("5"))]);
+        let mut scale = review(lines(), None, false);
+        scale.inputs = vec![replicas("5"), input("note", InputKind::Text, "")];
+        assert_eq!(held(&scale), None);
+        scale.inputs[0].problem = Some("A whole number from 0 to 10.".into());
+        scale.inputs[1].problem = Some("Say why.".into());
+        assert_eq!(
+            held(&scale).as_deref(),
+            Some("Correct before confirming: replicas, note.")
+        );
+        scale.blocked = Some("Another change runs.".into());
+        assert_eq!(held(&scale), None);
     }
 
     #[test]

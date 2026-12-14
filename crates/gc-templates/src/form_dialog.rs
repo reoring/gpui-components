@@ -22,6 +22,17 @@
 //! Focus what the dialog should return to before calling. `false` (and no dialog) while another
 //! dialog is open.
 //!
+//! # Look
+//!
+//! - Each row is its label over its control; the fields are named by their labels for assistive
+//!   technology, and the role button by its label and the chosen role.
+//! - Under the rows, one line says what keeps the form from being sent, in the muted colour,
+//!   read as a status: the disabled primary action is never left unexplained. A message the
+//!   callback returned replaces it in the danger colour after a warning sign, read as an alert,
+//!   until the values change.
+//! - In a window narrower than `WIDTH` the Kit narrows the dialog; the rows take its width and
+//!   the buttons wrap onto another row, still on the trailing edge.
+//!
 //! # Adapt
 //!
 //! - [`Invitation`]: the form's values; `Draft` holds one Kit input state per text field.
@@ -29,38 +40,45 @@
 //!   action.
 //! - The rows in the dialog builder: one `form_row(label, control)` each; `ROLES` are the
 //!   dropdown's choices (value, label).
-//! - `TITLE`, `SEND`, `CANCEL`, the placeholders and `WIDTH`.
+//! - `TITLE`, `SEND`, `CANCEL`, the labels, the placeholders, `REFUSED` and `WIDTH`.
 //!
 //! # Keys
 //!
 //! - Enter in the email field or the message sends when the form is valid (the message's
 //!   Shift+Enter is a new line); with Cancel or the primary button focused, Enter activates that
-//!   button instead.
+//!   button instead, and on the role button it opens the role menu: it never sends from there.
 //! - Escape, the close button and a click outside cancel.
 //! - The email field has the focus when the dialog opens; every way out returns the focus to what
 //!   had it before.
 
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    App, AppContext as _, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, Window, div, px,
+    App, AppContext as _, Div, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, px,
 };
 
 const WIDTH: f32 = 460.;
 const TITLE: &str = "Invite to workspace";
 const SEND: &str = "Send invite";
 const CANCEL: &str = "Cancel";
+const EMAIL: &str = "Email";
+const ROLE: &str = "Role";
+const MESSAGE: &str = "Message";
 const EMAIL_PLACEHOLDER: &str = "name@example.com";
 const MESSAGE_PLACEHOLDER: &str = "Add a note (Enter sends, Shift+Enter starts a new line)";
 const CHOOSE_ROLE: &str = "Choose a role";
+/// The sign before a message the callback returned.
+const REFUSED: IconName = IconName::CircleAlert;
 const ROLES: [(&str, &str); 3] = [
     ("viewer", "Viewer"),
     ("editor", "Editor"),
@@ -126,12 +144,58 @@ fn is_email(text: &str) -> bool {
         })
 }
 
+/// The line under the rows: what the person reads about sending.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Note {
+    /// What still keeps the form from being sent.
+    Problem(&'static str),
+    /// What the callback answered for these very values.
+    Refused(SharedString),
+}
+
+/// The line under the rows for `invitation`: the callback's message while the values are the ones
+/// it refused, else the form's problem; `None` when the form can be sent.
+fn note(invitation: &Invitation, refused: Option<&(Invitation, SharedString)>) -> Option<Note> {
+    match refused {
+        Some((values, message)) if values == invitation => Some(Note::Refused(message.clone())),
+        _ => problem(invitation).map(Note::Problem),
+    }
+}
+
+/// What has keyboard focus when Enter is pressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Focused {
+    Cancel,
+    /// The role button, whose own Enter opens its menu.
+    Role,
+    /// A field, the primary button or the dialog itself.
+    Other,
+}
+
+/// What Enter does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Enter {
+    Cancel,
+    /// Run the primary action; it does nothing while the form has a problem.
+    Send,
+    /// Leave the key to the focused control.
+    PassOn,
+}
+
+fn enter(focused: Focused) -> Enter {
+    match focused {
+        Focused::Cancel => Enter::Cancel,
+        Focused::Role => Enter::PassOn,
+        Focused::Other => Enter::Send,
+    }
+}
+
 /// One labelled row.
 fn form_row(label: &'static str, control: impl IntoElement) -> Div {
     v_flex()
         .w_full()
         .gap_1()
-        .child(div().text_sm().child(label))
+        .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label))
         .child(control)
 }
 
@@ -146,6 +210,7 @@ fn role_dropdown(draft: &Entity<Draft>, role: &SharedString) -> impl IntoElement
         .outline()
         .small()
         .label(label)
+        .accessibility_label(format!("{ROLE}: {label}"))
         .dropdown_caret(true)
         .dropdown_menu(move |menu, _, _| {
             ROLES.iter().fold(menu, |menu, &(value, label)| {
@@ -222,29 +287,55 @@ pub fn open_invite_dialog(
             }
         })
     };
-    // Focus slots of the footer buttons, so Enter can tell whether one has keyboard focus.
-    let (cancel_slot, send_slot) = (cx.focus_handle(), cx.focus_handle());
+    // Focus slots of the role button and the footer buttons, so Enter can tell whether one of
+    // them has keyboard focus.
+    let (role_slot, cancel_slot, send_slot) =
+        (cx.focus_handle(), cx.focus_handle(), cx.focus_handle());
 
     window.open_dialog(cx, move |dialog, _, cx| {
         let state = draft.read(cx);
         let invitation = state.invitation(cx);
-        let problem = problem(&invitation);
-        let refused = state
-            .refused
-            .as_ref()
-            .filter(|(values, _)| *values == invitation);
+        let sendable = problem(&invitation).is_none();
         let theme = cx.theme();
-        let status = match (refused, problem) {
-            (Some((_, message)), _) => Some((message.clone(), theme.danger)),
-            (None, Some(problem)) => Some((problem.into(), theme.muted_foreground)),
-            (None, None) => None,
-        };
+        let note = note(&invitation, state.refused.as_ref()).map(|note| match note {
+            Note::Problem(text) => div()
+                .id("form-note")
+                .role(Role::Status)
+                .aria_label(text)
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(text),
+            Note::Refused(text) => div()
+                .id("form-note")
+                .role(Role::Alert)
+                .aria_label(text.clone())
+                .text_sm()
+                .text_color(theme.danger)
+                .child(
+                    h_flex()
+                        .items_start()
+                        .gap_2()
+                        .child(Icon::new(REFUSED).size_4().flex_none().mt_0p5())
+                        .child(div().flex_1().min_w_0().child(text)),
+                ),
+        });
         let body = v_flex()
             .gap_3()
-            .child(form_row("Email", Input::new(&state.email).small()))
-            .child(form_row("Role", role_dropdown(&draft, &invitation.role)))
-            .child(form_row("Message", Textarea::new(&state.message).small()))
-            .children(status.map(|(text, color)| div().text_sm().text_color(color).child(text)));
+            .child(form_row(
+                EMAIL,
+                Input::new(&state.email).small().aria_label(EMAIL),
+            ))
+            .child(form_row(
+                ROLE,
+                div()
+                    .track_focus(&role_slot)
+                    .child(role_dropdown(&draft, &invitation.role)),
+            ))
+            .child(form_row(
+                MESSAGE,
+                Textarea::new(&state.message).small().aria_label(MESSAGE),
+            ))
+            .children(note);
 
         let (on_cancel, on_send) = (close.clone(), send.clone());
         let cancel = Button::new("form-cancel")
@@ -253,26 +344,35 @@ pub fn open_invite_dialog(
         let primary = Button::new("form-send")
             .primary()
             .label(SEND)
-            .disabled(problem.is_some())
+            .disabled(!sendable)
             .on_click(move |_, window, cx| on_send(window, cx));
-        let (on_enter, enter_close, enter_cancel) =
-            (send.clone(), close.clone(), cancel_slot.clone());
+        let (on_enter, enter_close) = (send.clone(), close.clone());
+        let (enter_cancel, enter_role) = (cancel_slot.clone(), role_slot.clone());
         let on_escape = refocus.clone();
         dialog
             .w(px(WIDTH))
-            .title(TITLE)
+            // Clear of the Kit's close button, which sits over the title's trailing end.
+            .title(div().pr_4().child(TITLE))
             .child(body)
             .footer(
                 DialogFooter::new()
+                    .flex_wrap()
                     .child(div().track_focus(&cancel_slot).child(cancel))
                     .child(div().track_focus(&send_slot).child(primary)),
             )
-            // Enter: Cancel when it has the focus, else the primary action.
             .on_ok(move |_, window, cx| {
-                if enter_cancel.contains_focused(window, cx) {
-                    enter_close(window, cx);
+                let focused = if enter_cancel.contains_focused(window, cx) {
+                    Focused::Cancel
+                } else if enter_role.contains_focused(window, cx) {
+                    Focused::Role
                 } else {
-                    on_enter(window, cx);
+                    Focused::Other
+                };
+                match enter(focused) {
+                    Enter::Cancel => enter_close(window, cx),
+                    Enter::Send => on_enter(window, cx),
+                    // On to the button's own Enter, which opens its menu.
+                    Enter::PassOn => cx.propagate(),
                 }
                 false
             })
@@ -288,7 +388,7 @@ pub fn open_invite_dialog(
 
 #[cfg(test)]
 mod tests {
-    use super::{Invitation, problem};
+    use super::{Enter, Focused, Invitation, Note, enter, note, problem};
 
     fn invitation(email: &str, role: &str) -> Invitation {
         Invitation {
@@ -321,5 +421,32 @@ mod tests {
         ] {
             assert!(problem(&invitation(email, "editor")).is_some(), "{email:?}");
         }
+    }
+
+    #[test]
+    fn a_refusal_shows_while_its_values_are_unchanged_then_the_problem_returns() {
+        let sent = invitation("ada@example.com", "editor");
+        let refused = (sent.clone(), "Ada is already a member.".into());
+        assert_eq!(
+            note(&sent, Some(&refused)),
+            Some(Note::Refused("Ada is already a member.".into()))
+        );
+        // Edited after the refusal: valid again, then with a problem of its own.
+        assert_eq!(
+            note(&invitation("grace@example.com", "editor"), Some(&refused)),
+            None
+        );
+        assert!(matches!(
+            note(&invitation("grace@", "editor"), Some(&refused)),
+            Some(Note::Problem(_))
+        ));
+        assert_eq!(note(&sent, None), None);
+    }
+
+    #[test]
+    fn enter_never_sends_from_cancel_or_the_role_button() {
+        assert_eq!(enter(Focused::Cancel), Enter::Cancel);
+        assert_eq!(enter(Focused::Role), Enter::PassOn);
+        assert_eq!(enter(Focused::Other), Enter::Send);
     }
 }

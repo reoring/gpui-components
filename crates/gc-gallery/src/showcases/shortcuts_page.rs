@@ -1,7 +1,7 @@
 //! Usage example of the `shortcuts-page` template: an editor's commands in four categories, most
 //! with a key binding (one is a two-keystroke sequence), two with none. Bindings use GPUI's
 //! `secondary-` modifier, so they read Ctrl here and ⌘ on macOS. The page notes the command a
-//! click chooses, where a real application would run it.
+//! click, or Enter on a focused row, chooses, where a real application would run it.
 
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, v_flex};
 use gc_showcase::gpui_kit::{
@@ -69,7 +69,7 @@ impl ShortcutsPageDemo {
 impl Render for ShortcutsPageDemo {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status = match &self.chosen {
-            None => SharedString::from("Click a command to run it."),
+            None => SharedString::from("Click a command, or press Enter on it, to run it."),
             Some(title) => SharedString::from(format!("Ran “{title}”.")),
         };
         stage(cx).child(

@@ -2,6 +2,29 @@
   {
     "do": "press",
     "target": {
+      "name": "Ask again",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Question",
+      "role": "multilineTextInput"
+    },
+    "value": "Can you check whether the retry change breaks the idempotency guarantee of the billing endpoints?"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Question",
+      "role": "multilineTextInput"
+    },
+    "focused": true
+  },
+  {
+    "do": "press",
+    "target": {
       "name": "3 sources",
       "role": "button"
     }

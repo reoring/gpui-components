@@ -1,0 +1,47 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "name": "Focus: button “Save”. Tab moves it.",
+      "role": "status"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Share failed, retry",
+      "role": "button"
+    },
+    "disabled": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Starred",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Star",
+      "role": "button"
+    },
+    "disabled": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Retry",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Retry (1)",
+      "role": "button"
+    },
+    "disabled": false
+  }
+]

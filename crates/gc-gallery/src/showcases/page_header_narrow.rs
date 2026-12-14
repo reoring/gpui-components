@@ -1,7 +1,8 @@
-//! The `page-header` block in a region 520 pixels wide with a long name: the title is cut at the
-//! end (whole in its tooltip and accessible name, and in what the copy button copies) while
-//! Back, the copy button and the action keep their room; the status is a warning. Back, copy
-//! and Logs are reported on the line under the page.
+//! The `page-header` block in a region 520 pixels wide with a long name: the title wraps onto
+//! two lines and only then is cut at the end (whole in its tooltip and accessible name, and in
+//! what the copy button copies) while Back, the copy button and the action keep their room; the
+//! meta line wraps between its parts and the status is a warning. Back, copy and Logs are
+//! reported on the line under the page.
 
 use gc_showcase::gpui_kit::assets::IconName;
 use gc_showcase::gpui_kit::component::{ActiveTheme as _, v_flex};

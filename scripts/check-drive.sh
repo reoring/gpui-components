@@ -4,7 +4,7 @@
 # Needs target/debug/{gpc-snapshot,gpc-act,gpc-gallery,gpc-render}; build them first:
 #   scripts/cargo.sh build -p gpc-drive -j 16 && scripts/cargo.sh build -p gc-gallery -j 16
 #   scripts/cargo.sh build -p gpc-render -j 16
-# The application half opens a real window, so it needs a display; without one it runs under
+# The application half uses the native Mac display. On Linux without a display it runs under
 # xvfb-run and is skipped when that is missing.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
@@ -95,21 +95,30 @@ printf 'Flows: %s; failures: %s\n' "$flow_count" "$flow_failures"
 [[ $flow_failures == 0 ]] || fail "$flow_failures gallery drive flows failed"
 
 printf '== running application\n'
-if [[ -z ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]] && ! command -v xvfb-run >/dev/null; then
+if [[ $OSTYPE != darwin* && -z ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]] && ! command -v xvfb-run >/dev/null; then
     printf 'check-drive.sh: no display and no xvfb-run; application half skipped\n'
     exit 0
 fi
-runtime=$(mktemp -d)
+# Keep the socket path below the macOS sockaddr_un limit even with a long TMPDIR.
+runtime=$(mktemp -d /tmp/gpc-drive.XXXXXXXX)
 gallery=
 cleanup() {
-    # The whole group: under xvfb-run the gallery is a grandchild.
-    [[ -z $gallery ]] || kill -- "-$gallery" 2>/dev/null || true
+    if [[ -n $gallery ]]; then
+        if [[ $OSTYPE == darwin* ]]; then
+            kill "$gallery" 2>/dev/null || true
+        else
+            # The whole group: under xvfb-run the gallery is a grandchild.
+            kill -- "-$gallery" 2>/dev/null || true
+        fi
+    fi
     [[ -z $gallery ]] || wait "$gallery" 2>/dev/null || true
     rm -rf -- "$runtime"
 }
 trap cleanup EXIT
 export XDG_RUNTIME_DIR=$runtime
-if [[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]]; then
+if [[ $OSTYPE == darwin* ]]; then
+    "$bin/gpc-gallery" switch-states --drive >"$runtime/gallery.log" 2>&1 &
+elif [[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]]; then
     setsid "$bin/gpc-gallery" switch-states --drive >"$runtime/gallery.log" 2>&1 &
 else
     setsid xvfb-run -a "$bin/gpc-gallery" switch-states --drive >"$runtime/gallery.log" 2>&1 &

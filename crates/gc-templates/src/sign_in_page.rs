@@ -8,6 +8,12 @@
 //! [`SignInPage::set_busy`]. A field shows its problem once it lost the focus with text in it,
 //! was filled, or a sign-in was attempted. Editing a field hides a refusal.
 //!
+//! The three outcomes read apart without relying on colour: a field's problem is an alert with
+//! a warning icon under that field; a refusal is an alert above the fields; while signing in,
+//! the button says "Signing in…" with a spinner and the other controls are disabled. The card
+//! narrows with its parent down to any width, its rows wrap instead of clipping, and the page
+//! scrolls when it is shorter than the card, so Sign in is always reachable.
+//!
 //! # Use
 //!
 //! ```ignore
@@ -36,7 +42,8 @@
 //!   divider and the buttons.
 //! - [`problems`]: what the page refuses to send. Keep it lenient: the server decides whether a
 //!   password is right, the page only catches what cannot be.
-//! - The `const` strings: the page's wording; `CARD_WIDTH`, `MARK_SIZE`.
+//! - The `const` strings: the page's wording; `CARD_WIDTH`, `MARK_SIZE`,
+//!   `PROVIDER_MIN_WIDTH`.
 //!
 //! # Keys
 //!
@@ -49,23 +56,32 @@ use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::form::{Field, Form};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputContentType, InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Subscription, Window, div, px,
+    AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, px,
 };
 
+/// The widest the card gets; a narrower parent narrows it.
 const CARD_WIDTH: f32 = 380.;
 const MARK_SIZE: f32 = 40.;
+/// The narrowest a provider button gets before the next one wraps under it.
+const PROVIDER_MIN_WIDTH: f32 = 140.;
+const EMAIL_LABEL: &str = "Email";
+const PASSWORD_LABEL: &str = "Password";
 const EMAIL_PLACEHOLDER: &str = "name@example.com";
 const PASSWORD_PLACEHOLDER: &str = "Your password";
 const REMEMBER: &str = "Remember me";
 const FORGOT: &str = "Forgot password?";
 const SUBMIT: &str = "Sign in";
+/// The Sign in button's label while the application answers.
+const SIGNING_IN: &str = "Signing in…";
 const DIVIDER: &str = "or continue with";
 const NO_ACCOUNT: &str = "No account yet?";
 const CREATE: &str = "Create account";
@@ -263,13 +279,29 @@ impl SignInPage {
     }
 }
 
-/// A labelled field with its problem, if it shows one, under the control.
-fn field(label: &'static str, control: Input, problem: Option<&'static str>) -> Field {
+/// A labelled field with its problem, if it shows one, under the control: an alert with a
+/// warning icon, named by the problem so a screen reader announces it.
+fn field(
+    id: &'static str,
+    label: &'static str,
+    control: Input,
+    problem: Option<&'static str>,
+) -> Field {
     Field::new()
         .label(label)
-        .child(control)
+        .child(control.aria_label(label))
         .when_some(problem, |field, problem| {
-            field.description_fn(move |_, cx| div().text_color(cx.theme().danger).child(problem))
+            field.description_fn(move |_, cx| {
+                h_flex()
+                    .id(id)
+                    .role(Role::Alert)
+                    .aria_label(problem)
+                    .items_start()
+                    .gap_1()
+                    .text_color(cx.theme().danger)
+                    .child(Icon::new(IconName::CircleAlert).xsmall().mt_0p5())
+                    .child(problem)
+            })
         })
 }
 
@@ -303,8 +335,13 @@ impl Render for SignInPage {
         let heading = v_flex()
             .items_center()
             .gap_1()
+            .text_center()
             .child(
                 div()
+                    .id("sign-in-title")
+                    .role(Role::Heading)
+                    .aria_level(1)
+                    .aria_label(sign_in.title.clone())
                     .text_xl()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(sign_in.title.clone()),
@@ -318,17 +355,28 @@ impl Render for SignInPage {
 
         let form = Form::new()
             .child(field(
-                "Email",
-                Input::new(&self.email).disabled(busy),
+                "sign-in-email-problem",
+                EMAIL_LABEL,
+                Input::new(&self.email)
+                    .content_type(InputContentType::EmailAddress)
+                    .disabled(busy),
                 problems.email.filter(|_| self.show_email),
             ))
             .child(field(
-                "Password",
-                Input::new(&self.password).mask_toggle().disabled(busy),
+                "sign-in-password-problem",
+                PASSWORD_LABEL,
+                Input::new(&self.password)
+                    .content_type(InputContentType::Password)
+                    .mask_toggle()
+                    .disabled(busy),
                 problems.password.filter(|_| self.show_password),
             ));
+        // Remember me and the reset link share a line while both fit, and wrap otherwise.
         let options = h_flex()
+            .flex_wrap()
             .justify_between()
+            .gap_x_4()
+            .gap_y_2()
             .text_sm()
             .child(
                 Checkbox::new("sign-in-remember")
@@ -346,11 +394,12 @@ impl Render for SignInPage {
                     .label(FORGOT)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SignInPageEvent::ForgotPassword))),
             );
-        // A loading button shows its spinner in place of its icon, so the busy button gets one.
+        // A loading button shows its spinner in place of its icon, so the busy button gets one;
+        // its label says what is under way.
         let submit = Button::new("sign-in-submit")
             .primary()
             .w_full()
-            .label(SUBMIT)
+            .label(if busy { SIGNING_IN } else { SUBMIT })
             .when(busy, |button| button.icon(Spinner::new()))
             .loading(busy)
             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)));
@@ -369,7 +418,8 @@ impl Render for SignInPage {
             let id = provider.id.clone();
             Button::new(("sign-in-provider", ix))
                 .outline()
-                .flex_1()
+                .flex_basis(px(PROVIDER_MIN_WIDTH))
+                .flex_grow(1.)
                 .icon(Icon::new(provider.icon).small())
                 .label(provider.label.clone())
                 .disabled(busy)
@@ -379,15 +429,22 @@ impl Render for SignInPage {
         });
 
         let card = v_flex()
-            .w(px(CARD_WIDTH))
-            .flex_shrink_0()
-            .gap_5()
+            .w_full()
+            .max_w(px(CARD_WIDTH))
+            .gap_4()
             .p_8()
             .rounded(theme.radius_lg)
             .border_1()
             .border_color(theme.border)
             .bg(theme.background)
-            .child(v_flex().items_center().gap_4().child(mark).child(heading))
+            .child(
+                v_flex()
+                    .items_center()
+                    .gap_4()
+                    .pb_2()
+                    .child(mark)
+                    .child(heading),
+            )
             .children(
                 self.refusal
                     .clone()
@@ -398,28 +455,39 @@ impl Render for SignInPage {
             .child(submit)
             .when(!sign_in.providers.is_empty(), |card| {
                 card.child(divider)
-                    .child(h_flex().gap_2().children(providers))
+                    .child(h_flex().flex_wrap().gap_2().children(providers))
             });
 
+        // The page scrolls once it is shorter than the card, and centres the card otherwise.
         v_flex()
+            .id("sign-in-page")
             .size_full()
-            .items_center()
-            .justify_center()
-            .gap_4()
-            .p_6()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(card)
             .child(
-                h_flex()
-                    .gap_1()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(NO_ACCOUNT)
-                    .child(Button::new("sign-in-create").link().label(CREATE).on_click(
-                        cx.listener(|_, _, _, cx| cx.emit(SignInPageEvent::CreateAccount)),
-                    )),
+                v_flex()
+                    .flex_shrink_0()
+                    .w_full()
+                    .min_h_full()
+                    .items_center()
+                    .justify_center()
+                    .gap_4()
+                    .p_6()
+                    .child(card)
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .justify_center()
+                            .gap_1()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(NO_ACCOUNT)
+                            .child(Button::new("sign-in-create").link().label(CREATE).on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(SignInPageEvent::CreateAccount)),
+                            )),
+                    ),
             )
+            .overflow_y_scrollbar()
     }
 }
 

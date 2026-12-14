@@ -43,9 +43,11 @@
 //! # Adapt
 //!
 //! - The copy is in constants: `USER_LABEL` (the asker, above each ask), `PLACEHOLDER`,
-//!   `SEND`, `SEND_KEYS` (the hint beside Send), `DISMISS`, the folded words `WORD_ANSWERED`,
-//!   `WORD_WORKING` and `WORD_UNANSWERED`, `SOURCE`/`SOURCES`, the step marks' spoken names and
-//!   the thread's accessible name `LABEL`.
+//!   `SEND`, `SEND_KEYS` (the hint beside Send), `DISMISS`, `ASK_AGAIN` (under an ask that got
+//!   no answer), the folded words `WORD_ANSWERED`, `WORD_WORKING` and `WORD_UNANSWERED`,
+//!   `SOURCE`/`SOURCES`, the step marks' spoken names and the thread's accessible name `LABEL`.
+//! - Times are the application's strings, drawn apart from who asked or answered, in tabular
+//!   figures so they line up down the thread.
 //! - A source is whatever the application says an answer rests on: a sentence, optionally a
 //!   label (a footnote mark, a file) and its evidence (a path and a quoted line). The thread
 //!   never cuts one out of the answer's text; give it the sources you have, or none.
@@ -64,9 +66,12 @@
 //! Send does; nothing is sent while the field is blank or the thread is inert. A folded row, the
 //! head of an open ask, the sources' and the process's disclosures and a step that opens are
 //! buttons: Tab reaches them, Enter or Space presses them, and each folding one declares whether
-//! it is expanded. Send and the error's dismiss are Kit buttons.
+//! it is expanded. Send, the error's dismiss and Ask again are Kit buttons; Ask again puts the
+//! unanswered ask back in the field and moves the focus there, so nothing is sent until the
+//! person sends it.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
@@ -79,9 +84,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    div, rems,
+    FontFeatures, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, rems,
 };
 
 /// The thread's accessible name.
@@ -98,6 +103,8 @@ const SEND_KEYS: &str = if cfg!(target_os = "macos") {
     "Ctrl+Enter to send"
 };
 const DISMISS: &str = "Dismiss";
+/// Under an ask that got no answer: puts it back in the field.
+const ASK_AGAIN: &str = "Ask again";
 /// The word at the end of a folded exchange's row.
 const WORD_ANSWERED: &str = "Answered";
 const WORD_WORKING: &str = "Working";
@@ -405,12 +412,35 @@ impl QaThread {
         cx.emit(QaThreadEvent::ErrorDismissed);
         cx.notify();
     }
+
+    /// Put the ask of exchange `id` back in the field and focus it, to be sent again or changed
+    /// first. Ignored for an id that is not there.
+    fn ask_again(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(asked) = self
+            .exchanges
+            .iter()
+            .find(|exchange| exchange.id == id)
+            .map(|exchange| exchange.asked.clone())
+        else {
+            return;
+        };
+        self.field.update(cx, |field, cx| {
+            field.set_value(asked, window, cx);
+            field.focus(window, cx);
+        });
+        cx.notify();
+    }
 }
 
 /// `tone` (the warning or danger colour) for text on the page: `TONE_INK` of the text colour is
 /// mixed in, so a light yellow darkens on a light page and lightens on a dark one.
 fn text_tone(tone: Hsla, cx: &App) -> Hsla {
     tone.blend(cx.theme().foreground.opacity(TONE_INK))
+}
+
+/// Figures of equal width, so times line up down the thread.
+fn tabular_figures() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
 }
 
 fn set_member(set: &mut HashSet<u64>, id: u64, member: bool) {
@@ -545,7 +575,8 @@ impl QaThread {
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.press(&control, cx)))
     }
 
-    /// A folded exchange: chevron, when, the ask on one line, and the outcome's word.
+    /// A folded exchange: chevron, when, the ask on one line, and the outcome's word, with a
+    /// spinner while it is being answered and a warning mark when no answer came.
     fn folded_row(&self, exchange: &Exchange, window: &Window, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let ask = ask_line(&exchange.asked);
@@ -574,22 +605,36 @@ impl QaThread {
             div()
                 .flex_shrink_0()
                 .text_xs()
-                .font_family(theme.mono_font_family.clone())
+                .font_features(tabular_figures())
                 .text_color(theme.muted_foreground)
                 .child(exchange.asked_at.clone()),
         )
         .child(div().flex_1().min_w_0().truncate().text_sm().child(ask))
         .child(
-            div()
+            h_flex()
                 .flex_shrink_0()
+                .gap_1()
                 .text_xs()
                 .text_color(theme.muted_foreground)
+                .map(|word_line| match &exchange.outcome {
+                    Outcome::Working { .. } => {
+                        word_line.child(Spinner::new().xsmall().color(theme.muted_foreground))
+                    }
+                    Outcome::Unanswered { .. } => word_line.child(
+                        Icon::new(IconName::CircleAlert)
+                            .xsmall()
+                            .text_color(text_tone(theme.warning, cx)),
+                    ),
+                    Outcome::Answered(_) => word_line,
+                })
                 .child(word),
         )
         .into_any_element()
     }
 
-    /// An open exchange: the ask on the muted fill (its head folds it), then the outcome.
+    /// An open exchange: the ask on the muted fill (its head folds it), then the outcome: the
+    /// answer, the line saying where the answering is beside a spinner, or why no answer came
+    /// with Ask again.
     fn open_exchange(
         &self,
         exchange: &Exchange,
@@ -620,10 +665,15 @@ impl QaThread {
                     cx,
                 )
                 .child(Icon::new(IconName::ChevronDown).xsmall())
-                .child(USER_LABEL)
                 .child(
                     div()
-                        .font_family(theme.mono_font_family.clone())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .child(USER_LABEL),
+                )
+                .child(
+                    div()
+                        .font_features(tabular_figures())
                         .child(exchange.asked_at.clone()),
                 ),
             )
@@ -637,22 +687,73 @@ impl QaThread {
             Outcome::Working { line, steps } => v_flex()
                 .gap_2()
                 .child(
-                    div()
+                    h_flex()
+                        .id(SharedString::from(format!("qa-{id}-status")))
+                        .role(Role::Status)
+                        .aria_label(line.clone())
+                        .w_full()
+                        .items_start()
+                        .gap_2()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .whitespace_normal()
-                        .child(line.clone()),
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .size(rems(MARK))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(Spinner::new().xsmall().color(theme.muted_foreground)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .child(line.clone()),
+                        ),
                 )
                 .child(self.steps(id, steps, window, cx))
                 .into_any_element(),
             Outcome::Unanswered { reason, steps } => v_flex()
                 .gap_2()
                 .child(
-                    div()
-                        .text_sm()
-                        .text_color(text_tone(theme.warning, cx))
-                        .whitespace_normal()
-                        .child(reason.clone()),
+                    h_flex()
+                        .w_full()
+                        .items_start()
+                        .gap_2()
+                        .child(
+                            h_flex()
+                                .id(SharedString::from(format!("qa-{id}-status")))
+                                .role(Role::Status)
+                                .aria_label(reason.clone())
+                                .flex_1()
+                                .min_w_0()
+                                .items_start()
+                                .gap_2()
+                                .text_sm()
+                                .text_color(text_tone(theme.warning, cx))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .size(rems(MARK))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(Icon::new(IconName::CircleAlert).xsmall()),
+                                )
+                                .child(div().min_w_0().whitespace_normal().child(reason.clone())),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("qa-{id}-ask-again")))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::RotateCw)
+                                .label(ASK_AGAIN)
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.ask_again(id, window, cx)
+                                })),
+                        ),
                 )
                 .child(self.steps(id, steps, window, cx))
                 .into_any_element(),
@@ -683,10 +784,15 @@ impl QaThread {
                     .gap_1p5()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(answer.by.clone())
                     .child(
                         div()
-                            .font_family(theme.mono_font_family.clone())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(answer.by.clone()),
+                    )
+                    .child(
+                        div()
+                            .font_features(tabular_figures())
                             .child(answer.at.clone()),
                     ),
             )

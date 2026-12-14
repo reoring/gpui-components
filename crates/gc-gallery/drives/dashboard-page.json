@@ -1,0 +1,72 @@
+[
+  {
+    "do": "press",
+    "target": {
+      "name": "90 days",
+      "role": "button"
+    }
+  },
+  {
+    "do": "wait",
+    "ms": 1000
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Couldn't load the 90-day numbers: the report server didn't answer.",
+      "role": "alert"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Revenue: $48.2k, +12.4% vs previous period",
+      "role": "button"
+    },
+    "absent": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Retry",
+      "role": "button"
+    }
+  },
+  {
+    "do": "wait",
+    "ms": 1000
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Couldn't load the 90-day numbers: the report server didn't answer.",
+      "role": "alert"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Updating…",
+      "role": "status"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "Revenue: $139.8k, +12.4% vs previous period",
+      "role": "button"
+    },
+    "absent": false
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "90 days",
+      "role": "button"
+    },
+    "toggled": "true"
+  }
+]

@@ -1,0 +1,87 @@
+[
+  {
+    "do": "expect",
+    "target": {
+      "id": "notifications.read.2"
+    },
+    "disabled": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "notifications.action.2"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "notifications.item.2"
+    },
+    "name": "Export is ready"
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "notifications.action.2"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "notifications.read.2"
+    },
+    "disabled": true
+  },
+  {
+    "do": "scroll",
+    "target": {
+      "role": "list",
+      "name": "Notifications"
+    },
+    "dy": -300
+  },
+  {
+    "do": "press",
+    "target": {
+      "name": "Dismiss “Storage almost full”",
+      "role": "button"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "notifications.item.5"
+    },
+    "absent": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "2 unread, 4 total",
+      "role": "status"
+    },
+    "absent": false
+  },
+  {
+    "do": "press",
+    "target": {
+      "id": "notifications.read-all"
+    }
+  },
+  {
+    "do": "expect",
+    "target": {
+      "id": "notifications.read-all"
+    },
+    "disabled": true
+  },
+  {
+    "do": "expect",
+    "target": {
+      "name": "0 unread, 4 total",
+      "role": "status"
+    },
+    "absent": false
+  }
+]

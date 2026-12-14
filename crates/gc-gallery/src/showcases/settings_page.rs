@@ -81,7 +81,8 @@ pub fn showcase() -> Showcase {
         id: "settings-page",
         title: "Settings page",
         subject: Subject::Template("settings-page"),
-        size: (960, 640),
+        // Tall enough that the Account page, Theme included, shows without scrolling.
+        size: (960, 720),
         source: include_str!("settings_page.rs"),
         build,
     }

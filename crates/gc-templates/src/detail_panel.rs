@@ -71,16 +71,18 @@
 //!   panel is docked: no frame of its own and no card inside it. Groups are separated by space
 //!   and a hairline lighter than the border (`GROUP_LINE`), as the rows of a `live-table` are.
 //! - Type: the name is body text in semibold, the subtitle a caption (`text_xs`, muted), group
-//!   headings the heading role (`text_sm`, medium, muted) with their count as a caption, labels
-//!   the Kit's description-list labels, values body text, `mono` values code (the mono font at
-//!   the body size), notes, asides and an item's age captions.
+//!   headings the heading role (`text_sm`, semibold, the text colour) with their count as a muted
+//!   caption, labels the Kit's description-list labels (muted), values body text, `mono` values
+//!   code (the mono font at the body size), notes, asides and an item's age captions. So a
+//!   heading never reads as a label, nor a label as a value.
 //! - A group without a title has no heading; give the first group none and it sits directly
 //!   under the header. A count shows only beside a heading. [`Group::more`] is a link under the
 //!   body (`All 7 events`).
 //! - [`Body::Fields`] is a Kit `DescriptionList`: a label in a column `LABEL_WIDTH` rems wide
-//!   and its value, which wraps. A one-line field is as high as a table row (`LINE` and
-//!   `LINE_PAD`: 2 rem). An empty value shows [`EMPTY_VALUE`]. A [`Field::link`] value is a Kit
-//!   link button; [`Field::note`] is a muted caption after the value.
+//!   and its value, which wraps, a long word too. A one-line field is as high as a table row
+//!   (`LINE` and `LINE_PAD`: 2 rem). An empty value shows [`EMPTY_VALUE`]. A [`Field::link`]
+//!   value is a link drawn here, in the theme's `link` colour and underlined, so that it wraps as
+//!   other values do and takes the focus; [`Field::note`] is a muted caption after the value.
 //! - [`Tone`] and [`ToneMark`] on a field mean what they mean in a `live-table` column: with
 //!   [`ToneMark::Dot`] a dot in the tone's colour before the value, whose text keeps the body
 //!   colour except for [`Tone::Critical`] (danger, medium weight) and [`Tone::Muted`] (muted);
@@ -89,14 +91,16 @@
 //!   room, so the values align.
 //! - [`Body::Items`] is the one part the panel draws itself: a dot, the title, the aside after
 //!   it (muted caption), the note at the far end (muted caption) and the text under it (muted,
-//!   wrapping, cut after `ITEM_LINES` lines). A neutral item has no dot; when another item of
+//!   wrapping). A text longer than `ITEM_CHARS` characters or `ITEM_LINES` lines is cut after
+//!   `ITEM_LINES` lines until its Show more shows it whole ([`item_folds`]); the item's
+//!   accessible name holds all of it either way. A neutral item has no dot; when another item of
 //!   the group has one, it keeps the dot's room.
 //! - [`Body::Chips`] are Kit `Tag`s in the mono font that copy themselves; a chip longer than
 //!   `CHIP_CHARS` characters shows its start, and its tooltip the whole text.
-//! - The status line has a dot in its tone's colour; its text takes the danger colour for
-//!   [`Tone::Critical`] and the muted colour for [`Tone::Muted`]. [`Detail::notice`] is a Kit
-//!   `Alert` banner in its tone's variant. [`Detail::pending`] adds one quiet Kit `Skeleton`
-//!   line after the last group, while more of the object is being read.
+//! - The status line has a dot in its tone's colour; its text wraps, the dot on its first line,
+//!   and takes the danger colour for [`Tone::Critical`] and the muted colour for [`Tone::Muted`].
+//!   [`Detail::notice`] is a Kit `Alert` banner in its tone's variant. [`Detail::pending`] adds
+//!   one quiet Kit `Skeleton` line after the last group, while more of the object is being read.
 //! - Actions ([`DetailAction`]) are small buttons in the header between the name's copy button
 //!   and the close button, in the order given: one with an icon is a ghost icon button with its
 //!   label as a tooltip, one without is an outline button with its label. Commands are worded
@@ -112,14 +116,18 @@
 //!   panel. It copies the value as given. Either emits [`DetailPanelEvent::Copied`] with what it
 //!   copied: the field's label and value, or `COPIED_TITLE` and the name. A chip emits it with
 //!   its group's title and its text.
-//! - The copy (`CLOSE`, `COPY_NAME`, `COPY`, `PENDING`) is in constants.
+//! - The copy (`CLOSE`, `COPY_NAME`, `COPY`, `PENDING`, `SHOW_MORE`, `SHOW_LESS`) is in
+//!   constants.
 //!
 //! # Keys
 //!
-//! The close, action, command, copy, link and more buttons are Kit buttons and the chips take
-//! the focus too: Tab moves through them, Enter or Space presses them (a chip copies itself).
-//! A disabled button takes no press. A click in the panel focuses it; Escape, while the panel
-//! or one of its controls has focus, asks to close it.
+//! The close, action, command, copy, more and Show more buttons are Kit buttons, and the chips
+//! and linked values take the focus too: Tab moves through them, Enter or Space presses them (a
+//! chip copies itself, a link opens). Show more and Show less name the item they open or close
+//! and expose whether it is open. A disabled button takes no press. A click in the panel focuses
+//! it; Escape, while the panel or one of its controls has focus, asks to close it.
+
+use std::collections::HashSet;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::{Alert, AlertVariant};
@@ -147,8 +155,13 @@ const LINE: f32 = 1.5;
 const LINE_PAD: f32 = 0.25;
 /// The line box of an item's text, in rems.
 const ITEM_TEXT_LINE: f32 = 1.25;
-/// Lines of an item's text before it is cut.
+/// Lines of an item's text shown before its Show more.
 const ITEM_LINES: usize = 3;
+/// An item's text longer than this many characters folds: about what `ITEM_LINES` lines of a
+/// 380 px panel hold.
+const ITEM_CHARS: usize = 140;
+/// The opacity of a linked value's underline at rest; under the pointer it is the link's colour.
+const LINK_LINE: f32 = 0.5;
 /// How far a caption after body text sits below the middle of their shared line box, in rems,
 /// so that its baseline meets the body text's (as a `live-table` note).
 const NOTE_DROP: f32 = 0.09;
@@ -173,6 +186,8 @@ const COPY_NAME: &str = "Copy the name";
 const COPY: &str = "Copy";
 /// The accessible name of the pending placeholder.
 const PENDING: &str = "Reading more";
+const SHOW_MORE: &str = "Show more";
+const SHOW_LESS: &str = "Show less";
 /// The `label` of [`DetailPanelEvent::Copied`] when the name was copied.
 const COPIED_TITLE: &str = "Name";
 /// What an empty value shows.
@@ -411,6 +426,12 @@ fn chip_preview(text: &str) -> Option<SharedString> {
     Some(format!("{}…", &text[..cut]).into())
 }
 
+/// Whether an item's text folds behind Show more: it has more than `ITEM_LINES` lines or
+/// `ITEM_CHARS` characters. Looks at no more than that much of it.
+pub fn item_folds(text: &str) -> bool {
+    text.lines().nth(ITEM_LINES).is_some() || text.chars().nth(ITEM_CHARS).is_some()
+}
+
 /// The number of chips among `groups`: one focus handle each.
 fn chip_count(groups: &[Group]) -> usize {
     groups
@@ -501,6 +522,9 @@ pub struct DetailPanel {
     focus: FocusHandle,
     /// One per chip, in the order of the groups; Tab stops on each.
     chips: Vec<FocusHandle>,
+    /// Items whose folded text is shown whole, by group and index; kept while the same object
+    /// is shown.
+    items_open: HashSet<(usize, usize)>,
 }
 
 impl EventEmitter<DetailPanelEvent> for DetailPanel {}
@@ -511,17 +535,29 @@ impl DetailPanel {
             detail: Detail::default(),
             focus: cx.focus_handle(),
             chips: Vec::new(),
+            items_open: HashSet::new(),
         };
         panel.set_detail(detail, cx);
         panel
     }
 
-    /// Shows another object, or the same one with new values.
+    /// Shows another object, or the same one with new values. Items shown whole stay so while
+    /// the name stays the same.
     pub fn set_detail(&mut self, detail: Detail, cx: &mut Context<Self>) {
         self.chips.resize_with(chip_count(&detail.groups), || {
             cx.focus_handle().tab_stop(true)
         });
+        if detail.title != self.detail.title {
+            self.items_open.clear();
+        }
         self.detail = detail;
+        cx.notify();
+    }
+
+    fn toggle_item(&mut self, at: (usize, usize), cx: &mut Context<Self>) {
+        if !self.items_open.remove(&at) {
+            self.items_open.insert(at);
+        }
         cx.notify();
     }
 
@@ -537,11 +573,18 @@ impl DetailPanel {
         let panel = cx.weak_entity();
         let status = detail.status.as_ref().map(|status| {
             h_flex()
+                .items_start()
                 .gap_2()
                 .pt_1()
+                .line_height(rems(LINE))
                 .text_color(tone_color(text_tone(status.tone), cx))
-                .child(dot(status.tone, cx))
-                .child(div().min_w_0().truncate().child(status.text.clone()))
+                .child(dot_slot(Some(status.tone), cx))
+                .child(
+                    div()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .child(status.text.clone()),
+                )
         });
         let actions: Vec<Button> = detail
             .actions
@@ -639,11 +682,12 @@ impl DetailPanel {
     }
 }
 
-/// What the parts of a group share: the panel to tell, and whether the keyboard is on a control
-/// of the panel (every copy button shows).
+/// What the parts of a group share: the panel to tell, whether the keyboard is on a control of
+/// the panel (every copy button shows), and the items shown whole.
 struct Scope<'a> {
     panel: &'a WeakEntity<DetailPanel>,
     keyboard: bool,
+    items_open: &'a HashSet<(usize, usize)>,
 }
 
 /// Tells the panel's owner `event`. Fails only once the panel is gone, when nobody is left to
@@ -740,7 +784,7 @@ fn group_view(
     let headed = heading.is_some();
     let body = match &group.body {
         Body::Fields(fields) => fields_list(scope, g, fields, cx),
-        Body::Items(items) => items_list(g, items, cx),
+        Body::Items(items) => items_list(scope, g, items, cx),
         Body::Chips(chips) => {
             let group_chips = GroupChips {
                 panel: scope.panel,
@@ -773,7 +817,7 @@ fn group_heading(g: usize, group: &Group, cx: &App) -> Option<Stateful<Div>> {
     if group.title.is_empty() {
         return None;
     }
-    let muted = cx.theme().muted_foreground;
+    let theme = cx.theme();
     let label = match group.count {
         Some(count) => SharedString::from(format!("{}, {count}", group.title)),
         None => group.title.clone(),
@@ -787,8 +831,8 @@ fn group_heading(g: usize, group: &Group, cx: &App) -> Option<Stateful<Div>> {
         .pb_1()
         .text_sm()
         .line_height(rems(LINE))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(muted)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.foreground)
         .child(group.title.clone())
         .when_some(group.count, |heading, count| {
             heading.child(
@@ -797,6 +841,7 @@ fn group_heading(g: usize, group: &Group, cx: &App) -> Option<Stateful<Div>> {
                     .top(rems(COUNT_DROP))
                     .text_xs()
                     .font_weight(FontWeight::NORMAL)
+                    .text_color(theme.muted_foreground)
                     .child(count.to_string()),
             )
         });
@@ -891,7 +936,7 @@ fn field_value(
         .into_any_element()
 }
 
-/// The value itself: a link button for a linked value, else its text as `marks` say.
+/// The value itself: a link for a linked value, else its text as `marks` say.
 fn value_view(
     scope: &Scope<'_>,
     (group, field_ix): (usize, usize),
@@ -903,21 +948,12 @@ fn value_view(
     let empty = field.value.trim().is_empty();
     let mono = (field.mono && !empty).then(|| theme.mono_font_family.clone());
     if field.link && !empty {
-        let panel = scope.panel.clone();
         let event = DetailPanelEvent::LinkActivated {
             group,
             field: field_ix,
         };
-        return Button::new(SharedString::from(format!(
-            "detail-link-{group}-{field_ix}"
-        )))
-        .link()
-        .large()
-        .label(field.value.clone())
-        .line_height(rems(LINE))
-        .when_some(mono, |link, font| link.font_family(font))
-        .on_click(move |_, _, cx| emit(&panel, event.clone(), cx))
-        .into_any_element();
+        let id = SharedString::from(format!("detail-link-{group}-{field_ix}"));
+        return link_value(id, &field.value, mono, scope.panel, event, cx);
     }
     div()
         .min_w_0()
@@ -960,8 +996,50 @@ fn field_copy(scope: &Scope<'_>, id: &SharedString, field: &Field) -> Div {
         })
 }
 
+/// A linked value: in the link colour, underlined, wrapping as a value does. It takes the
+/// focus; Enter or Space opens it as a click does, emitting `event`.
+fn link_value(
+    id: SharedString,
+    value: &SharedString,
+    mono: Option<SharedString>,
+    panel: &WeakEntity<DetailPanel>,
+    event: DetailPanelEvent,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let (color, ring) = (theme.link, theme.ring);
+    let (click_panel, key_panel) = (panel.clone(), panel.clone());
+    let key_event = event.clone();
+    div()
+        .id(id)
+        .role(Role::Link)
+        .aria_label(value.clone())
+        .tab_index(0)
+        .min_w_0()
+        .whitespace_normal()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(ring.opacity(0.))
+        .cursor_pointer()
+        .text_color(color)
+        .text_decoration_1()
+        .text_decoration_color(color.opacity(LINK_LINE))
+        .when_some(mono, |link, font| link.font_family(font))
+        .hover(move |link| link.text_decoration_color(color))
+        .focus_visible(move |link| link.border_color(ring))
+        .on_click(move |_, _, cx| emit(&click_panel, event.clone(), cx))
+        .on_key_down(move |key: &KeyDownEvent, _, cx| {
+            if matches!(key.keystroke.key.as_str(), "enter" | "space") {
+                emit(&key_panel, key_event.clone(), cx);
+                cx.stop_propagation();
+            }
+        })
+        .child(value.clone())
+        .into_any_element()
+}
+
 /// The items of a group, one under another.
-fn items_list(g: usize, items: &[Item], cx: &App) -> AnyElement {
+fn items_list(scope: &Scope<'_>, g: usize, items: &[Item], cx: &App) -> AnyElement {
     let room = items_dot_room(items);
     v_flex()
         .id(SharedString::from(format!("detail-items-{g}")))
@@ -972,18 +1050,27 @@ fn items_list(g: usize, items: &[Item], cx: &App) -> AnyElement {
             items
                 .iter()
                 .enumerate()
-                .map(|(n, item)| item_row((g, n), item, room, cx)),
+                .map(|(n, item)| item_row(scope, (g, n), item, room, cx)),
         )
         .into_any_element()
 }
 
 /// One item: its dot (or the dot's room when `room`), the title with its aside and its note at
-/// the far end, and its text under them.
-fn item_row(at: (usize, usize), item: &Item, room: bool, cx: &App) -> AnyElement {
+/// the far end, and its text under them, folded behind Show more when it is long.
+fn item_row(
+    scope: &Scope<'_>,
+    at: (usize, usize),
+    item: &Item,
+    room: bool,
+    cx: &App,
+) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     let toned = item.tone != Tone::Neutral;
+    let folds = item_folds(&item.text);
+    let open = folds && scope.items_open.contains(&at);
+    let id = format!("detail-item-{}-{}", at.0, at.1);
     h_flex()
-        .id(SharedString::from(format!("detail-item-{}-{}", at.0, at.1)))
+        .id(SharedString::from(id.clone()))
         .role(Role::ListItem)
         .aria_label(item_label(item))
         .items_start()
@@ -1018,9 +1105,30 @@ fn item_row(at: (usize, usize), item: &Item, room: bool, cx: &App) -> AnyElement
                             .line_height(rems(ITEM_TEXT_LINE))
                             .text_color(muted)
                             .whitespace_normal()
-                            .line_clamp(ITEM_LINES)
-                            .text_ellipsis()
+                            .when(folds && !open, |text| {
+                                text.line_clamp(ITEM_LINES).text_ellipsis()
+                            })
                             .child(item.text.clone()),
+                    )
+                })
+                .when(folds, |item_box| {
+                    let word = if open { SHOW_LESS } else { SHOW_MORE };
+                    let panel = scope.panel.clone();
+                    item_box.child(
+                        h_flex().child(
+                            Button::new(SharedString::from(format!("{id}-more")))
+                                .ghost()
+                                .xsmall()
+                                .label(word)
+                                .accessibility_label(SharedString::from(format!(
+                                    "{word}: {}",
+                                    item.title
+                                )))
+                                .aria_expanded(open)
+                                .on_click(move |_, _, cx| {
+                                    panel.update(cx, |this, cx| this.toggle_item(at, cx)).ok();
+                                }),
+                        ),
                     )
                 }),
         )
@@ -1164,6 +1272,7 @@ impl Render for DetailPanel {
         let scope = Scope {
             panel: &panel,
             keyboard,
+            items_open: &self.items_open,
         };
         let groups = self.render_groups(&scope, window, cx);
         let theme = cx.theme();
@@ -1185,11 +1294,12 @@ impl Render for DetailPanel {
             .child(
                 v_flex()
                     .id("detail-groups")
+                    .role(Role::Group)
+                    .accessibility_id("detail.sections")
+                    .aria_label("Detail sections")
                     .flex_1()
                     .min_h_0()
-                    .pb_4()
-                    .children(groups)
-                    .overflow_y_scrollbar(),
+                    .child(v_flex().pb_4().children(groups).overflow_y_scrollbar()),
             )
     }
 }
@@ -1197,9 +1307,10 @@ impl Render for DetailPanel {
 #[cfg(test)]
 mod tests {
     use super::{
-        Body, CHIP_CHARS, DetailAction, EMPTY_VALUE, Field, Group, Item, Marks, TextTone, Tone,
-        ToneMark, action_tooltip, chip_count, chip_preview, display_value, field_marks,
-        fields_dot_room, item_label, items_dot_room, notice_variant, text_tone,
+        Body, CHIP_CHARS, DetailAction, EMPTY_VALUE, Field, Group, ITEM_CHARS, ITEM_LINES, Item,
+        Marks, TextTone, Tone, ToneMark, action_tooltip, chip_count, chip_preview, display_value,
+        field_marks, fields_dot_room, item_folds, item_label, items_dot_room, notice_variant,
+        text_tone,
     };
     use gpui_kit::SharedString;
     use gpui_kit::component::alert::AlertVariant;
@@ -1357,5 +1468,15 @@ mod tests {
             text: SharedString::default(),
         };
         assert_eq!(item_label(&item).as_ref(), "Ready, ContainersNotReady, 2d");
+    }
+
+    #[test]
+    fn only_a_text_longer_than_its_lines_or_characters_folds() {
+        assert!(!item_folds(""));
+        assert!(!item_folds("Back-off restarting failed container"));
+        assert!(!item_folds(&["line"; ITEM_LINES].join("\n")));
+        assert!(item_folds(&["line"; ITEM_LINES + 1].join("\n")));
+        assert!(!item_folds(&"é".repeat(ITEM_CHARS)));
+        assert!(item_folds(&"é".repeat(ITEM_CHARS + 1)));
     }
 }
