@@ -95,6 +95,7 @@ is requested from the primary.
 | `crates/gc-render/**` | slice B (deep-worker) | Off-screen renderer library |
 | `crates/gc-gallery/**` | slice C (designer) | Showcases, registry, `gpc-gallery` windowed viewer |
 | `crates/gc-terminal/**` | designer (§17) | A terminal: an emulator without GPUI and a view. Linked by an application, not copied |
+| `crates/gc-markdown/**` | primary | A themed Markdown reading view, block layouts and a properties table. The host supplies the document, state, navigation and optional syntax highlighting. |
 | `crates/gpc-render/**` | primary, at integration | `fn main() -> ExitCode { gc_render::main_with(gc_gallery::all) }` |
 
 `members = ["crates/*"]`, so a new crate needs no root edit. A crate depends on a sibling by
@@ -110,6 +111,7 @@ gpc-render ──> gc-render ──> gc-showcase ──> gc-contract, gpui-kit
            └─> gc-gallery ─> gc-showcase
                           └─> gc-templates [views] ──> gpui-kit
                           └─> gc-terminal ──> gpui-kit, vt100
+gc-markdown ──> gpui-kit
 gpc-gallery (bin of gc-gallery)
 ```
 

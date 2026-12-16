@@ -2179,6 +2179,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gc-markdown"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+]
+
+[[package]]
 name = "gc-render"
 version = "0.1.0"
 dependencies = [

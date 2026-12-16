@@ -1,0 +1,11 @@
+[package]
+name = "gc-markdown"
+description = "Theme-aware Markdown reading views and composable block layouts for GPUI Kit."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository = "https://github.com/reoring/gpui-components"
+publish = false
+
+[dependencies]
+gpui-kit.workspace = true
