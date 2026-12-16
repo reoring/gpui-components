@@ -7,5 +7,21 @@ license.workspace = true
 repository = "https://github.com/reoring/gpui-components"
 publish = false
 
+[features]
+default = ["extensions"]
+extensions = []
+diagrams = ["dep:gc-diagram", "gc-diagram/engines", "dep:gc-diagram-model", "gc-diagram-model/markdown"]
+syntax = ["dep:gc-syntax", "gc-syntax/ui"]
+
 [dependencies]
 gpui-kit.workspace = true
+gc-diagram = { workspace = true, optional = true }
+gc-diagram-model = { workspace = true, optional = true }
+gc-syntax = { workspace = true, optional = true }
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+
+[[example]]
+name = "diagrams"
+required-features = ["diagrams"]

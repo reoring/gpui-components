@@ -1,0 +1,23 @@
+[package]
+name = "gc-diff"
+description = "Unified line diffs and literal GPUI review views."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository = "https://github.com/reoring/gpui-components"
+publish = false
+
+[features]
+default = ["ui"]
+ui = ["dep:gpui-kit"]
+syntax = ["ui", "dep:gc-syntax", "gc-syntax/ui"]
+
+[dependencies]
+serde.workspace = true
+similar = { version = "2.7", default-features = false }
+gpui-kit = { workspace = true, optional = true }
+gc-syntax = { workspace = true, optional = true }
+
+[[example]]
+name = "compare"
+required-features = ["ui"]

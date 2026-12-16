@@ -1,0 +1,19 @@
+[package]
+name = "gc-diagram-model"
+description = "Platform-neutral diagram blocks, Canvas and Excalidraw scenes and 2D geometry."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository = "https://github.com/reoring/gpui-components"
+publish = false
+
+[features]
+default = ["markdown", "scenes"]
+markdown = ["dep:pulldown-cmark"]
+scenes = ["dep:serde_json", "dep:url"]
+
+[dependencies]
+serde.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false, optional = true }
+serde_json = { workspace = true, features = ["raw_value"], optional = true }
+url = { version = "2", optional = true }

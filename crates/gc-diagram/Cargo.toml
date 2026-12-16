@@ -1,0 +1,37 @@
+[package]
+name = "gc-diagram"
+description = "Offline diagram layout, SVG admission and GPUI rasterization."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository = "https://github.com/reoring/gpui-components"
+publish = false
+
+[features]
+# Drawing editors only need the scene and SVG backends, not every grammar and layout engine.
+default = ["engines"]
+engines = ["dep:mermaid-rs-renderer", "dep:latex-rust", "dep:graphlay", "dep:graphviz-pure-parser", "dep:graphviz-pure-core", "dep:svgtypes", "dep:d2-render", "dep:plantuml-core", "dep:base64", "dep:flate2", "dep:percent-encoding", "dep:time"]
+
+[dependencies]
+gc-diagram-model = { workspace = true, features = ["markdown", "scenes"] }
+gpui-kit.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log = "0.4"
+mermaid-rs-renderer = { version = "0.3.1", default-features = false, optional = true }
+latex-rust = { version = "2.1.1", optional = true }
+graphlay = { version = "0.5.0", default-features = false, optional = true }
+graphviz-pure-parser = { version = "=1.2.0", optional = true }
+graphviz-pure-core = { version = "=1.2.0", optional = true }
+svgtypes = { version = "0.16.1", optional = true }
+d2-render = { version = "=0.1.0", default-features = false, features = ["native"], optional = true }
+plantuml-core = { version = "0.6.0", optional = true }
+base64 = { version = "0.22", optional = true }
+flate2 = { version = "1", optional = true }
+percent-encoding = { version = "2", optional = true }
+time = { version = "0.3", default-features = false, features = ["parsing", "formatting", "macros"], optional = true }
+rustybuzz = "0.20.1"
+roxmltree = "0.20"
+
+[dev-dependencies]
+svgtypes = "0.16.1"

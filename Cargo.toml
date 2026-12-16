@@ -21,7 +21,9 @@ gc-docs = { path = "crates/gc-docs" }
 gc-gallery = { path = "crates/gc-gallery" }
 gc-templates = { path = "crates/gc-templates" }
 gc-terminal = { path = "crates/gc-terminal" }
-gc-markdown = { path = "crates/gc-markdown" }
+gc-diagram-model = { path = "crates/gc-diagram-model", default-features = false }
+gc-diagram = { path = "crates/gc-diagram", default-features = false }
+gc-syntax = { path = "crates/gc-syntax" }
 gc-render = { path = "crates/gc-render" }
 gc-themes = { path = "crates/gc-themes" }
 gc-viewer = { path = "crates/gc-viewer" }

@@ -1,0 +1,17 @@
+[package]
+name = "gc-syntax"
+description = "Platform-neutral code tokens with an optional GPUI Kit theme adapter."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository = "https://github.com/reoring/gpui-components"
+publish = false
+
+[features]
+ui = ["dep:gpui-kit"]
+
+[dependencies]
+serde.workspace = true
+# Compile the extra TOML grammar without native regex dependencies.
+syntect = { version = "5.3", default-features = false, features = ["parsing", "default-syntaxes", "regex-fancy", "yaml-load"] }
+gpui-kit = { workspace = true, optional = true }

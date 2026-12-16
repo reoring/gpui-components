@@ -1,0 +1,17 @@
+[package]
+name = "gc-excalidraw"
+description = "Interactive Excalidraw scene editing and painting for GPUI Kit."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository = "https://github.com/reoring/gpui-components"
+publish = false
+
+[dependencies]
+gc-diagram-model = { workspace = true, features = ["scenes"] }
+gc-diagram.workspace = true
+gpui-kit.workspace = true
+log = "0.4"
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

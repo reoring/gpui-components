@@ -95,7 +95,14 @@ is requested from the primary.
 | `crates/gc-render/**` | slice B (deep-worker) | Off-screen renderer library |
 | `crates/gc-gallery/**` | slice C (designer) | Showcases, registry, `gpc-gallery` windowed viewer |
 | `crates/gc-terminal/**` | designer (§17) | A terminal: an emulator without GPUI and a view. Linked by an application, not copied |
-| `crates/gc-markdown/**` | primary | A themed Markdown reading view, block layouts and a properties table. The host supplies the document, state, navigation and optional syntax highlighting. |
+| `crates/gc-markdown/**` | primary | Themed Markdown reading views, diagram placement and background jobs, block layouts and a properties table. The host supplies the document, navigation and optional syntax highlighting. |
+| `crates/gc-diagram/**` | primary | Offline renderers, bounded SVG admission and GPUI rasterization. Hosts can draw individual diagrams without a Markdown view. |
+| `crates/gc-diagram-model/**` | primary | GPUI-free geometry, Markdown diagram detection and Canvas / Excalidraw document models. |
+| `crates/gc-syntax/**` | primary | Code tokens and optional GPUI theme colours, shared by editors, Markdown and diffs. |
+| `crates/gc-diff/**` | primary | Literal comparisons, from unified lines to selectable text and virtualized diffs. |
+| `crates/gc-graph/**` | primary | Keyed graph layout, navigation and GPUI drawing. |
+| `crates/gc-canvas/**` | primary | Interactive JSON Canvas board. Hosts supply content, commands and persistence. |
+| `crates/gc-excalidraw/**` | primary | Interactive drawing surface. Hosts accept or reject proposed edits and handle forms. |
 | `crates/gpc-render/**` | primary, at integration | `fn main() -> ExitCode { gc_render::main_with(gc_gallery::all) }` |
 
 `members = ["crates/*"]`, so a new crate needs no root edit. A crate depends on a sibling by
@@ -111,11 +118,44 @@ gpc-render ──> gc-render ──> gc-showcase ──> gc-contract, gpui-kit
            └─> gc-gallery ─> gc-showcase
                           └─> gc-templates [views] ──> gpui-kit
                           └─> gc-terminal ──> gpui-kit, vt100
-gc-markdown ──> gpui-kit
+gc-markdown ──> gpui-kit, [extensions] blocks / properties / marks
+            ├─> [syntax] gc-syntax
+            └─> [diagrams] gc-diagram + engines, gc-diagram-model
+gc-diff ──> [ui] gpui-kit, [syntax] gc-syntax
+gc-syntax ──> syntect, [ui] gpui-kit
+gc-graph ──> gc-diagram-model, [ui] gpui-kit
+gc-canvas ──> gpui-kit, gc-diagram-model
+gc-excalidraw ──> gpui-kit, gc-diagram-model, gc-diagram (without engines)
+gc-diagram ──> gpui-kit, gc-diagram-model
 gpc-gallery (bin of gc-gallery)
 ```
 
 `gc-render` and `gc-gallery` never depend on each other.
+
+`gc_markdown::diagrams::render` takes a stable element ID and a Markdown document. Mermaid,
+SVG, display math, Vega-Lite, DOT, D2, PlantUML, draw.io, JSON Canvas and Excalidraw are
+rendered locally. Pending or rejected diagrams stay readable as source. For a single block,
+pass its body to `gc_diagram::render` on a worker, or `gc_diagram::to_svg` for the SVG before
+rasterization. The host resolves attachments and evaluates queries; the renderer neither
+opens vaults nor follows file references. Hosts distributing the drawing fonts and algorithms
+can display `gc_diagram::excalidraw::LICENSES`.
+
+Use `default-features = false` for plain `gc-markdown` (including selectable prose and chat
+messages). Add `extensions` for containers, mark colouring and property views without imposing
+a YAML dialect. Add `syntax` for code highlighting on page and diagram views, `diagrams` for
+background rendering. `gc-diff` and `gc-graph` without default features, and `gc-syntax`
+without `ui`, work without GPUI. `gc-diff/syntax` adds syntax-coloured code comparisons.
+Applications choose what to open or save; the libraries never require a vault, identity or server.
+
+Standalone desktop examples:
+
+```sh
+cargo run --locked -p gc-markdown --features diagrams,syntax --example diagrams
+cargo run --locked -p gc-diff --features syntax --example compare
+cargo run --locked -p gc-graph --example network
+cargo run --locked -p gc-canvas --example board
+cargo run --locked -p gc-excalidraw --example drawing
+```
 
 ## 5. Slices
 

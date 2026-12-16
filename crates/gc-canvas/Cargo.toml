@@ -1,0 +1,15 @@
+[package]
+name = "gc-canvas"
+description = "Interactive JSON Canvas geometry, gestures and painting for GPUI Kit."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository = "https://github.com/reoring/gpui-components"
+publish = false
+
+[dependencies]
+gc-diagram-model = { workspace = true, features = ["scenes"] }
+gpui-kit.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

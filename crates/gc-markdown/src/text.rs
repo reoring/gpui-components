@@ -26,7 +26,8 @@ pub fn sync_code_block_size(font_size: f32, ui_scale: f32, cx: &mut App) {
     }
 }
 
-type CodeHighlighter = Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync>;
+pub(crate) type CodeHighlighter =
+    Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync>;
 
 /// Markdown text views styled for a page, even when its theme differs from the active theme.
 /// Build once per theme and reuse across frames. The returned Base [`TextView`] accepts the
@@ -42,7 +43,10 @@ impl Markdown {
     pub fn new(theme: &Theme) -> Self {
         Self {
             style: text_view_style(theme),
+            #[cfg(not(feature = "syntax"))]
             code_highlighter: None,
+            #[cfg(feature = "syntax")]
+            code_highlighter: Some(syntax_highlighter(gc_syntax::Palette::from_theme(theme))),
         }
     }
 
@@ -87,6 +91,11 @@ impl Markdown {
             None => style,
         }
     }
+}
+
+#[cfg(feature = "syntax")]
+pub(crate) fn syntax_highlighter(palette: gc_syntax::Palette) -> CodeHighlighter {
+    Arc::new(move |block| palette.highlight(block))
 }
 
 /// Match `gpui-component`'s private `base_text_view_style`, but fill table bodies with this
