@@ -279,12 +279,39 @@ fn raster_size((width, height): (f32, f32)) -> (i32, i32) {
 fn mermaid_svg(source: &str, colors: Colors) -> Option<String> {
     const MAX_MERMAID_NODES: usize = 300;
     const MAX_MERMAID_EDGES: usize = 600;
-    use mermaid_rs_renderer::{LayoutConfig, compute_layout, parse_mermaid_strict, render_svg};
+    use mermaid_rs_renderer::{
+        LayoutConfig, ParseError, compute_layout, parse_mermaid, parse_mermaid_strict, render_svg,
+        validator,
+    };
 
     if source.len() > MAX_MERMAID_BYTES {
         return None;
     }
-    let parsed = parse_mermaid_strict(source).ok()?;
+    let parsed = match parse_mermaid_strict(source) {
+        Ok(parsed) => parsed,
+        Err(ParseError::UnexpectedToken {
+            found, expected, ..
+        }) if expected == "node identifier"
+            && found.starts_with("<<")
+            && found.ends_with(">>")
+            && found.len() > 4 =>
+        {
+            // 0.3.1 mistakes leading stereotypes for arrows. Revalidate every other
+            // line, then parse the original so class labels keep their stereotypes.
+            let mut masked = String::with_capacity(source.len());
+            for line in source.split_inclusive('\n') {
+                let trimmed = line.trim_start();
+                if trimmed.starts_with("<<") && trimmed.contains(">>") {
+                    masked.push('\n');
+                } else {
+                    masked.push_str(line);
+                }
+            }
+            validator::validate(&masked).ok()?;
+            parse_mermaid(source).ok()?
+        }
+        Err(_) => return None,
+    };
     let graph = &parsed.graph;
     if graph.nodes.len() > MAX_MERMAID_NODES || graph.edges.len() > MAX_MERMAID_EDGES {
         return None;
@@ -1032,6 +1059,63 @@ mod tests {
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="4000" height="100"><rect width="4000" height="100" fill="var(--fg)"/></svg>"#;
         let image = render(DiagramKind::Svg, svg, LIGHT, &renderer()).unwrap();
         assert_eq!(dimensions(&image), (2048, 51));
+    }
+
+    #[test]
+    #[cfg(feature = "engines")]
+    fn mermaid_class_bodies_keep_stereotypes_in_the_rendered_svg() {
+        let source = "classDiagram
+  class Schedule {
+    <<value>>
+    +makespan number
+  }
+  class Scheduler {
+    <<interface>>
+    +schedule() Schedule
+  }
+  Scheduler ..> Schedule";
+        let svg = to_svg(DiagramKind::Mermaid, source, LIGHT).unwrap();
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        for label in ["<<interface>>", "<<value>>"] {
+            assert!(
+                doc.descendants().any(|node| node.text() == Some(label)),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "engines")]
+    fn mermaid_stereotypes_do_not_hide_other_errors() {
+        for source in [
+            "classDiagram\n  class A {\n    <<value>>\n  }\n  --> A\n",
+            "classDiagram\n  class A\n  --> A\n  <<interface>> A\n",
+            "classDiagram\n  class A\n  <<interface>> A\n  click A \"unclosed\n",
+            "classDiagram\n  class A {\n    <<interface\n  }\n",
+            "classDiagram\n  class A {\n    <<>>\n  }\n",
+            "classDiagram\n  class A\n  --> A\n",
+        ] {
+            assert!(
+                to_svg(DiagramKind::Mermaid, source, LIGHT).is_none(),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "engines")]
+    fn mermaid_class_and_state_annotations_render() {
+        for source in [
+            "classDiagram\n  class Shape {\n    <<interface>>\n    +area() number\n  }\n",
+            "classDiagram\n  class Shape\n  <<interface>> Shape\n",
+            "classDiagram\n  class Shape {\n    +area() number\n  }\n",
+            "stateDiagram-v2\n  state c <<choice>>\n  [*] --> c\n",
+        ] {
+            assert!(
+                render(DiagramKind::Mermaid, source, LIGHT, &renderer()).is_some(),
+                "{source}"
+            );
+        }
     }
 
     #[test]
