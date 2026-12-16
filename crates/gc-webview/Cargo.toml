@@ -1,0 +1,28 @@
+[package]
+name = "gc-webview"
+description = "Native, permission-scoped HTML documents inside GPUI Kit windows."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository = "https://github.com/reoring/gpui-components"
+publish = false
+
+[features]
+# Keep GTK/WebKit out of headless builds. Requires GTK 3 with X11 and WebKitGTK 4.1.
+webkitgtk = ["dep:gtk", "dep:gdkx11", "dep:webkit2gtk", "dep:wry"]
+
+[dependencies]
+gpui-kit.workspace = true
+async-channel = "2.5"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+wry = { version = "=0.53.5", default-features = false, features = ["protocol", "drag-drop", "os-webview"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+gtk = { version = "0.18", optional = true }
+gdkx11 = { version = "0.18", optional = true }
+webkit2gtk = { version = "2.0", features = ["v2_40"], optional = true }
+wry = { version = "=0.53.5", default-features = false, features = ["protocol", "drag-drop", "linux-body"], optional = true }

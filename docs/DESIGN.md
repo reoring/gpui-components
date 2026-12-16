@@ -103,6 +103,7 @@ is requested from the primary.
 | `crates/gc-graph/**` | primary | Keyed graph layout, navigation and GPUI drawing. |
 | `crates/gc-canvas/**` | primary | Interactive JSON Canvas board. Hosts supply content, commands and persistence. |
 | `crates/gc-excalidraw/**` | primary | Interactive drawing surface. Hosts accept or reject proposed edits and handle forms. |
+| `crates/gc-webview/**` | primary | Native WebKit / WebView2 document surface with independent JavaScript and HTTPS resource permissions. |
 | `crates/gpc-render/**` | primary, at integration | `fn main() -> ExitCode { gc_render::main_with(gc_gallery::all) }` |
 
 `members = ["crates/*"]`, so a new crate needs no root edit. A crate depends on a sibling by
@@ -127,10 +128,20 @@ gc-graph ──> gc-diagram-model, [ui] gpui-kit
 gc-canvas ──> gpui-kit, gc-diagram-model
 gc-excalidraw ──> gpui-kit, gc-diagram-model, gc-diagram (without engines)
 gc-diagram ──> gpui-kit, gc-diagram-model
+gc-webview ──> gpui-kit, Wry (platform-specific)
 gpc-gallery (bin of gc-gallery)
 ```
 
 `gc-render` and `gc-gallery` never depend on each other.
+
+`gc-webview` takes the UTF-8 source of one document, not a filesystem path. Use `WebView::supported`
+before offering the view, store one `WebView` per window/document and place `element()` in a sized slot.
+Use `suspend()` and omit the slot while GPUI overlays cover it. Replace the instance to change permissions;
+the host must ask the user before enabling scripts or remote HTTPS resources. The default permits inline
+CSS, SVG and embedded images, not JavaScript or external loads. Neither permission enables navigation
+away from the document or provides a host filesystem bridge. Don't enable both for untrusted files.
+Backends: macOS 11+ WKWebView, Windows WebView2, or `--features webkitgtk` with GTK 3 / WebKitGTK 4.1
+on X11. Native Wayland windows require a host fallback.
 
 `gc_markdown::diagrams::render` takes a stable element ID and a Markdown document. Mermaid,
 SVG, display math, Vega-Lite, DOT, D2, PlantUML, draw.io, JSON Canvas and Excalidraw are
@@ -155,6 +166,7 @@ cargo run --locked -p gc-diff --features syntax --example compare
 cargo run --locked -p gc-graph --example network
 cargo run --locked -p gc-canvas --example board
 cargo run --locked -p gc-excalidraw --example drawing
+cargo run --locked -p gc-webview --example webview
 ```
 
 ## 5. Slices
