@@ -24,6 +24,11 @@ keep the site's HTML, fonts and icons. It runs
 `exec <command...>` runs a tool/binary in the remote checkout under the same lock, e.g.
 `scripts/remote.sh exec target/debug/gpc render smoke --out .remote/smoke.png --json`.
 
+`cargo run --locked -p gc-viewer` generates missing card previews in `out/web/assets/thumbs/`
+in the background on startup and when switching theme or mode. It builds `gpc-render` if absent.
+Use Python 3 with Pillow or install `uv` to fetch Pillow automatically. No wasm build is needed.
+`--thumbnails <dir>` uses an existing directory without writing to it.
+
 `build-web.sh` builds through `scripts/cargo.sh` (the wasm, `gpc-render` and `gpc`, one package
 per cargo call: building two in one call resolves a different dependency graph and compiles
 `syn` again), reads the theme list from `gpc theme --json`, then renders the first showcase of

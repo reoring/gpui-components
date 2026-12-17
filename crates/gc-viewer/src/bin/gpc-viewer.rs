@@ -7,7 +7,7 @@
 //!
 //! Card previews are the PNGs `scripts/build-web.sh` renders into `out/web/assets/thumbs/`. By
 //! default the binary looks there in the checkout it was built in (`target/<profile>/` is two
-//! levels below it); without them each card says the preview is not built and names the file.
+//! levels below it) and generates missing previews in the background.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -75,14 +75,7 @@ fn run(cli: Cli) -> Result<(), GpcError> {
         println!("{manifest}");
         return Ok(());
     }
-    let thumbnails = cli.thumbnails.unwrap_or_else(default_thumbnails);
-    if !thumbnails.is_dir() {
-        eprintln!(
-            "gpc-viewer: no card previews in {} (scripts/build-web.sh renders them); cards say so",
-            thumbnails.display()
-        );
-    }
-    open(cli.theme, thumbnails)
+    open(cli.theme, cli.thumbnails)
 }
 
 /// `out/web/assets/thumbs` of the checkout whose `target/<profile>/` holds this binary, or of
@@ -98,7 +91,7 @@ fn default_thumbnails() -> PathBuf {
 /// Runs the windowed app until the window closes. Host duties as `gc-showcase` documents them:
 /// register the font bundle, init the Kit, select the theme mode (the viewer applies the
 /// default theme in it), open the window, and wrap the viewer in the Kit's `Root`.
-fn open(theme: ThemeArg, thumbnails: PathBuf) -> Result<(), GpcError> {
+fn open(theme: ThemeArg, thumbnails: Option<PathBuf>) -> Result<(), GpcError> {
     let failure: Rc<RefCell<Option<GpcError>>> = Rc::default();
     let failed = failure.clone();
     gpui_kit::application()
@@ -144,7 +137,10 @@ fn open(theme: ThemeArg, thumbnails: PathBuf) -> Result<(), GpcError> {
                 ))
             } else {
                 cx.open_window(options, |window, cx| {
-                    let thumbnails = Thumbnails::Directory(thumbnails.clone());
+                    let thumbnails = match &thumbnails {
+                        Some(path) => Thumbnails::Directory(path.clone()),
+                        None => Thumbnails::Managed(default_thumbnails()),
+                    };
                     let viewer = cx.new(|cx| {
                         Viewer::new(
                             gc_gallery::all,
@@ -202,7 +198,7 @@ fn describe() -> CommandManifest {
                 kind: OptionType::String,
                 choices: Vec::new(),
                 default: None,
-                description: "Directory of the card previews scripts/build-web.sh renders; defaults to out/web/assets/thumbs of the checkout.".to_owned(),
+                description: "Use existing previews in this directory instead of automatically generating missing previews in out/web/assets/thumbs.".to_owned(),
             },
         ],
         json: false,

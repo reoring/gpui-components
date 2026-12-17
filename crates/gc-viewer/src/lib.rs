@@ -94,6 +94,8 @@ enum Page {
 pub struct Viewer {
     library: Rc<Library>,
     thumbnails: Thumbnails,
+    #[cfg(not(target_arch = "wasm32"))]
+    pending_previews: std::collections::HashSet<String>,
     /// The themes the window can be shown in, the default first.
     looks: Rc<Vec<Look>>,
     /// Index into `looks` of the applied theme; `None` only when no theme is registered and the
@@ -177,6 +179,8 @@ impl Viewer {
         let mut viewer = Self {
             library,
             thumbnails,
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_previews: Default::default(),
             looks,
             theme: None,
             page: Page::Components,
@@ -210,6 +214,8 @@ impl Viewer {
         // `apply_theme` needs.
         if gc_showcase::apply_theme(&self.looks[ix].doc.source, mode, Some(window), cx).is_ok() {
             self.theme = Some(ix);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.prepare_previews(cx);
         }
         cx.notify();
     }
@@ -289,6 +295,8 @@ impl Viewer {
             ThemeMode::Dark
         };
         Theme::change(mode, Some(window), cx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.prepare_previews(cx);
         cx.notify();
     }
 

@@ -630,6 +630,16 @@ impl Viewer {
         let Some(theme_id) = self.theme_id() else {
             return note("No theme registered".into(), None, cx).into_any_element();
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.pending_previews.is_empty()
+            && self.pending_previews.contains(&Thumbnails::file(
+                theme_id,
+                cover.id,
+                theme.is_dark(),
+            ))
+        {
+            return note("Generating preview…".into(), None, cx).into_any_element();
+        }
         match self
             .thumbnails
             .load(theme_id, cover.id, theme.is_dark(), window, cx)
