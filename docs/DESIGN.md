@@ -1959,3 +1959,31 @@ Branch text, geometry, IDs, hierarchy, connections, route, zoom and pan, not sel
   50/100/200%, contextual actions and disabled wire commands, prior v1 import, clipboard
   independence, invalid preset rejection, JSON restore, typed downstream values through
   a relay and layout undo/redo. No claim of minimum crossings, native Wayland or macOS proof.
+
+### 26.16 Build and trace a local workflow
+
+The example owns evaluation; the linked editor only knows about visual states. A run takes
+one immutable snapshot of the accepted document and widget values. It is a local data-flow
+evaluation, **not** a shell, condition language or external job executor. Branch sends its
+literal text to both named outputs, matching the live preview. Choice sends its preset as
+text, Number sends its gated number, Length counts Unicode scalar values, Log and Meter
+accept their corresponding input, a relay forwards it and groups are not executable.
+
+- `examples/flow/execution.rs` owns a deterministic ready frontier. On Run, evaluate roots
+  then their consumers in dependency order. Pace transfers so they are visible. Only wires
+  carrying a successfully computed value animate. Missing inputs and cycles have a visible
+  failure, not an endless spinner; unrelated paths still finish. Stop cancels the active run.
+  An edit, load, undo, reset or widget change invalidates the old trace. The run and its
+  clock are transient: never store them in a document, clipboard or history.
+- `examples/flow/library.rs` lists the same registered `CATALOG` as the picker. Filter it
+  by name; a drag carries the spec and starting revision. A valid pane drop reuses the
+  picker's placement and insertion transaction. Use the measured pane origin exactly once,
+  independent of the sidebar and current pan/zoom. Cancel outside, over the overview or
+  on a stale revision. A click provides a non-drag alternative.
+- `src/ui.rs` displays host-provided status and a traveling marker. `src/geometry.rs`
+  samples the painted path from source to target, including bends. Preserve selection,
+  reconnect and picking layers. The host drives redraw only during a run; idle, cancelled
+  and terminal traces do not schedule frames. The sidebar and trace are not new node kinds.
+- Verify real drag, filtering, single-step undo/redo, non-unit zoom, rejection and
+  cancellation. Exercise success, failure, stop and invalidation on the native surface,
+  and prove motion and quiescence by comparing the same wire in successive frames.

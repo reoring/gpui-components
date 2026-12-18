@@ -196,7 +196,19 @@ impl Payload {
     }
 }
 
+/// Local demonstration operations, independent of user-facing names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Operation {
+    Text,
+    Number,
+    Log,
+    Meter,
+    Length,
+    Relay,
+}
+
 pub struct Spec {
+    pub operation: Operation,
     pub name: &'static str,
     pub ports: &'static [Handle],
     pub labels: &'static [&'static str],
@@ -226,6 +238,7 @@ const fn output(socket: Socket, key: u32, offset: f32) -> Handle {
 }
 
 pub const BRANCH: Spec = Spec {
+    operation: Operation::Text,
     name: "Branch",
     ports: &[output(TEXT, 0, 0.62), output(TEXT, 1, 0.84)],
     labels: &["Yes", "No"],
@@ -235,6 +248,7 @@ pub const BRANCH: Spec = Spec {
     payload: Payload::Text("branch == main"),
 };
 pub const LOG: Spec = Spec {
+    operation: Operation::Log,
     name: "Log",
     ports: &[input(TEXT)],
     labels: &["Text"],
@@ -244,6 +258,7 @@ pub const LOG: Spec = Spec {
     payload: Payload::Empty,
 };
 const LENGTH: Spec = Spec {
+    operation: Operation::Length,
     name: "Length",
     ports: &[input(TEXT), output(NUMBER, 0, 0.7)],
     labels: &["Text", "Number"],
@@ -253,6 +268,7 @@ const LENGTH: Spec = Spec {
     payload: Payload::Empty,
 };
 const METER: Spec = Spec {
+    operation: Operation::Meter,
     name: "Meter",
     ports: &[input(NUMBER)],
     labels: &["Number"],
@@ -262,6 +278,7 @@ const METER: Spec = Spec {
     payload: Payload::Empty,
 };
 const NUMBER_SOURCE: Spec = Spec {
+    operation: Operation::Number,
     name: "Number",
     ports: &[output(NUMBER, 0, 0.62)],
     labels: &["Number"],
@@ -271,6 +288,7 @@ const NUMBER_SOURCE: Spec = Spec {
     payload: Payload::Number(40.),
 };
 const CHOICE: Spec = Spec {
+    operation: Operation::Text,
     name: "Choice",
     ports: &[output(TEXT, 0, 0.66)],
     labels: &["Text"],

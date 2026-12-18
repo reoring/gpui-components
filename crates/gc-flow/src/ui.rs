@@ -76,6 +76,14 @@ pub trait FlowHost: Sized + 'static {
         window: &mut Window,
         cx: &mut Context<Self>,
     );
+    /// Status supplied by a host that evaluates its graph.
+    fn node_status(&self, _: NodeId) -> crate::NodeStatus {
+        crate::NodeStatus::Idle
+    }
+    /// Progress along a committed path from source (0) to target (1).
+    fn wire_progress(&self, _: EdgeId) -> Option<f32> {
+        None
+    }
     /// Pin a loose end in world coordinates while the host offers compatible nodes.
     fn pending_wire(&self) -> Option<(crate::Wire, Vec2)> {
         None
