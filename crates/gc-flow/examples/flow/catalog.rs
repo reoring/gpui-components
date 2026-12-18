@@ -21,13 +21,17 @@ pub struct Draft {
 }
 
 impl Draft {
-    fn new(window: &mut Window, cx: &mut Context<Example>) -> Self {
-        let initial = SharedString::from("branch == main");
+    pub(super) fn new(
+        initial: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Example>,
+    ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(initial.clone()));
         let value = cx.new(|_| initial);
         let line = value.clone();
-        cx.subscribe(&input, move |_, input, event: &InputEvent, cx| {
+        cx.subscribe(&input, move |host, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                host.text_revision += 1;
                 let text = input.read(cx).value();
                 line.update(cx, |value, _| *value = text);
                 cx.notify();
@@ -35,6 +39,10 @@ impl Draft {
         })
         .detach();
         Self { input, value }
+    }
+
+    pub(super) fn text(&self, cx: &App) -> String {
+        self.value.read(cx).to_string()
     }
 }
 
@@ -44,8 +52,8 @@ pub struct Spec {
     pub labels: &'static [&'static str],
     pub render: NodeRenderer<Example>,
     pub size: Vec2,
-    min: Vec2,
-    editor: bool,
+    pub(super) min: Vec2,
+    pub(super) editor: bool,
 }
 
 const fn input(socket: Socket) -> Handle {
@@ -125,7 +133,9 @@ impl Spec {
             size: self.size,
             min_size: self.min,
             handles: self.ports.to_vec(),
-            data: self.editor.then(|| Draft::new(window, cx)),
+            data: self
+                .editor
+                .then(|| Draft::new("branch == main".into(), window, cx)),
         }
     }
 }
@@ -173,14 +183,24 @@ impl Example {
         }
     }
 
-    fn source(&self, node: NodeId) -> Option<Endpoint> {
-        self.flow
-            .incoming_single(Endpoint {
-                node,
-                role: Role::Target,
-                key: 0,
-            })
-            .map(|e| e.connection.source)
+    fn source(&self, mut node: NodeId) -> Option<Endpoint> {
+        // A cycle of relays has no producer. Do not recurse or allocate a visited set.
+        for _ in 0..self.flow.nodes().len() {
+            let from = self
+                .flow
+                .incoming_single(Endpoint {
+                    node,
+                    role: Role::Target,
+                    key: 0,
+                })?
+                .connection
+                .source;
+            if self.flow.node(from.node)?.shape != NodeShape::Reroute {
+                return Some(from);
+            }
+            node = from.node;
+        }
+        None
     }
 
     fn text(&self, from: Endpoint, cx: &App) -> Option<SharedString> {

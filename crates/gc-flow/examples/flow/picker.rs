@@ -125,6 +125,10 @@ impl Example {
             self.status = "Connection declined by host".into();
             return;
         }
+        let Some(next) = self.next_id.checked_add(1) else {
+            self.status = "No free identifiers".into();
+            return;
+        };
         let id = NodeId(self.next_id);
         let mut position = point - spec.size * 0.5;
         let mut attachment = None;
@@ -175,7 +179,7 @@ impl Example {
         let node = spec.create(id, origin, window, cx);
         match self.history.insert(&mut self.flow, base, node, attachment) {
             Ok(()) => {
-                self.next_id += 1;
+                self.next_id = next;
                 self.state.reconcile(&self.flow);
                 self.state.clear_selection();
                 self.status = if wire.is_some() {

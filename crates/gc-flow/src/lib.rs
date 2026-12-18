@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 mod core;
 mod geometry;
 mod history;
+mod structure;
+mod transfer;
 pub use geometry::fit_transform;
 pub use history::History;
 
@@ -85,6 +87,22 @@ pub struct Node<N> {
     pub data: N,
 }
 
+impl<N> Node<N> {
+    pub fn map_data<T>(self, f: impl FnOnce(N) -> T) -> Node<T> {
+        Node {
+            shape: self.shape,
+            id: self.id,
+            kind: self.kind,
+            parent: self.parent,
+            position: self.position,
+            size: self.size,
+            min_size: self.min_size,
+            handles: self.handles,
+            data: f(self.data),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Connection {
     pub source: Endpoint,
@@ -120,7 +138,10 @@ impl<N, E> Change<N, E> {
     pub fn new(base: Revision) -> Self {
         Self {
             base,
-            add: Fragment { nodes: Vec::new(), edges: Vec::new() },
+            add: Fragment {
+                nodes: Vec::new(),
+                edges: Vec::new(),
+            },
             remove_nodes: Vec::new(),
             remove_edges: Vec::new(),
             reparent: Vec::new(),

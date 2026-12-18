@@ -1571,7 +1571,7 @@ keys inside the terminal, and a binding the Kit adds later would take a key from
 Goal: an application can put a real Kit input inside a node, connect one of its outputs to
 another node, and accept or refuse that edit. Moving or zooming the view must not change what
 the graph means. The reference is [xyflow/system at a50bf03](https://github.com/xyflow/xyflow/tree/a50bf035631cc993177a5d93745363433bba71ab/packages/system/src)
-(`@xyflow/system` 1.0.2), not a browser running React Flow. See §26.7, §26.9 and §26.11 for verified scope.
+(`@xyflow/system` 1.0.2), not a browser running React Flow. Verified increments: §26.7, §26.9, §26.11 and §26.13.
 
 ### 26.1 Domain and ownership
 
@@ -1881,3 +1881,31 @@ recursion and stops on a cycle. Cards retain the existing host renderer contract
   for fragments and versioned data, `ui.rs` for presentation and picking. The example
   integrates the commands, shortcuts and storage. Test nested transforms, typed relay
   insertion, undo/redo, invalid paste/load, draft independence and a real file round-trip.
+
+### 26.13 As built: reroutes, groups, clipboard and files
+
+In the `flow` example, double-click a wire or select it and press **Reroute**. Drag the
+pill between its two sockets. Shift-select sibling nodes and press **Group** (Ctrl/Cmd+G).
+Drag the frame by its header. **Ungroup** (Ctrl/Cmd+Shift+G) promotes the direct children
+in place. Delete still removes the entire selected subtree. Copy and paste operate on the
+system clipboard; Ctrl/Cmd+C and Ctrl/Cmd+V in an input still edit text. A pasted selection
+gets new IDs and separate input entities. The offset advances by 32 logical pixels per
+paste, cycling after six. Sockets paint with their node so a pasted card covers older sockets.
+
+Run `cargo run --locked -p gc-flow --example flow -- branches.json` to choose the file
+(default `flow.json` in the working directory). **Save JSON** (Ctrl/Cmd+S) and **Load JSON**
+(Ctrl/Cmd+O) use that file. Load an existing file before saving over it. The example checks
+for changes since the last read or save and writes via a same-directory temporary file.
+This is not a multi-writer lock. The host limits files and clipboard input to 8 MiB.
+`gc-flow-document` and `gc-flow-clipboard` are different v1 formats. The graph file restores
+Branch text, geometry, IDs, hierarchy, connections, route, zoom and pan, not selection or undo.
+
+- `scripts/cargo.sh test -p gc-flow` with and without default features: 50 passed per build.
+  `scripts/cargo.sh test -p gc-flow --example flow`: one file-protection test passed.
+  `rustfmt --check` and the example build passed.
+- Linux/Xvfb: inserted, moved and undid a relay at 50/100/200%. Exercised nested groups,
+  grouping and ungrouping without shifting children, internal wire picking, clipboard ID
+  remapping, independent drafts over overlapping nodes, and paste undo/redo. A malformed file
+  left the graph intact; an external change blocked saving. Saving two groups, resetting,
+  loading, then saving again gave equal parsed JSON and identical unselected canvas pixels.
+  Other native platforms and concurrent file writers were not tested.

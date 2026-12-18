@@ -1,17 +1,22 @@
-//! `cargo run --locked -p gc-flow --example flow`
+//! `cargo run --locked -p gc-flow --example flow -- [path/to/flow.json]`
+//! Save and Load use the given file or `flow.json` in the current directory.
 //! Drag a socket onto the grid to create and wire a matching node in one edit.
 #![forbid(unsafe_code)]
 
 #[path = "flow/catalog.rs"]
 mod catalog;
+#[path = "flow/operations.rs"]
+mod operations;
 #[path = "flow/picker.rs"]
 mod picker;
+#[path = "flow/storage.rs"]
+mod storage;
 
 use catalog::{BRANCH, CATALOG, Draft, LOG, NUMBER, TEXT};
 use gc_flow::{
-    Attachment, Connection, Edge, EdgeId, EdgeRouter, Edit, EditRequest, Endpoint, Flow, FlowHost,
-    FlowState, Handle, History, Node, NodeId, NodeRegistry, Revision, Role, Route, Socket, Vec2,
-    Wire, flow_element,
+    Attachment, Change, Connection, Edge, EdgeId, EdgeRouter, Edit, EditRequest, Endpoint, Flow,
+    FlowHost, FlowState, Fragment, Handle, History, Node, NodeId, NodeRegistry, NodeShape,
+    Revision, Role, Route, Socket, Vec2, Viewport, Wire, flow_element,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
@@ -53,6 +58,9 @@ struct Example {
     flow: Document,
     registry: NodeRegistry<Self>,
     history: History<Option<Draft>, ()>,
+    file: storage::FileSlot,
+    text_revision: u64,
+    paste_count: u32,
     next_id: u64,
     picker: Option<Picker>,
     route: Route,
@@ -81,6 +89,10 @@ impl FlowHost for Example {
     fn focus_handle(&self) -> &FocusHandle {
         &self.focus
     }
+    fn reroute(&mut self, edge: EdgeId, world: Vec2, _: &mut Window, cx: &mut Context<Self>) {
+        self.status = message(self.split(edge, world));
+        cx.notify();
+    }
     fn pending_wire(&self) -> Option<(Wire, Vec2)> {
         self.picker.as_ref()?.pending_wire(self.flow.revision())
     }
@@ -100,6 +112,11 @@ impl FlowHost for Example {
             }
             Edit::Connect(_) | Edit::Reconnect { .. } | Edit::Disconnect(_) if self.locked => {
                 self.status = "Connection declined by host".into();
+                cx.notify();
+                return;
+            }
+            Edit::Connect(_) if self.next_id == u64::MAX => {
+                self.status = "No free identifiers".into();
                 cx.notify();
                 return;
             }
@@ -134,6 +151,13 @@ impl FlowHost for Example {
     }
 }
 
+fn message(result: Result<&'static str, String>) -> SharedString {
+    match result {
+        Ok(text) => text.into(),
+        Err(error) => error.into(),
+    }
+}
+
 fn pane_size(window: &Window) -> Vec2 {
     let size = window.viewport_size();
     Vec2::new(f32::from(size.width) - 48., f32::from(size.height) - 112.)
@@ -143,6 +167,13 @@ fn pane_size(window: &Window) -> Vec2 {
 enum Action {
     Add,
     Remove,
+    Reroute,
+    Group,
+    Ungroup,
+    Copy,
+    Paste,
+    Save,
+    Load,
     Undo,
     Redo,
     Fit,
@@ -168,6 +199,14 @@ impl Example {
                 if let Some(edit) = self.state.delete_selection(&self.flow) {
                     self.request(edit, window, cx)
                 }
+            }
+            Action::Reroute => self.status = message(self.split_selected()),
+            Action::Group => self.status = message(self.group()),
+            Action::Ungroup => self.status = message(self.ungroup()),
+            Action::Copy => self.status = message(self.copy(cx)),
+            Action::Paste => self.status = message(self.paste(window, cx)),
+            Action::Save | Action::Load => {
+                self.file_action(matches!(action, Action::Save), window, cx)
             }
             Action::Undo | Action::Redo => {
                 let undo = matches!(action, Action::Undo);
@@ -195,6 +234,8 @@ impl Example {
             }
             Action::Reset => {
                 self.flow = document(window, cx);
+                self.next_id = 3;
+                self.paste_count = 0;
                 self.history = History::new(HISTORY_LIMIT);
                 self.state = FlowState::default();
                 self.locked = false;
@@ -230,6 +271,16 @@ impl Example {
                 }
             }
             "y" if mods.control => Action::Redo,
+            "g" if mods.control || mods.platform => {
+                if mods.shift {
+                    Action::Ungroup
+                } else {
+                    Action::Group
+                }
+            }
+            "v" if mods.control || mods.platform => Action::Paste,
+            "s" if mods.control || mods.platform => Action::Save,
+            "o" if mods.control || mods.platform => Action::Load,
             "a" if mods.shift => Action::Add,
             "escape" => {
                 self.state.clear_selection();
@@ -244,61 +295,106 @@ impl Example {
     }
 }
 
-impl Render for Example {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut tools = h_flex()
-            .h(px(64.))
-            .gap_1()
-            .flex_shrink_0()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Flow"))
-            .child(
-                div()
-                    .flex_1()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("  {:.0}%", self.state.zoom() * 100.)),
-            );
+impl Example {
+    fn tools(&self, items: &[(&'static str, Action)], cx: &mut Context<Self>) -> Div {
         let has_selection =
             self.state.selected_edge().is_some() || !self.state.selection().is_empty();
-        for (label, action) in [
-            ("+ Add", Action::Add),
-            ("Delete", Action::Remove),
-            ("Undo", Action::Undo),
-            ("Redo", Action::Redo),
-            ("Straight", Action::Route(Route::Straight)),
-            ("Bézier", Action::Route(Route::Bezier)),
-            ("Step", Action::Route(Route::Step)),
-            ("Smooth step", Action::Route(Route::SmoothStep)),
-            ("Fit", Action::Fit),
-            ("50%", Action::Zoom(0.5)),
-            ("100%", Action::Zoom(1.)),
-            ("200%", Action::Zoom(2.)),
-            (if self.locked { "Unlock" } else { "Lock" }, Action::Lock),
-            ("Reset", Action::Reset),
-        ] {
+        let mut row = h_flex().gap_1().flex_shrink_0();
+        for &(label, action) in items {
             let disabled = match action {
                 Action::Undo => !self.history.can_undo(),
                 Action::Redo => !self.history.can_redo(),
                 Action::Remove => !has_selection,
+                Action::Copy => self.state.selection().is_empty(),
+                Action::Group => self.state.selection().len() < 2,
+                Action::Ungroup => self.selected_group().is_none(),
+                Action::Reroute => self.locked || self.state.selected_edge().is_none(),
+                Action::Save | Action::Load => self.file.busy,
                 _ => false,
             };
             let selected = matches!(action,Action::Route(r) if r==self.route)
                 || matches!(action, Action::Lock) && self.locked;
-            let button = Button::new(label)
-                .label(label)
-                .small()
-                .disabled(disabled)
-                .selected(selected)
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.run(action, window, cx)
-                }));
-            tools = tools.child(button);
+            row = row.child(
+                Button::new(label)
+                    .label(label)
+                    .small()
+                    .disabled(disabled)
+                    .selected(selected)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.run(action, window, cx)
+                    })),
+            );
         }
+        row
+    }
+}
+
+impl Render for Example {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let actions = self.tools(
+            &[
+                ("+ Add", Action::Add),
+                ("Delete", Action::Remove),
+                ("Undo", Action::Undo),
+                ("Redo", Action::Redo),
+                ("Copy", Action::Copy),
+                ("Paste", Action::Paste),
+                ("Group", Action::Group),
+                ("Ungroup", Action::Ungroup),
+                ("Reroute", Action::Reroute),
+            ],
+            cx,
+        );
+        let files = self.tools(
+            &[
+                ("Save JSON", Action::Save),
+                ("Load JSON", Action::Load),
+                (if self.locked { "Unlock" } else { "Lock" }, Action::Lock),
+                ("Reset", Action::Reset),
+            ],
+            cx,
+        );
+        let routes = self.tools(
+            &[
+                ("Straight", Action::Route(Route::Straight)),
+                ("Bézier", Action::Route(Route::Bezier)),
+                ("Step", Action::Route(Route::Step)),
+                ("Smooth step", Action::Route(Route::SmoothStep)),
+            ],
+            cx,
+        );
+        let zoom = self.tools(
+            &[
+                ("Fit", Action::Fit),
+                ("50%", Action::Zoom(0.5)),
+                ("100%", Action::Zoom(1.)),
+                ("200%", Action::Zoom(2.)),
+            ],
+            cx,
+        );
+        let tools = h_flex()
+            .h(px(64.))
+            .gap_3()
+            .flex_shrink_0()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Flow"))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("{:.0}%", self.state.zoom() * 100.)),
+            )
+            .child(actions)
+            .child(div().flex_1())
+            .child(files);
         let pane = flow_element(self, window, cx);
         let hint = if self.state.selected_edge().is_some() {
-            "Drag either end to rewire  ·  Delete to disconnect"
+            "Double-click wire to reroute"
+        } else if self.selected_group().is_some() {
+            "Ctrl+Shift+G to ungroup"
+        } else if self.state.selection().len() >= 2 {
+            "Ctrl+G to group"
         } else {
-            "Drop a wire on the grid to add a node  ·  Shift + drag to select  ·  Esc to cancel"
+            "Shift-drag to select"
         };
         let nodes = self.flow.nodes().len();
         let wires = self.flow.edges().len();
@@ -314,6 +410,17 @@ impl Render for Example {
             .text_color(cx.theme().foreground)
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
+            .capture_action(
+                cx.listener(|this, _: &gpui_kit::base::input::Copy, window, cx| {
+                    if this.focus.is_focused(window)
+                        && this.picker.is_none()
+                        && !this.state.active()
+                    {
+                        this.run(Action::Copy, window, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .child(tools)
             .child(
                 div()
@@ -333,9 +440,20 @@ impl Render for Example {
                     .gap_3()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(div().flex_1().truncate().child(hint))
-                    .child(self.status.clone())
-                    .child(summary),
+                    .child(routes)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(if self.status == "Ready" {
+                                SharedString::from(hint)
+                            } else {
+                                self.status.clone()
+                            }),
+                    )
+                    .child(summary)
+                    .child(zoom),
             )
     }
 }
@@ -374,6 +492,14 @@ fn main() {
                     route: Route::Bezier,
                     flow: document(window, cx),
                     history: History::new(HISTORY_LIMIT),
+                    file: storage::FileSlot::new(
+                        std::env::args_os()
+                            .nth(1)
+                            .map(Into::into)
+                            .unwrap_or_else(|| "flow.json".into()),
+                    ),
+                    text_revision: 0,
+                    paste_count: 0,
                     next_id: 3,
                     picker: None,
                     state: FlowState::default(),

@@ -1,6 +1,7 @@
-//! Native GPUI Kit surface for a [`Flow`]: registered node bodies in projected cards, selection,
-//! resize grips, typed sockets, routed and pickable wires, a selection rectangle, an overview
-//! map and a dot grid, clipped to a pane that fills its parent.
+//! Native GPUI Kit surface for a [`Flow`]: registered node bodies in projected cards, group
+//! frames, typed relay pills, selection, resize grips, typed sockets, routed and pickable
+//! wires, a selection rectangle, an overview map and a dot grid, clipped to a pane that fills
+//! its parent. Group frames paint behind wires; only their header band and grip take presses.
 //!
 //! Every frame registers fresh listeners. They read the host's state and the pane bounds
 //! captured in this frame's prepaint at event time, so no listener keeps a stale document,
@@ -11,16 +12,16 @@ use std::{cell::Cell, rc::Rc};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, BorderStyle, Bounds, BoxShadow, ContentMask, CursorStyle, DispatchPhase, Entity,
-    FocusHandle, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PathBuilder, Pixels, Point, ScrollDelta, ScrollEvent, Window, canvas, div, fill, hsla, point,
-    px, quad, size,
+    App, BorderStyle, Bounds, BoxShadow, ContentMask, Corners, CursorStyle, DispatchPhase, Div,
+    Entity, FocusHandle, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PathBuilder, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Window,
+    canvas, div, fill, hsla, point, px, quad, size,
 };
 
 use crate::{
     Connection, Edge, EdgeId, EdgePath, EdgeRouter, Edit, EditRequest, Endpoint, Flow, FlowState,
-    HANDLE_RADIUS, HEADER_HEIGHT, MiniMap, NodeRegistry, Press, Preview, Rect, Role, Segment,
-    Socket, Vec2,
+    HANDLE_RADIUS, HEADER_HEIGHT, MiniMap, Node, NodeId, NodeRegistry, NodeShape, Press, Preview,
+    Rect, Role, Segment, Socket, Vec2,
 };
 
 /// Grid pitch in world units, doubled until dots are at least `MIN_GAP` logical px apart.
@@ -34,6 +35,12 @@ const PICK: f32 = 7.;
 /// Half the square that accepts a socket press, in logical px. The visible dot stays
 /// `HANDLE_RADIUS`.
 const SOCKET_HIT: f32 = 10.;
+/// A relay's socket targets reach this far into its pill, in logical px; the rest of the
+/// pill is its grab area, at least `RELAY_GRAB` logical px tall at any zoom.
+const RELAY_INSET: f32 = 3.;
+const RELAY_GRAB: f32 = 20.;
+/// A relay's socket dot radius in logical px, smaller than a card's so the pill stays visible.
+const RELAY_DOT: f32 = 4.5;
 
 /// Implement on the view that owns one document and one view of it.
 pub trait FlowHost: Sized + 'static {
@@ -53,6 +60,9 @@ pub trait FlowHost: Sized + 'static {
     fn focus_handle(&self) -> &FocusHandle;
     /// The colour of a data type: its sockets, the wires it carries and a live preview.
     fn socket_color(&self, socket: Socket, cx: &App) -> Hsla;
+    /// A double-click on a wire at a world point, instead of selecting it. Split it with a
+    /// relay or ignore it.
+    fn reroute(&mut self, edge: EdgeId, world: Vec2, window: &mut Window, cx: &mut Context<Self>);
     /// Pin a loose end in world coordinates while the host offers compatible nodes.
     fn pending_wire(&self) -> Option<(crate::Wire, Vec2)> {
         None
@@ -71,6 +81,10 @@ struct Look {
     edge: Hsla,
     accent: Hsla,
     danger: Hsla,
+    group: Hsla,
+    group_header: Hsla,
+    group_chosen: Hsla,
+    group_border: Hsla,
     shade: f32,
 }
 
@@ -79,6 +93,7 @@ impl Look {
         let theme = cx.theme();
         let dark = theme.is_dark();
         let header = theme.background.blend(theme.muted.opacity(0.6));
+        let tint = |light: f32, deep: f32| theme.primary.opacity(if dark { deep } else { light });
         Self {
             pane: theme.background.blend(theme.muted.opacity(0.45)),
             card: theme.background,
@@ -92,6 +107,10 @@ impl Look {
             edge: theme.muted_foreground.opacity(0.7),
             accent: theme.primary,
             danger: theme.danger,
+            group: tint(0.04, 0.06),
+            group_header: tint(0.08, 0.12),
+            group_chosen: tint(0.14, 0.2),
+            group_border: tint(0.24, 0.32),
             shade: if dark { 0.4 } else { 0.08 },
         }
     }
@@ -111,6 +130,122 @@ fn extent(bounds: Bounds<Pixels>) -> Vec2 {
 
 fn inside(rect: Rect, at: Vec2) -> bool {
     rect.contains(Rect { min: at, max: at })
+}
+
+/// The pane-local area that accepts a socket press. A relay's targets lie outward from its
+/// pill so the pill's middle stays grabbable when it is small.
+fn socket_hit(shape: NodeShape, role: Role, c: Vec2) -> Rect {
+    let (left, right) = match (shape, role) {
+        (NodeShape::Reroute, Role::Target) => {
+            (c.x - 2. * SOCKET_HIT + RELAY_INSET, c.x + RELAY_INSET)
+        }
+        (NodeShape::Reroute, Role::Source) => {
+            (c.x - RELAY_INSET, c.x + 2. * SOCKET_HIT - RELAY_INSET)
+        }
+        _ => (c.x - SOCKET_HIT, c.x + SOCKET_HIT),
+    };
+    Rect {
+        min: Vec2::new(left, c.y - SOCKET_HIT),
+        max: Vec2::new(right, c.y + SOCKET_HIT),
+    }
+}
+
+/// A group's header band: the top `HEADER_HEIGHT` world units of its projected frame.
+fn group_header(at: Vec2, frame: Vec2, zoom: f32) -> Rect {
+    Rect {
+        min: at,
+        max: at + Vec2::new(frame.x, (HEADER_HEIGHT * zoom).min(frame.y)),
+    }
+}
+
+/// The lower-right resize target of a projected frame.
+fn corner_grip(at: Vec2, frame: Vec2, zoom: f32) -> Rect {
+    let max = at + frame;
+    let hit = (18. * zoom).clamp(12., 28.);
+    Rect {
+        min: max - Vec2::new(hit, hit),
+        max,
+    }
+}
+
+/// A relay's grab area: its pill between the socket targets, vertically centred and at
+/// least `RELAY_GRAB` logical px tall.
+fn relay_grab(at: Vec2, frame: Vec2) -> Rect {
+    let (mid, half) = (at.y + frame.y * 0.5, frame.y.max(RELAY_GRAB) * 0.5);
+    Rect {
+        min: Vec2::new(at.x + RELAY_INSET, mid - half),
+        max: Vec2::new(at.x + frame.x - RELAY_INSET, mid + half),
+    }
+}
+
+/// Whether a projected node takes a press at `p`. A group's interior does not, so the wires
+/// and pane beneath it stay pickable.
+fn occludes(shape: NodeShape, at: Vec2, frame: Vec2, zoom: f32, p: Vec2) -> bool {
+    match shape {
+        NodeShape::Card => inside(Rect::new(at, at + frame), p),
+        NodeShape::Group => {
+            inside(group_header(at, frame, zoom), p) || inside(corner_grip(at, frame, zoom), p)
+        }
+        NodeShape::Reroute => inside(relay_grab(at, frame), p),
+    }
+}
+
+/// Stack nested frames above their parent using the document's existing traversal.
+fn groups<N, E>(flow: &Flow<N, E>) -> impl Iterator<Item = &Node<N>> {
+    flow.parents_first()
+        .iter()
+        .filter_map(|&id| flow.node(id))
+        .filter(|node| node.shape == NodeShape::Group)
+}
+
+/// The lower-right resize grip for a card or group, positioned by the caller.
+fn grip<H: FlowHost>(
+    pane: &Pane,
+    id: NodeId,
+    selected: bool,
+    zoom: f32,
+    look: Look,
+    cx: &mut Context<H>,
+) -> Div {
+    let (mark, inset) = ((8. * zoom).clamp(6., 12.), (5. * zoom).clamp(3., 8.));
+    let accent = look.accent;
+    div()
+        .group("gc-flow-grip")
+        .cursor(CursorStyle::ResizeUpLeftDownRight)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(on_press(pane, move |_: &H, _, _: &MouseDownEvent| {
+                Some(Press::Resize(id))
+            })),
+        )
+        .child(
+            div()
+                .absolute()
+                .right(px(inset))
+                .bottom(px(inset))
+                .size(px(mark))
+                .border_r_2()
+                .border_b_2()
+                .border_color(if selected {
+                    accent.opacity(0.75)
+                } else {
+                    look.edge.opacity(0.55)
+                })
+                .group_hover("gc-flow-grip", move |style| style.border_color(accent)),
+        )
+}
+
+/// Select or Shift-toggle a node from its header, group band or relay pill.
+fn header_press<H: FlowHost>(
+    id: NodeId,
+) -> impl Fn(&H, Bounds<Pixels>, &MouseDownEvent) -> Option<Press> + 'static {
+    move |_: &H, _: Bounds<Pixels>, e: &MouseDownEvent| {
+        Some(if e.modifiers.shift {
+            Press::Toggle(id)
+        } else {
+            Press::Header(id)
+        })
+    }
 }
 
 /// The overview's pane-local frame for a pane of `size`.
@@ -187,17 +322,17 @@ fn pick<H: FlowHost>(host: &H, at: Vec2) -> Option<EdgeId> {
 }
 
 /// The wire a press on the bare pane would select, or `None` while the pointer is over a
-/// card, socket or the overview, which occlude the wires beneath them.
-fn hover_target<H: FlowHost>(host: &H, pane: Bounds<Pixels>, at: Vec2) -> Option<EdgeId> {
+/// card, relay, group header or grip, socket or the overview, which occlude the wires
+/// beneath them. A group's interior does not.
+fn hover_target<H: FlowHost>(host: &H, pane: Bounds<Pixels>, p: Vec2) -> Option<EdgeId> {
     let (flow, state) = host.flow();
-    if state.active() || inside(map_frame(extent(pane)), at) {
+    if state.active() || inside(map_frame(extent(pane)), p) {
         return None;
     }
     let zoom = state.zoom();
     for node in flow.nodes() {
-        let min = state.screen(state.position(flow, node));
-        let max = min + state.size(flow, node) * zoom;
-        if inside(Rect { min, max }, at) {
+        let at = state.screen(state.position(flow, node));
+        if occludes(node.shape, at, state.size(flow, node) * zoom, zoom, p) {
             return None;
         }
         for handle in &node.handles {
@@ -206,14 +341,13 @@ fn hover_target<H: FlowHost>(host: &H, pane: Bounds<Pixels>, at: Vec2) -> Option
                 role: handle.role,
                 key: handle.key,
             };
-            let near =
-                |c: Vec2| (c.x - at.x).abs() <= SOCKET_HIT && (c.y - at.y).abs() <= SOCKET_HIT;
+            let near = |c: Vec2| inside(socket_hit(node.shape, handle.role, c), p);
             if state.anchor(flow, ep).is_some_and(near) {
                 return None;
             }
         }
     }
-    pick(host, at)
+    pick(host, p)
 }
 
 /// A wire takes its source's type, or its target's when the source accepts any type.
@@ -293,6 +427,18 @@ pub fn flow_element<H: FlowHost>(
                     window.focus(host.focus_handle(), cx);
                     let shift = e.modifiers.shift;
                     let wire = if shift { None } else { pick(&*host, at) };
+                    // The first click selected the wire; the second offers to split it here.
+                    if let Some(edge) = wire
+                        && e.click_count == 2
+                    {
+                        let (_, state) = host.flow_mut();
+                        state.cancel();
+                        let world = state.world(at);
+                        cx.stop_propagation();
+                        host.reroute(edge, world, window, cx);
+                        cx.notify();
+                        return;
+                    }
                     let (flow, state) = host.flow_mut();
                     if wire.is_some() {
                         cx.stop_propagation();
@@ -396,136 +542,212 @@ pub fn flow_element<H: FlowHost>(
         .and_then(|id| flow.edge(id))
         .map(|edge| edge.connection);
     let detached = live.and_then(|(_, _, home)| home);
-    let r = HANDLE_RADIUS;
     // Legible at 50%: text and insets stop shrinking before the header does.
     let font = (13. * zoom).clamp(10., 22.);
-    let mut handles = Vec::new();
+    // A relay's socket targets reach `2 * SOCKET_HIT` outward from its sides.
+    let visible = |at: Vec2, frame: Vec2| {
+        let m = 2. * SOCKET_HIT;
+        at.x - m <= width
+            && at.y - m <= height
+            && at.x + frame.x + m >= 0.
+            && at.y + frame.y + m >= 0.
+    };
+    // Group frames are painted behind the wires; only their header band and grip are
+    // elements, beneath every card and relay so a child never loses a press to its group.
+    for node in groups(flow) {
+        let at = state.screen(state.position(flow, node));
+        let frame = state.size(flow, node) * zoom;
+        if !visible(at, frame) {
+            continue;
+        }
+        let (id, selected) = (node.id, state.selected(node.id));
+        let band = group_header(at, frame, zoom);
+        let grab = corner_grip(at, frame, zoom);
+        let font = (12. * zoom).clamp(10., 20.);
+        root = root
+            .child(
+                div()
+                    .id(("gc-flow-group", id.0))
+                    .absolute()
+                    .left(px(at.x))
+                    .top(px(at.y))
+                    .w(px(frame.x))
+                    .h(px(band.max.y - band.min.y))
+                    .flex()
+                    .items_center()
+                    .px(px((12. * zoom).max(7.)))
+                    .overflow_hidden()
+                    .text_color(if selected {
+                        look.accent
+                    } else {
+                        look.ink.opacity(0.72)
+                    })
+                    .cursor_grab()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(on_press(&pane, header_press::<H>(id))),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(font))
+                            .line_height(px(font * 1.25))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(SharedString::from(node.kind.clone())),
+                    ),
+            )
+            .child(
+                grip(&pane, id, selected, zoom, look, cx)
+                    .absolute()
+                    .left(px(grab.min.x))
+                    .top(px(grab.min.y))
+                    .size(px(grab.max.x - grab.min.x)),
+            );
+    }
+    // Paint sockets with their owner so a later card covers both graphics and hitboxes.
     for node in flow.nodes() {
         let at = state.screen(state.position(flow, node));
         let frame = state.size(flow, node) * zoom;
-        if at.x - SOCKET_HIT > width
-            || at.y - SOCKET_HIT > height
-            || at.x + frame.x + SOCKET_HIT < 0.
-            || at.y + frame.y + SOCKET_HIT < 0.
-        {
+        if node.shape == NodeShape::Group || !visible(at, frame) {
             continue;
         }
         let id = node.id;
         let selected = state.selected(id);
-        let content = host.registry().render(host, node, zoom, frame, window, cx);
-        let header = div()
-            .flex_none()
-            .h(px(HEADER_HEIGHT * zoom))
-            .flex()
-            .items_center()
-            .gap(px((8. * zoom).max(5.)))
-            .px(px((12. * zoom).max(7.)))
-            .rounded_t(px(10. * zoom - 1.))
-            .bg(if selected { look.chosen } else { look.header })
-            .border_b_1()
-            .border_color(look.border)
-            .cursor_grab()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(on_press(&pane, move |_: &H, _, e: &MouseDownEvent| {
-                    Some(if e.modifiers.shift {
-                        Press::Toggle(id)
-                    } else {
-                        Press::Header(id)
-                    })
-                })),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .size(px((8. * zoom).max(5.)))
-                    .rounded_full()
-                    .bg(look.accent),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(font))
-                    .line_height(px(font * 1.25))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(content.title),
-            );
-        let (hit, mark, inset) = (
-            (18. * zoom).clamp(12., 28.),
-            (8. * zoom).clamp(6., 12.),
-            (5. * zoom).clamp(3., 8.),
-        );
-        let accent = look.accent;
-        let grip = div()
-            .absolute()
-            .right_0()
-            .bottom_0()
-            .size(px(hit))
-            .group("gc-flow-grip")
-            .cursor(CursorStyle::ResizeUpLeftDownRight)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(on_press(&pane, move |_: &H, _, _: &MouseDownEvent| {
-                    Some(Press::Resize(id))
-                })),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .right(px(inset))
-                    .bottom(px(inset))
-                    .size(px(mark))
-                    .border_r_2()
-                    .border_b_2()
-                    .border_color(if selected {
-                        accent.opacity(0.75)
-                    } else {
-                        look.edge.opacity(0.55)
-                    })
-                    .group_hover("gc-flow-grip", move |style| style.border_color(accent)),
-            );
-        let mut shadows = vec![
-            BoxShadow::new(px(0.), px(zoom), hsla(0., 0., 0., look.shade))
-                .blur_radius(px(2. * zoom)),
-            BoxShadow::new(px(0.), px(6. * zoom), hsla(0., 0., 0., look.shade))
-                .blur_radius(px(16. * zoom)),
-        ];
-        if selected {
-            shadows.push(
-                BoxShadow::new(px(0.), px(0.), look.accent.opacity(0.3)).spread_radius(px(3.)),
-            );
-        }
-        root = root.child(
-            div()
-                .id(("gc-flow-node", id.0))
+        let r = if node.shape == NodeShape::Reroute {
+            RELAY_DOT
+        } else {
+            HANDLE_RADIUS
+        };
+        if node.shape == NodeShape::Reroute {
+            // A pill in its type's colour: no header, body or grip. The whole pill between
+            // its sockets moves and selects it.
+            let grab = relay_grab(at, frame);
+            let color = node
+                .handles
+                .first()
+                .map_or(look.edge, |h| host.socket_color(h.socket, cx));
+            let mut shadows = vec![
+                BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., look.shade)).blur_radius(px(3.)),
+            ];
+            if selected {
+                shadows.push(
+                    BoxShadow::new(px(0.), px(0.), look.accent.opacity(0.35)).spread_radius(px(3.)),
+                );
+            }
+            let pill = div()
                 .absolute()
-                .left(px(at.x))
-                .top(px(at.y))
+                .left(px(at.x - grab.min.x))
+                .top(px(at.y - grab.min.y))
                 .w(px(frame.x))
                 .h(px(frame.y))
+                .rounded_full()
+                .border_color(if selected { look.accent } else { color })
+                .bg(look.card.blend(color.opacity(0.28)))
+                .shadow(shadows);
+            root = root.child(
+                div()
+                    .id(("gc-flow-node", id.0))
+                    .occlude()
+                    .absolute()
+                    .left(px(grab.min.x))
+                    .top(px(grab.min.y))
+                    .w(px(grab.max.x - grab.min.x))
+                    .h(px(grab.max.y - grab.min.y))
+                    .cursor_grab()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(on_press(&pane, header_press::<H>(id))),
+                    )
+                    .child(if selected {
+                        pill.border_2()
+                    } else {
+                        pill.border_1()
+                    }),
+            );
+        } else {
+            let content = host.registry().render(host, node, zoom, frame, window, cx);
+            let header = div()
+                .flex_none()
+                .h(px(HEADER_HEIGHT * zoom))
                 .flex()
-                .flex_col()
-                .overflow_hidden()
-                .rounded(px(10. * zoom))
-                .border_1()
-                .border_color(if selected { look.accent } else { look.border })
-                .bg(look.card)
-                .text_color(look.ink)
-                .shadow(shadows)
-                // The body keeps its own input and focus; a bare press on the card never pans.
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(header)
+                .items_center()
+                .gap(px((8. * zoom).max(5.)))
+                .px(px((12. * zoom).max(7.)))
+                .rounded_t(px(10. * zoom - 1.))
+                .bg(if selected { look.chosen } else { look.header })
+                .border_b_1()
+                .border_color(look.border)
+                .cursor_grab()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(on_press(&pane, header_press::<H>(id))),
+                )
                 .child(
                     div()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_hidden()
-                        .child(content.body),
+                        .flex_none()
+                        .size(px((8. * zoom).max(5.)))
+                        .rounded_full()
+                        .bg(look.accent),
                 )
-                .child(grip),
-        );
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(font))
+                        .line_height(px(font * 1.25))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(content.title),
+                );
+            let hit = (18. * zoom).clamp(12., 28.);
+            let grip = grip(&pane, id, selected, zoom, look, cx)
+                .absolute()
+                .right_0()
+                .bottom_0()
+                .size(px(hit));
+            let mut shadows = vec![
+                BoxShadow::new(px(0.), px(zoom), hsla(0., 0., 0., look.shade))
+                    .blur_radius(px(2. * zoom)),
+                BoxShadow::new(px(0.), px(6. * zoom), hsla(0., 0., 0., look.shade))
+                    .blur_radius(px(16. * zoom)),
+            ];
+            if selected {
+                shadows.push(
+                    BoxShadow::new(px(0.), px(0.), look.accent.opacity(0.3)).spread_radius(px(3.)),
+                );
+            }
+            root = root.child(
+                div()
+                    .id(("gc-flow-node", id.0))
+                    .occlude()
+                    .absolute()
+                    .left(px(at.x))
+                    .top(px(at.y))
+                    .w(px(frame.x))
+                    .h(px(frame.y))
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .rounded(px(10. * zoom))
+                    .border_1()
+                    .border_color(if selected { look.accent } else { look.border })
+                    .bg(look.card)
+                    .text_color(look.ink)
+                    .shadow(shadows)
+                    // The body keeps its own input and focus; a bare press on the card never pans.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(header)
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(content.body),
+                    )
+                    .child(grip),
+            );
+        }
         for handle in &node.handles {
             let ep = Endpoint {
                 node: id,
@@ -588,15 +810,15 @@ pub fn flow_element<H: FlowHost>(
                     BoxShadow::new(px(0.), px(0.), tint).spread_radius(px(spread)),
                 ]);
             }
-            handles.push(
+            // The dot stays centred on its anchor even when the target is shifted outward.
+            let hit = socket_hit(node.shape, handle.role, c);
+            root = root.child(
                 div()
                     .absolute()
-                    .left(px(c.x - SOCKET_HIT))
-                    .top(px(c.y - SOCKET_HIT))
-                    .size(px(2. * SOCKET_HIT))
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                    .left(px(hit.min.x))
+                    .top(px(hit.min.y))
+                    .w(px(hit.max.x - hit.min.x))
+                    .h(px(hit.max.y - hit.min.y))
                     .opacity(alpha)
                     .group("gc-flow-socket")
                     .cursor(cursor)
@@ -610,11 +832,20 @@ pub fn flow_element<H: FlowHost>(
                             })
                         })),
                     )
-                    .child(dot),
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(c.x - SOCKET_HIT - hit.min.x))
+                            .top(px(c.y - SOCKET_HIT - hit.min.y))
+                            .size(px(2. * SOCKET_HIT))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(dot),
+                    ),
             );
         }
     }
-    root = root.children(handles);
     if let Some(Rect { min, max }) = state.marquee() {
         root = root.child(
             div()
@@ -681,6 +912,7 @@ fn paint<H: FlowHost>(
     let zoom = state.zoom();
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
         grid(state, bounds, look.dot, window);
+        group_frames(flow, state, bounds, look, window);
         let width = (1.75 * zoom).clamp(1.25, 4.5);
         let live = live(host).filter(|(p, ..)| p.start != p.end);
         // The moving wire is drawn by its preview; the selected wire is drawn on top.
@@ -821,15 +1053,33 @@ fn paint_overview<H: FlowHost>(
         pane.origin + point(px(p.x), px(p.y))
     };
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
-        for node in flow.nodes() {
+        let frame = |node: &Node<H::N>| {
             let min = state.position(flow, node);
-            let frame = Bounds::from_corners(at(min), at(min + state.size(flow, node)));
+            Bounds::from_corners(at(min), at(min + state.size(flow, node)))
+        };
+        // Groups as outlines beneath their contents, so children stay legible.
+        for node in groups(flow) {
+            let border = if state.selected(node.id) {
+                look.accent.opacity(0.85)
+            } else {
+                look.ink.opacity(0.3)
+            };
+            window.paint_quad(quad(
+                frame(node),
+                px(2.),
+                look.ink.opacity(0.05),
+                px(1.),
+                border,
+                BorderStyle::default(),
+            ));
+        }
+        for node in flow.nodes().iter().filter(|n| n.shape != NodeShape::Group) {
             let color = if state.selected(node.id) {
                 look.accent.opacity(0.85)
             } else {
                 look.ink.opacity(0.22)
             };
-            window.paint_quad(fill(frame, color).corner_radii(px(2.)));
+            window.paint_quad(fill(frame(node), color).corner_radii(px(2.)));
         }
         let visible =
             Bounds::from_corners(at(state.world(Vec2::ZERO)), at(state.world(extent(pane))));
@@ -842,6 +1092,62 @@ fn paint_overview<H: FlowHost>(
             BorderStyle::default(),
         ));
     });
+}
+
+/// Translucent group frames, outermost first, behind the wires: a tinted body, a header
+/// band and a border, accented when selected. Their elements only carry the title and grip.
+fn group_frames<N, E>(
+    flow: &Flow<N, E>,
+    state: &FlowState,
+    bounds: Bounds<Pixels>,
+    look: Look,
+    window: &mut Window,
+) {
+    let zoom = state.zoom();
+    let pane = extent(bounds);
+    let radius = (10. * zoom).clamp(4., 14.);
+    for node in groups(flow) {
+        let at = state.screen(state.position(flow, node));
+        let frame = state.size(flow, node) * zoom;
+        if at.x > pane.x || at.y > pane.y || at.x + frame.x < 0. || at.y + frame.y < 0. {
+            continue;
+        }
+        let selected = state.selected(node.id);
+        let rect = Bounds::new(
+            bounds.origin + point(px(at.x), px(at.y)),
+            size(px(frame.x), px(frame.y)),
+        );
+        window.paint_quad(fill(rect, look.group).corner_radii(px(radius)));
+        let band = group_header(at, frame, zoom);
+        let band = Bounds::new(
+            rect.origin,
+            size(rect.size.width, px(band.max.y - band.min.y)),
+        );
+        let top = Corners {
+            top_left: px(radius),
+            top_right: px(radius),
+            bottom_right: px(0.),
+            bottom_left: px(0.),
+        };
+        let tint = if selected {
+            look.group_chosen
+        } else {
+            look.group_header
+        };
+        window.paint_quad(fill(band, tint).corner_radii(top));
+        window.paint_quad(quad(
+            rect,
+            px(radius),
+            hsla(0., 0., 0., 0.),
+            px(if selected { 1.5 } else { 1. }),
+            if selected {
+                look.accent
+            } else {
+                look.group_border
+            },
+            BorderStyle::default(),
+        ));
+    }
 }
 
 fn grid(state: &FlowState, bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {

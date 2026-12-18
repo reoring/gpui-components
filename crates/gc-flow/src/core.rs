@@ -8,8 +8,8 @@ use crate::{
     MiniMap, Node, NodeId, Press, Preview, Rect, Revision, Role, Vec2, Wire, fit_transform,
 };
 
-const MIN_ZOOM: f32 = 0.5;
-const MAX_ZOOM: f32 = 2.;
+pub(crate) const MIN_ZOOM: f32 = 0.5;
+pub(crate) const MAX_ZOOM: f32 = 2.;
 
 impl Revision {
     // Replacing a document must invalidate requests even when all IDs are reused.
@@ -48,7 +48,7 @@ pub enum FlowError {
     StaleRevision,
 }
 
-fn finite(p: Vec2) -> bool {
+pub(crate) fn finite(p: Vec2) -> bool {
     p.x.is_finite() && p.y.is_finite()
 }
 
@@ -127,6 +127,25 @@ impl<N, E> Flow<N, E> {
         {
             return Err(FlowError::InvalidGeometry(node.id));
         }
+        match node.shape {
+            crate::NodeShape::Group if !node.handles.is_empty() => {
+                return Err(FlowError::InvalidStructure);
+            }
+            crate::NodeShape::Reroute => {
+                let [a, b] = node.handles.as_slice() else {
+                    return Err(FlowError::InvalidStructure);
+                };
+                if a.role == b.role
+                    || a.socket != b.socket
+                    || [a, b].iter().any(|h| {
+                        h.key != 0 || h.offset != 0.5 || (h.role == Role::Target && !h.single)
+                    })
+                {
+                    return Err(FlowError::InvalidStructure);
+                }
+            }
+            _ => {}
+        }
         for (j, handle) in node.handles.iter().enumerate() {
             let ep = endpoint(node.id, handle);
             if !(0.0..=1.0).contains(&handle.offset) {
@@ -195,6 +214,15 @@ impl<N, E> Flow<N, E> {
 
     pub fn edges(&self) -> &[Edge<E>] {
         &self.edges
+    }
+
+    /// Accepted position, independent of any view's drag preview.
+    pub fn world_position(&self, id: NodeId) -> Option<Vec2> {
+        self.node_index.get(&id).map(|location| location.world)
+    }
+
+    pub(crate) fn parents_first(&self) -> &[NodeId] {
+        &self.parents_first
     }
 
     pub fn revision(&self) -> Revision {
@@ -610,6 +638,16 @@ impl FlowState {
         self.selected_edge
     }
 
+    pub fn select_nodes<N, E>(&mut self, flow: &Flow<N, E>, ids: impl IntoIterator<Item = NodeId>) {
+        self.cancel();
+        self.clear_selection();
+        self.document = Some(flow.document);
+        self.selection.extend(
+            ids.into_iter()
+                .filter(|id| flow.node_index.contains_key(id)),
+        );
+    }
+
     pub fn clear_selection(&mut self) {
         self.selection.clear();
         self.selected_edge = None;
@@ -831,14 +869,14 @@ impl FlowState {
         let mut nearest = None;
         let mut radius = HANDLE_RADIUS * 2.;
         for node in flow.nodes.iter().rev() {
+            if node.shape == crate::NodeShape::Group {
+                continue;
+            }
             let min = self.position(flow, node);
             let frame = Rect {
                 min,
                 max: min + node.size,
             };
-            if body.is_none() && frame.contains(point) {
-                body = Some(node);
-            }
             for handle in node.handles.iter().rev() {
                 let center = self.screen(self.world_center(flow, node, handle));
                 let distance = (local - center).length();
@@ -850,6 +888,11 @@ impl FlowState {
                     nearest = Some(endpoint(node.id, handle));
                     radius = distance;
                 }
+            }
+            // The frontmost body occludes the sockets of all cards behind it.
+            if frame.contains(point) {
+                body = Some(node);
+                break;
             }
         }
         if let Some(node) = body {
@@ -1329,6 +1372,28 @@ mod tests {
         assert_eq!(flow.degree(SPARE), 0);
         view.press(&flow, Press::Handle(NEXT), next);
         assert_eq!(view.preview(&flow).unwrap().wire.fixed, NO);
+    }
+
+    #[test]
+    fn a_pasted_card_covers_earlier_sockets_but_a_group_frame_does_not() {
+        let mut flow = branch();
+        let mut view = FlowState::default();
+        let input = view.anchor(&flow, INPUT).unwrap();
+        let no = view.anchor(&flow, NO).unwrap();
+        let mut overlay = node(NodeId(9), None, input - Vec2::new(30., 20.));
+        overlay.shape = crate::NodeShape::Group;
+        flow.insert(flow.revision(), overlay, None).unwrap();
+        view.press(&flow, Press::Handle(NO), no);
+        assert!(matches!(
+            view.release(&flow, input).unwrap().edit,
+            Edit::Connect(_)
+        ));
+        let card = node(NodeId(10), None, input - Vec2::new(30., 20.));
+        flow.insert(flow.revision(), card, None).unwrap();
+        view.press(&flow, Press::Handle(NO), no);
+        view.drag(&flow, input);
+        assert_eq!(view.preview(&flow).unwrap().candidate, None);
+        assert_eq!(view.release(&flow, input), None);
     }
 
     #[test]

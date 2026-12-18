@@ -1,11 +1,12 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    hash::Hash,
     mem,
 };
 
 use crate::{
-    Attachment, Connection, Edge, EdgeId, Edit, EditRequest, Flow, FlowError, Node, NodeId,
-    Revision,
+    Attachment, Change, Connection, Edge, EdgeId, Edit, EditRequest, Flow, FlowError, Node, NodeId,
+    Revision, Vec2,
 };
 
 /// A bounded journal for one host's document. Editing the flow outside this journal
@@ -87,18 +88,81 @@ impl<N: Clone, E: Clone> History<N, E> {
             _ => None,
         };
         flow.insert(base, node, attachment)?;
-        let mut edges = Vec::new();
+        let mut edges = Rows::new(Vec::new());
         if flow.edges().len() > edge_index {
-            edges.push((edge_index, None));
+            edges.slots.push((edge_index, None));
+        }
+        if let Some((i, connection)) = reconnect {
+            edges.updates.push((i, i, connection));
         }
         self.record(
             flow,
             Delta::Structure {
-                nodes: vec![(node_index, None)],
+                nodes: Rows::new(vec![(node_index, None)]),
                 edges,
-                reconnect,
             },
         );
+        Ok(())
+    }
+
+    /// Validate the complete resulting graph before committing a single undo step.
+    pub fn change(&mut self, flow: &mut Flow<N, E>, change: Change<N, E>) -> Result<(), FlowError> {
+        if change.base != flow.revision() {
+            return Err(FlowError::StaleRevision);
+        }
+        if change.add.nodes.is_empty()
+            && change.add.edges.is_empty()
+            && change.remove_nodes.is_empty()
+            && change.remove_edges.is_empty()
+            && change.reparent.is_empty()
+            && change.reconnect.is_empty()
+        {
+            return Err(FlowError::InvalidStructure);
+        }
+        // A removed ID cannot be reused by an addition in the same request.
+        if change.add.nodes.iter().any(|n| flow.node(n.id).is_some())
+            || change.add.edges.iter().any(|e| flow.edge(e.id).is_some())
+        {
+            return Err(FlowError::InvalidStructure);
+        }
+
+        let remember = self.limit != 0;
+        let (nodes, mut node_delta) = Rows::stage(
+            flow.nodes(),
+            change.add.nodes,
+            change.remove_nodes,
+            change
+                .reparent
+                .into_iter()
+                .map(|(id, p, pos)| (id, (p, pos))),
+            |n| n.id,
+            swap_frame,
+            remember,
+        )?;
+        let (edges, mut edge_delta) = Rows::stage(
+            flow.edges(),
+            change.add.edges,
+            change.remove_edges,
+            change.reconnect.into_iter(),
+            |e| e.id,
+            swap_wire,
+            remember,
+        )?;
+        let next = Flow::try_new(nodes, edges)?;
+        self.sync(flow);
+        let previous = mem::replace(flow, next);
+        if remember {
+            let (nodes, edges) = previous.into_parts();
+            node_delta.take_removed(nodes);
+            edge_delta.take_removed(edges);
+            self.record(
+                flow,
+                Delta::Structure {
+                    nodes: node_delta,
+                    edges: edge_delta,
+                },
+            );
+        }
         Ok(())
     }
 
@@ -123,17 +187,115 @@ impl<N: Clone, E: Clone> History<N, E> {
     }
 }
 
-// A structural slot owns its payload only while it is absent from the document.
-// Indices are in the larger of the two documents, in ascending paint order.
-type Slots<T> = Vec<(usize, Option<T>)>;
+type Frame = (Option<NodeId>, Vec2);
+
+fn swap_frame<N>(node: &mut Node<N>, frame: &mut Frame) {
+    mem::swap(&mut node.parent, &mut frame.0);
+    mem::swap(&mut node.position, &mut frame.1);
+}
+
+fn swap_wire<E>(edge: &mut Edge<E>, wire: &mut Connection) {
+    mem::swap(&mut edge.connection, wire);
+}
 
 enum Delta<N, E> {
     Edit(Edit),
     Structure {
-        nodes: Slots<Node<N>>,
-        edges: Slots<Edge<E>>,
-        reconnect: Option<(usize, Connection)>,
+        nodes: Rows<Node<N>, Frame>,
+        edges: Rows<Edge<E>, Connection>,
     },
+}
+
+struct Rows<T, U> {
+    // Paint indices in the original list followed by all additions. Each slot
+    // owns its payload only while that row is absent from the document.
+    slots: Vec<(usize, Option<T>)>,
+    // Current index, opposite index, and just the fields changed on a survivor.
+    updates: Vec<(usize, usize, U)>,
+}
+
+impl<T: Clone, U> Rows<T, U> {
+    fn new(slots: Vec<(usize, Option<T>)>) -> Self {
+        Self {
+            slots,
+            updates: Vec::new(),
+        }
+    }
+
+    fn stage<K: Eq + Hash>(
+        original: &[T],
+        add: Vec<T>,
+        remove: Vec<K>,
+        updates: impl ExactSizeIterator<Item = (K, U)>,
+        id: impl Fn(&T) -> K,
+        swap: fn(&mut T, &mut U),
+        remember: bool,
+    ) -> Result<(Vec<T>, Self), FlowError> {
+        let kept = original
+            .len()
+            .checked_sub(remove.len())
+            .ok_or(FlowError::InvalidStructure)?;
+        let mut pending = HashMap::with_capacity(remove.len() + updates.len());
+        for (key, op) in remove
+            .into_iter()
+            .map(|key| (key, None))
+            .chain(updates.map(|(key, value)| (key, Some(value))))
+        {
+            if pending.insert(key, op).is_some() {
+                return Err(FlowError::InvalidStructure);
+            }
+        }
+
+        let mut next = Vec::with_capacity(kept + add.len());
+        let mut delta = Self::new(Vec::new());
+        for (i, item) in original.iter().enumerate() {
+            let update = match pending.remove(&id(item)) {
+                Some(None) => {
+                    if remember {
+                        delta.slots.push((i, None));
+                    }
+                    continue;
+                }
+                Some(value) => value,
+                None => None,
+            };
+            let mut row = item.clone();
+            if let Some(mut value) = update {
+                swap(&mut row, &mut value);
+                if remember {
+                    delta.updates.push((next.len(), i, value));
+                }
+            }
+            next.push(row);
+        }
+        if !pending.is_empty() {
+            return Err(FlowError::InvalidStructure);
+        }
+        if remember {
+            delta
+                .slots
+                .extend((0..add.len()).map(|i| (original.len() + i, None)));
+        }
+        next.extend(add);
+        Ok((next, delta))
+    }
+
+    // Once validation succeeds, move removed payloads out of the old graph.
+    fn take_removed(&mut self, mut original: Vec<T>) {
+        for (index, slot) in self.slots.iter_mut().rev() {
+            if *index < original.len() {
+                *slot = Some(original.swap_remove(*index));
+            }
+        }
+    }
+
+    fn replay(&mut self, rows: &mut Vec<T>, swap: fn(&mut T, &mut U)) {
+        for (current, other, value) in &mut self.updates {
+            swap(&mut rows[*current], value);
+            mem::swap(current, other);
+        }
+        swap_slots(rows, &mut self.slots);
+    }
 }
 
 fn previous_wire<N, E>(flow: &Flow<N, E>, id: EdgeId) -> Option<(usize, Connection)> {
@@ -166,16 +328,14 @@ impl<N: Clone, E: Clone> Delta<N, E> {
                 connection: previous_wire(flow, *edge)?.1,
             }),
             Edit::Connect(_) => Self::Structure {
-                nodes: Vec::new(),
-                edges: vec![(flow.edges().len(), None)],
-                reconnect: None,
+                nodes: Rows::new(Vec::new()),
+                edges: Rows::new(vec![(flow.edges().len(), None)]),
             },
             Edit::Disconnect(id) => {
                 let index = flow.edges().iter().position(|edge| edge.id == *id)?;
                 Self::Structure {
-                    nodes: Vec::new(),
-                    edges: vec![(index, Some(flow.edges()[index].clone()))],
-                    reconnect: None,
+                    nodes: Rows::new(Vec::new()),
+                    edges: Rows::new(vec![(index, Some(flow.edges()[index].clone()))]),
                 }
             }
             Edit::Delete(ids) => Self::deletion(flow, ids),
@@ -201,24 +361,25 @@ impl<N: Clone, E: Clone> Delta<N, E> {
             }
         }
         Self::Structure {
-            nodes: flow
-                .nodes()
-                .iter()
-                .enumerate()
-                .filter(|(_, node)| removed.contains(&node.id))
-                .map(|(i, node)| (i, Some(node.clone())))
-                .collect(),
-            edges: flow
-                .edges()
-                .iter()
-                .enumerate()
-                .filter(|(_, edge)| {
-                    let Connection { source, target } = edge.connection;
-                    removed.contains(&source.node) || removed.contains(&target.node)
-                })
-                .map(|(i, edge)| (i, Some(edge.clone())))
-                .collect(),
-            reconnect: None,
+            nodes: Rows::new(
+                flow.nodes()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, node)| removed.contains(&node.id))
+                    .map(|(i, node)| (i, Some(node.clone())))
+                    .collect(),
+            ),
+            edges: Rows::new(
+                flow.edges()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, edge)| {
+                        let Connection { source, target } = edge.connection;
+                        removed.contains(&source.node) || removed.contains(&target.node)
+                    })
+                    .map(|(i, edge)| (i, Some(edge.clone())))
+                    .collect(),
+            ),
         }
     }
 
@@ -238,21 +399,13 @@ impl<N: Clone, E: Clone> Delta<N, E> {
             Self::Structure {
                 mut nodes,
                 mut edges,
-                mut reconnect,
             } => {
                 let empty = Flow::try_new(Vec::new(), Vec::new()).unwrap();
                 let (mut ns, mut es) = mem::replace(flow, empty).into_parts();
-                swap_slots(&mut ns, &mut nodes);
-                swap_slots(&mut es, &mut edges);
-                if let Some((i, connection)) = &mut reconnect {
-                    mem::swap(&mut es[*i].connection, connection);
-                }
+                nodes.replay(&mut ns, swap_frame);
+                edges.replay(&mut es, swap_wire);
                 *flow = Flow::try_new(ns, es).expect("valid recorded structure");
-                Self::Structure {
-                    nodes,
-                    edges,
-                    reconnect,
-                }
+                Self::Structure { nodes, edges }
             }
         }
     }
@@ -272,11 +425,12 @@ fn swap_slots<T>(items: &mut Vec<T>, slots: &mut [(usize, Option<T>)]) {
         _ => {}
     }
     // Merge the unchanged runs once, rather than shifting the tail per descendant.
-    let len = if slots[0].1.is_some() {
-        items.len() + slots.len()
-    } else {
-        items.len() - slots.len()
-    };
+    let len = slots.iter().fold(
+        items.len(),
+        |len, (_, slot)| {
+            if slot.is_some() { len + 1 } else { len - 1 }
+        },
+    );
     let mut merged = Vec::with_capacity(len);
     let mut old = items.drain(..);
     let mut start = 0;
@@ -296,7 +450,7 @@ fn swap_slots<T>(items: &mut Vec<T>, slots: &mut [(usize, Option<T>)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Endpoint, Handle, Role, Socket, Vec2};
+    use crate::{Endpoint, Handle, NodeShape, Role, Socket};
 
     fn node(id: u64) -> Node<u64> {
         Node {
@@ -361,6 +515,244 @@ mod tests {
             .iter()
             .map(|e| (e.id, e.connection, e.data))
             .collect()
+    }
+
+    fn frames(flow: &Flow<u64, u64>) -> Vec<(NodeId, Option<NodeId>, Vec2)> {
+        flow.nodes()
+            .iter()
+            .map(|n| (n.id, n.parent, n.position))
+            .collect()
+    }
+
+    #[test]
+    fn group_and_ungroup_each_restore_local_frames_in_one_step() {
+        let mut flow = graph();
+        let mut history = History::new(2);
+        let initial = frames(&flow);
+        let before = flow.revision();
+        let mut group = node(4);
+        group.shape = NodeShape::Group;
+        group.kind = "Group".into();
+        group.handles.clear();
+        group.position = Vec2::new(-10., -50.);
+        let mut change = Change::new(before);
+        change.add.nodes.push(group);
+        change.reparent = vec![
+            (NodeId(3), Some(NodeId(4)), Vec2::new(13., 50.)),
+            (NodeId(1), Some(NodeId(4)), Vec2::new(11., 50.)),
+        ];
+        history.change(&mut flow, change).unwrap();
+        let grouped = frames(&flow);
+        let grouped_revision = flow.revision();
+        assert_eq!(
+            grouped[0],
+            (NodeId(1), Some(NodeId(4)), Vec2::new(11., 50.))
+        );
+        assert_eq!(
+            grouped[2],
+            (NodeId(3), Some(NodeId(4)), Vec2::new(13., 50.))
+        );
+
+        let mut change = Change::new(grouped_revision);
+        change.remove_nodes.push(NodeId(4));
+        change.reparent = vec![initial[0], initial[2]];
+        history.change(&mut flow, change).unwrap();
+        assert_eq!(frames(&flow), initial);
+        assert!(history.undo(&mut flow));
+        assert_ne!(flow.revision(), grouped_revision);
+        assert_eq!(frames(&flow), grouped);
+        assert!(history.undo(&mut flow));
+        assert_ne!(flow.revision(), before);
+        assert_eq!(frames(&flow), initial);
+        assert!(!history.can_undo());
+        assert!(history.redo(&mut flow));
+        assert_ne!(flow.revision(), grouped_revision);
+        assert_eq!(frames(&flow), grouped);
+        assert!(history.redo(&mut flow));
+        assert_eq!(frames(&flow), initial);
+        assert_eq!(wires(&flow), [(EdgeId(7), wire(1, 2), 207)]);
+    }
+
+    #[test]
+    fn splitting_a_wire_keeps_its_identity_and_payload_downstream() {
+        let mut flow = graph();
+        let mut history = History::new(2);
+        let mut relay = node(4);
+        relay.shape = NodeShape::Reroute;
+        relay.kind = "Reroute".into();
+        relay.size = Vec2::new(44., 24.);
+        relay.min_size = relay.size;
+        for handle in &mut relay.handles {
+            handle.key = 0;
+        }
+        let mut upstream = edge(8, 1, 4);
+        upstream.connection.target.key = 0;
+        let mut downstream = wire(4, 2);
+        downstream.source.key = 0;
+        let split = [
+            (EdgeId(7), downstream, 207),
+            (EdgeId(8), upstream.connection, 208),
+        ];
+        let mut change = Change::new(flow.revision());
+        change.add.nodes.push(relay);
+        change.add.edges.push(upstream);
+        change.reconnect.push((EdgeId(7), downstream));
+        history.change(&mut flow, change).unwrap();
+        assert_eq!(wires(&flow), split);
+        assert!(history.undo(&mut flow));
+        assert!(flow.node(NodeId(4)).is_none());
+        assert_eq!(wires(&flow), [(EdgeId(7), wire(1, 2), 207)]);
+        assert!(!history.can_undo());
+        assert!(history.redo(&mut flow));
+        assert_eq!(flow.nodes()[3].shape, NodeShape::Reroute);
+        assert_eq!(wires(&flow), split);
+    }
+
+    #[test]
+    fn paste_appends_in_fragment_order_with_children_before_parents() {
+        let mut flow = graph();
+        let mut history = History::new(2);
+        let initial = frames(&flow);
+        let mut child = node(9);
+        child.parent = Some(NodeId(8));
+        let mut change = Change::new(flow.revision());
+        change.add.nodes = vec![child, node(8), node(6)];
+        change.add.edges = vec![edge(11, 8, 9), edge(10, 9, 6)];
+        history.change(&mut flow, change).unwrap();
+        let pasted = frames(&flow);
+        assert_eq!(&pasted[..3], &initial);
+        assert_eq!(pasted[3], (NodeId(9), Some(NodeId(8)), Vec2::new(9., 0.)));
+        assert_eq!((pasted[4].0, pasted[5].0), (NodeId(8), NodeId(6)));
+        let connected = [
+            (EdgeId(7), wire(1, 2), 207),
+            (EdgeId(11), wire(8, 9), 211),
+            (EdgeId(10), wire(9, 6), 210),
+        ];
+        assert_eq!(wires(&flow), connected);
+        assert!(history.undo(&mut flow));
+        assert_eq!(frames(&flow), initial);
+        assert_eq!(wires(&flow), [(EdgeId(7), wire(1, 2), 207)]);
+        assert!(!history.can_undo());
+        assert!(history.redo(&mut flow));
+        assert_eq!(frames(&flow), pasted);
+        assert_eq!(wires(&flow), connected);
+    }
+
+    #[test]
+    fn simultaneous_removals_and_additions_shift_surviving_frames_and_wires() {
+        let mut flow = Flow::try_new(
+            (1..=5).map(node).collect(),
+            vec![edge(7, 1, 2), edge(8, 1, 3), edge(9, 3, 4), edge(10, 2, 5)],
+        )
+        .unwrap();
+        let mut history = History::new(1);
+        let original = (frames(&flow), wires(&flow));
+        let mut change = Change::new(flow.revision());
+        change.remove_nodes = vec![NodeId(4), NodeId(2)];
+        change.remove_edges = vec![EdgeId(9), EdgeId(7)];
+        change.add.nodes = vec![node(7), node(6)];
+        change.add.edges.push(edge(12, 6, 7));
+        change
+            .reparent
+            .push((NodeId(5), Some(NodeId(7)), Vec2::ZERO));
+        change.reconnect.push((EdgeId(10), wire(3, 5)));
+        history.change(&mut flow, change).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                flow.nodes().iter().map(|n| n.data).collect::<Vec<_>>(),
+                [101, 103, 105, 107, 106]
+            );
+            assert_eq!(frames(&flow)[2], (NodeId(5), Some(NodeId(7)), Vec2::ZERO));
+            assert_eq!(
+                wires(&flow),
+                [
+                    (EdgeId(8), wire(1, 3), 208),
+                    (EdgeId(10), wire(3, 5), 210),
+                    (EdgeId(12), wire(6, 7), 212),
+                ]
+            );
+            assert!(history.undo(&mut flow));
+            assert_eq!((frames(&flow), wires(&flow)), original);
+            assert!(history.redo(&mut flow));
+        }
+    }
+
+    #[test]
+    fn rejected_changes_leave_both_stacks_and_the_revision_intact() {
+        let mut flow = graph();
+        let mut history = History::new(3);
+        let stale = flow.revision();
+        for id in [4, 5] {
+            let mut change = Change::new(flow.revision());
+            change.add.nodes.push(node(id));
+            history.change(&mut flow, change).unwrap();
+        }
+        assert!(history.undo(&mut flow));
+        let base = flow.revision();
+        let original = (frames(&flow), wires(&flow));
+        let mut outdated = Change::new(stale);
+        outdated.add.nodes.push(node(6));
+        assert_eq!(
+            history.change(&mut flow, outdated),
+            Err(FlowError::StaleRevision)
+        );
+        let invalid: &[fn(&mut Change<u64, u64>)] = &[
+            |_| {},
+            |c| c.add.nodes = vec![node(6), node(6)],
+            |c| c.remove_nodes = vec![NodeId(3); 2],
+            |c| c.remove_edges = vec![EdgeId(7); 2],
+            |c| c.reparent = vec![(NodeId(3), None, Vec2::ZERO); 2],
+            |c| c.reconnect = vec![(EdgeId(7), wire(3, 2)); 2],
+            |c| c.remove_nodes.push(NodeId(99)),
+            |c| c.remove_edges.push(EdgeId(99)),
+            |c| c.reparent.push((NodeId(99), None, Vec2::ZERO)),
+            |c| c.reconnect.push((EdgeId(99), wire(3, 2))),
+            |c| {
+                c.remove_nodes.push(NodeId(3));
+                c.reparent.push((NodeId(3), None, Vec2::ZERO));
+            },
+            |c| {
+                c.remove_edges.push(EdgeId(7));
+                c.reconnect.push((EdgeId(7), wire(3, 2)));
+            },
+            |c| {
+                c.remove_nodes.push(NodeId(3));
+                c.add.nodes.push(node(3));
+            },
+            |c| {
+                c.remove_edges.push(EdgeId(7));
+                c.add.edges.push(edge(7, 3, 2));
+            },
+            |c| c.remove_nodes.push(NodeId(1)),
+            |c| c.reparent.push((NodeId(1), Some(NodeId(99)), Vec2::ZERO)),
+            |c| c.reparent.push((NodeId(3), None, Vec2::new(f32::NAN, 0.))),
+            |c| {
+                c.reparent.push((NodeId(1), Some(NodeId(2)), Vec2::ZERO));
+                c.reparent.push((NodeId(2), Some(NodeId(1)), Vec2::ZERO));
+            },
+            |c| {
+                let mut bad = node(6);
+                bad.handles[1].socket = Socket(2);
+                c.add.nodes.push(bad);
+                c.add.edges.push(edge(9, 1, 6));
+            },
+        ];
+        for (case, prepare) in invalid.iter().enumerate() {
+            let mut change = Change::new(base);
+            prepare(&mut change);
+            assert!(history.change(&mut flow, change).is_err(), "case {case}");
+            assert_eq!(flow.revision(), base);
+            assert_eq!((frames(&flow), wires(&flow)), original);
+        }
+        assert!(history.redo(&mut flow));
+        assert_eq!(flow.nodes()[4].data, 105);
+        assert!(history.undo(&mut flow));
+        assert!(history.undo(&mut flow));
+        assert!(flow.node(NodeId(4)).is_none());
+        let mut branch = Change::new(flow.revision());
+        branch.add.nodes.push(node(6));
+        history.change(&mut flow, branch).unwrap();
+        assert!(!history.can_redo());
     }
 
     #[test]
