@@ -327,6 +327,9 @@ impl Studio {
             repeats: 1,
             trace: Trace::default(),
             notice: SharedString::default(),
+            palette: None,
+            scrub: None,
+            routes: Default::default(),
         };
         let pane = host.pane_size(window);
         for (index, name) in names.into_iter().enumerate() {
@@ -577,8 +580,8 @@ impl FlowHost for Studio {
     fn focus_handle(&self) -> &FocusHandle {
         &self.focus
     }
-    fn router(&self, _: Option<&Edge<()>>) -> &dyn EdgeRouter {
-        &self.route
+    fn router(&self, edge: Option<&Edge<()>>) -> &dyn EdgeRouter {
+        self.routes.router(edge, &self.route)
     }
     fn socket_color(&self, socket: Socket, _: &App) -> Hsla {
         graph::color(socket)

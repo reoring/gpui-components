@@ -12,6 +12,10 @@ mod graph;
 mod host;
 #[path = "studio/overview.rs"]
 mod overview;
+#[path = "studio/palette.rs"]
+mod palette;
+#[path = "studio/routing.rs"]
+mod routing;
 
 use gc_flow::{Flow, FlowState, History, NodeId, NodeRegistry, Route, Vec2, flow_element};
 use gpui_kit::component::{
@@ -93,6 +97,9 @@ struct Studio {
     repeats: usize,
     trace: host::Trace,
     notice: SharedString,
+    palette: Option<palette::Palette>,
+    scrub: Option<cards::Scrub>,
+    routes: routing::Routes,
 }
 
 impl Studio {
@@ -122,6 +129,9 @@ impl Studio {
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.tick(window, cx);
+        let sheet = &self.sheets[self.active];
+        self.routes.prepare(&sheet.flow, &sheet.state, self.route);
+        self.track_scrub(window, cx);
         let canvas = flow_element(self, window, cx);
         let pane = div()
             .relative()
@@ -136,8 +146,9 @@ impl Render for Studio {
             .bg(rgb(BASE))
             .text_color(rgb(TEXT))
             .text_size(px(15.))
+            .relative()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key))
+            .capture_key_down(cx.listener(Self::key))
             .child(self.top_bar(cx))
             .child(
                 h_flex()
@@ -148,6 +159,7 @@ impl Render for Studio {
                     .child(pane)
                     .when(self.panel, |row| row.child(self.overview(cx))),
             )
+            .when(self.palette.is_some(), |root| root.child(self.palette_overlay(window, cx)))
     }
 }
 

@@ -2379,3 +2379,30 @@ navigation. Checked Fit and node reveal at 1568×1268 and 1024×640. Verified th
 original editor still loads a v1 graph and navigates its default map. The library
 passed 90 tests (one separate measurement ignored); `flow` passed 64 and `studio`
 passed 3. No native Wayland, macOS or device-scale coverage.
+
+### 26.30 Studio: editing detail, wire clarity and node discovery
+
+The document is still the authority for topology. A tab owns its camera and
+parameter entities. Transient gestures belong to the active window, not the file
+or the undo journal. Preserve the existing dark workspace at its opening zoom.
+
+- The graph surface distinguishes an idle hover from a selected card and its
+  incident links. Do not change bounds, stacking or press ownership. At overview
+  scale reduce detail: show identifiable titles and type cues instead of miniature
+  inputs, reduce socket and midpoint clutter. Full controls and pinned fields keep
+  their original state across zoom changes.
+- Drag a numeric readout horizontally to preview bounded steps relative to the
+  press. Use screen pixels independent of zoom. Commit on release; Escape, losing
+  the press, switching sheet or deactivating cancels. Both field mounts see the
+  same value. Keep the existing +/- click targets.
+- Route Studio's Béziers with deterministic separation of overlapping paths and
+  detours around intervening cards. Cache by revision. The same path drives stroke,
+  picking and transfer markers. Leave explicit straight and step choices intact.
+- The starter graph and Add palette use one catalog of native card constructors.
+  Double-click, Shift+A, Add and dropping a loose link all open the same searchable
+  chooser. Filter by direction and socket on a wire drop. Only confirmation builds
+  editors, allocates IDs and inserts one undoable change. Dismissal never edits a
+  sheet. Prefer keyboard navigation, preserve text editing, and keep the chooser
+  on screen even near a corner.
+- Verify drags from both field mounts, cancelled edits, search and automatic wiring,
+  sheet switching, selection, zoom, fit and wire picking in the sample window.
