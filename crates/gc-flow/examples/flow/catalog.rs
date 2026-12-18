@@ -117,6 +117,7 @@ impl Spec {
         cx: &mut Context<Example>,
     ) -> Node<Option<Draft>> {
         Node {
+            shape: gc_flow::NodeShape::Card,
             id,
             kind: self.name.into(),
             parent: None,

@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub use gc_diagram_model::Vec2;
+use serde::{Deserialize, Serialize};
 
 mod core;
 mod geometry;
@@ -24,19 +25,19 @@ pub use ui::{FlowHost, flow_element};
 /// Title grip height in world units.
 pub const HEADER_HEIGHT: f32 = 40.;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NodeId(pub u64);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct EdgeId(pub u64);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Role {
     Source,
     Target,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Endpoint {
     pub node: NodeId,
     pub role: Role,
@@ -44,7 +45,7 @@ pub struct Endpoint {
 }
 
 /// Application-defined data type. Zero accepts all types.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Socket(pub u32);
 
 impl Socket {
@@ -53,7 +54,7 @@ impl Socket {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Handle {
     pub socket: Socket,
     /// Restrict this target to one incoming wire. Sources always permit fan-out.
@@ -64,8 +65,16 @@ pub struct Handle {
     pub offset: f32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NodeShape {
+    Card,
+    Group,
+    Reroute,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Node<N> {
+    pub shape: NodeShape,
     pub id: NodeId,
     pub kind: String,
     pub parent: Option<NodeId>,
@@ -76,17 +85,55 @@ pub struct Node<N> {
     pub data: N,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Connection {
     pub source: Endpoint,
     pub target: Endpoint,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Edge<E> {
     pub id: EdgeId,
     pub connection: Connection,
     pub data: E,
+}
+
+/// Ordered document data. Contains no view or interaction state.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Fragment<N, E> {
+    pub nodes: Vec<Node<N>>,
+    pub edges: Vec<Edge<E>>,
+}
+
+/// A structural edit. Removals are explicit, not recursive. Positions are relative
+/// to the new parent. All references are checked against the resulting document.
+pub struct Change<N, E> {
+    pub base: Revision,
+    pub add: Fragment<N, E>,
+    pub remove_nodes: Vec<NodeId>,
+    pub remove_edges: Vec<EdgeId>,
+    pub reparent: Vec<(NodeId, Option<NodeId>, Vec2)>,
+    pub reconnect: Vec<(EdgeId, Connection)>,
+}
+
+impl<N, E> Change<N, E> {
+    pub fn new(base: Revision) -> Self {
+        Self {
+            base,
+            add: Fragment { nodes: Vec::new(), edges: Vec::new() },
+            remove_nodes: Vec::new(),
+            remove_edges: Vec::new(),
+            reparent: Vec::new(),
+            reconnect: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Viewport {
+    pub zoom: f32,
+    pub translation: Vec2,
+    pub route: Route,
 }
 
 /// An edit is valid only for the exact document revision it started from.
@@ -180,7 +227,7 @@ pub struct MiniMap {
     pub pane_size: Vec2,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Route {
     Straight,
     #[default]

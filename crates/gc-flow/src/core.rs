@@ -43,6 +43,7 @@ pub enum FlowError {
     InvalidReconnect(EdgeId),
     InvalidAttachment(NodeId),
     HostOnlyEdit,
+    InvalidStructure,
     EdgeDataMismatch,
     StaleRevision,
 }
@@ -1098,6 +1099,7 @@ mod tests {
 
     fn node(id: NodeId, parent: Option<NodeId>, position: Vec2) -> Node<()> {
         Node {
+            shape: crate::NodeShape::Card,
             id,
             kind: "test".into(),
             parent,

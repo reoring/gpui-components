@@ -13,6 +13,8 @@ ui = ["dep:gpui-kit"]
 [dependencies]
 gc-diagram-model.workspace = true
 gpui-kit = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
 smallvec = { version = "1", features = ["const_generics"] }
 
 [[example]]

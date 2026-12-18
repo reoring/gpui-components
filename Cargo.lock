@@ -2476,6 +2476,8 @@ version = "0.1.0"
 dependencies = [
  "gc-diagram-model",
  "gpui-kit",
+ "serde",
+ "serde_json",
  "smallvec",
 ]
 

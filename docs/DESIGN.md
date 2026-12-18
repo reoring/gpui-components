@@ -1848,3 +1848,36 @@ data propagation, not a general workflow runtime or ComfyUI file compatibility.
   source replacement, fan-out, rejected drops, picker dismissal, deletion and restoration
   of an edited node, independent Branch inputs, and undo of group moves and resizes.
   Structural history replay rebuilds indexes. No large-graph performance claim.
+
+### 26.12 Structural edits and portable documents
+
+A `NodeShape` describes editing behaviour, not an application kind. A group owns its
+children's coordinate space but has no sockets. A reroute has a single typed input and
+a matching output. Its value is a pass-through; the application resolves chains without
+recursion and stops on a cycle. Cards retain the existing host renderer contract.
+
+- Double-click a wire or use Reroute on a selection. Split at the pointer or route label,
+  retaining the original edge ID and data downstream. Moving the small relay changes the
+  route, not the upstream value. A group encloses selected sibling roots with padding.
+  Ungroup removes the frame and reparents its direct children without moving them on screen.
+  Paint frames behind wires; only a group's header and grip capture input.
+- A revision-bound `Change` describes structural edits. Only `History::change` installs
+  the fully validated result. Keep a reversible delta for one undo step, including paint
+  order, endpoint identities and parent-relative positions. Invalid changes leave history
+  and document intact. The host supplies new IDs and payloads, never array indices.
+- A `Fragment` contains ordered nodes and internal wires. Copy selected roots, descendants
+  and only wires whose two ends are included; detach roots to world coordinates. Paste
+  with fresh IDs, remapped references, a visible offset and independent editor entities.
+  Text-field shortcuts remain local. The system clipboard carries versioned JSON, not
+  process-local object handles.
+- The example owns file I/O, catalogs and draft conversion. The graph JSON preserves
+  IDs, topology, frame geometry, input text, route and viewport. Do not serialize history,
+  gestures, selection, paths or GPUI state. File and clipboard schemas are distinct.
+  Reject unknown versions, invalid graphs and invalid application data before replacing
+  a live document. Load clears graph history only on success. Save by atomic replacement
+  at an explicit path, never by truncating the destination first. This is not a ComfyUI
+  workflow file.
+- Owners: `history.rs` for committing changes, `structure.rs` for planning, `transfer.rs`
+  for fragments and versioned data, `ui.rs` for presentation and picking. The example
+  integrates the commands, shortcuts and storage. Test nested transforms, typed relay
+  insertion, undo/redo, invalid paste/load, draft independence and a real file round-trip.

@@ -300,6 +300,7 @@ mod tests {
 
     fn node(id: u64) -> Node<u64> {
         Node {
+            shape: crate::NodeShape::Card,
             id: NodeId(id),
             kind: "test".into(),
             parent: None,
