@@ -1,6 +1,7 @@
 //! `cargo run --locked -p gc-flow --example flow -- [path/to/flow.json]`
 //! Save and Load use the given file or `flow.json` in the current directory.
 //! Drag a socket onto the grid to create and wire a matching node in one edit.
+//! Drop between convertible sockets to insert a converter and both wires in one edit.
 //! Drag a library card onto the grid, then Run or press Ctrl/Cmd+Enter to trace the flow.
 //! With canvas focus, F9 toggles the selected node's breakpoint and F10 steps one node.
 //! Double-click a group or press Enter to open it. Escape restores its parent view.
@@ -8,12 +9,10 @@
 
 #[path = "flow/catalog.rs"]
 mod catalog;
-#[path = "flow/condition.rs"]
-mod condition;
-#[path = "flow/plugins.rs"]
-mod plugins;
 #[path = "flow/checks.rs"]
 mod checks;
+#[path = "flow/condition.rs"]
+mod condition;
 #[path = "flow/conversion.rs"]
 mod conversion;
 #[path = "flow/execution.rs"]
@@ -32,6 +31,8 @@ mod navigation;
 mod operations;
 #[path = "flow/picker.rs"]
 mod picker;
+#[path = "flow/plugins.rs"]
+mod plugins;
 #[path = "flow/run_log.rs"]
 mod run_log;
 #[path = "flow/storage.rs"]
@@ -46,7 +47,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use catalog::{BRANCH, CATALOG, Draft, LOG, NUMBER, TEXT};
+use catalog::{BRANCH, Draft, LOG, NUMBER, TEXT};
 use gc_flow::{
     Attachment, Change, Connection, DebugCommand, Edge, EdgeId, EdgeRouter, Edit, EditRequest,
     Endpoint, Flow, FlowHost, FlowState, Fragment, Handle, History, MenuTarget, Node, NodeId,
@@ -133,6 +134,7 @@ struct Example {
     presets: library::Presets,
     templates: subflows::Templates,
     inspector_cache: inspector::InspectorCache,
+    checks: checks::Checks,
     scene: gc_flow::Scene,
     engine: Box<dyn for<'a> gc_flow::ExecutionEngine<Option<Draft>, (), execution::Inputs<'a>>>,
     session: gc_flow::RunSession,
@@ -262,8 +264,21 @@ impl FlowHost for Example {
                 self.open_picker(request.base, *position, *wire, window, cx);
                 return;
             }
-            Edit::Connect(_) | Edit::Reconnect { .. } | Edit::Disconnect(_) if self.locked => {
+            Edit::Connect(_)
+            | Edit::Convert { .. }
+            | Edit::Reconnect { .. }
+            | Edit::Disconnect(_)
+                if self.locked =>
+            {
                 self.status = "Connection declined by host".into();
+                cx.notify();
+                return;
+            }
+            Edit::Convert { connection, edge } => {
+                self.status = match self.convert(*connection, *edge, window, cx) {
+                    Ok(kind) => format!("Connected through {kind} converter").into(),
+                    Err(error) => error.into(),
+                };
                 cx.notify();
                 return;
             }
@@ -391,6 +406,7 @@ impl Example {
         self.next_id = next_id;
         self.paste_count = 0;
         self.history = History::new(HISTORY_LIMIT);
+        self.checks = checks::Checks::default();
         self.state = FlowState::default();
         self.navigation = navigation::Navigation::default();
         self.refresh_projection();
@@ -903,6 +919,9 @@ impl Example {
 
 impl Render for Example {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.state
+            .set_conversion_policy(|from, to| plugins::registry().converter(from, to).is_some());
+        self.refresh_checks(cx);
         self.scene
             .prepare(self.projection.view(&self.flow), self.route);
         let phase = self.update_run(window);
@@ -990,6 +1009,7 @@ impl Render for Example {
             )
             .child(actions)
             .child(breakpoint)
+            .child(self.checks_button(cx))
             .child(self.breadcrumbs(cx))
             .child(files);
         let pane = flow_element(self, window, cx);
@@ -1011,7 +1031,11 @@ impl Render for Example {
             .h_full()
             .gap(px(10.))
             .child(self.inspector(cx))
-            .child(self.run_log(cx));
+            .child(if self.checks.open {
+                self.checks_panel(cx)
+            } else {
+                self.run_log(cx)
+            });
         let hint = if self.state.selected_edge().is_some() {
             "Double-click wire to reroute"
         } else if self.selected_group().is_some() {
@@ -1131,7 +1155,7 @@ fn main() {
                 })
                 .detach();
                 let mut registry = NodeRegistry::default();
-                for spec in CATALOG {
+                for spec in catalog::specs() {
                     registry.register(spec.name, spec.render);
                 }
                 let branch = SharedString::from("main");
@@ -1168,6 +1192,7 @@ fn main() {
                     library: library::Library::new(window, cx),
                     templates: subflows::Templates::default(),
                     inspector_cache: Default::default(),
+                    checks: Default::default(),
                     scene: gc_flow::Scene::default(),
                     engine: Box::new(execution::LocalEngine),
                     session: gc_flow::RunSession::default(),

@@ -7,11 +7,11 @@ use serde::{Deserialize, Serialize};
 
 mod catalog;
 mod core;
-mod projection;
 mod plugin;
+mod projection;
 mod validation;
-pub use plugin::PluginRegistry;
 pub use catalog::NodeCatalog;
+pub use plugin::PluginRegistry;
 pub use projection::Projection;
 mod geometry;
 mod history;

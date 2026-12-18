@@ -1,17 +1,17 @@
 //! One run owns the graph snapshot, scheduling and trace. Workers only evaluate jobs.
 
-use super::catalog::{CATALOG, DraftValue, Operation};
-use super::jobs::{Dispatch, Failure, Job, Outcome, PARALLELISM, Value, Workers};
+use super::catalog::{self, DraftValue, Operation};
+use super::jobs::{Dispatch, Failure, Job, Outcome, PARALLELISM, Workers};
 use super::{Document, Draft};
 use gc_flow::{
     DebugCommand, EdgeId, Endpoint, ExecutionEngine, ExecutionRun, Flow, NodeId, NodePreview,
-    NodeShape, NodeStatus, Role, RunEvent, RunPhase, Sample, Subflow,
+    NodeShape, NodeStatus, PluginValue, Role, RunEvent, RunPhase, Sample, Subflow,
 };
 use gpui_kit::App;
 use smallvec::SmallVec;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
-use std::fmt::Write;
+use std::fmt::{self, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -49,9 +49,40 @@ struct Wire {
     target: usize,
 }
 
+fn single_line(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().map(|c| {
+        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+            ' '
+        } else {
+            c
+        }
+    })
+}
+
+struct Detail<'a>(&'a PluginValue);
+
+impl fmt::Display for Detail<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            PluginValue::Number(n) => write!(f, "{n}"),
+            PluginValue::Text(text) => {
+                let mut chars = single_line(text);
+                for c in chars.by_ref().take(24) {
+                    f.write_char(c)?;
+                }
+                if chars.next().is_some() {
+                    f.write_char('…')?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 struct Step {
     id: NodeId,
     operation: Operation,
+    draft: Option<DraftValue>,
     status: NodeStatus,
     breakpoint: bool,
     attempts: usize,
@@ -60,27 +91,23 @@ struct Step {
 }
 
 impl Step {
+    fn name(&self) -> &'static str {
+        catalog::specs()
+            .find(|spec| spec.operation == self.operation)
+            .map_or("Reroute", |spec| spec.name)
+    }
+
     // A successful computation publishes its output even without a local consumer.
     // Relay and fan-out copy only the bounded observation, never the full text.
-    fn record_output(&mut self, value: &Value, port: u32) {
+    fn record_output(&mut self, value: &PluginValue, port: u32) {
         let sample = match self.operation {
             Operation::Log | Operation::Meter => return,
             Operation::Relay => self.preview.inputs[0].1.clone(),
             _ => match value {
-                Value::Number(n) => Sample::Number(*n),
-                Value::Text(text) => Sample::Text {
+                PluginValue::Number(n) => Sample::Number(*n),
+                PluginValue::Text(text) => Sample::Text {
                     chars: text.chars().count(),
-                    text: text
-                        .chars()
-                        .take(128)
-                        .map(|c| {
-                            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
-                                ' '
-                            } else {
-                                c
-                            }
-                        })
-                        .collect(),
+                    text: single_line(text).take(128).collect(),
                 },
             },
         };
@@ -94,23 +121,17 @@ impl Step {
 
 struct Ready {
     index: usize,
-    draft: Option<DraftValue>,
-    input: Option<Value>,
+    input: Option<PluginValue>,
 }
 
 impl Ready {
-    fn source(index: usize, draft: Option<DraftValue>) -> Self {
-        Self {
-            index,
-            draft,
-            input: None,
-        }
+    fn source(index: usize) -> Self {
+        Self { index, input: None }
     }
 
-    fn consumer(index: usize, value: Value) -> Self {
+    fn consumer(index: usize, value: PluginValue) -> Self {
         Self {
             index,
-            draft: None,
             input: Some(value),
         }
     }
@@ -137,7 +158,7 @@ struct Execution<D> {
     ready: VecDeque<Ready>,
     retries: BinaryHeap<Reverse<(Instant, usize)>>,
     batch: SmallVec<[(usize, Option<Outcome>); PARALLELISM]>,
-    frontier: SmallVec<[(usize, Value); PARALLELISM]>,
+    frontier: SmallVec<[(usize, PluginValue); PARALLELISM]>,
     transfers: HashSet<EdgeId>,
     tick: usize,
     events: Vec<RunEvent>,
@@ -145,7 +166,7 @@ struct Execution<D> {
     skipped: usize,
     failed: usize,
     failure: Option<&'static str>,
-    last_sink: Option<Value>,
+    last_sink: Option<(&'static str, PluginValue)>,
     summary: String,
 }
 
@@ -191,9 +212,7 @@ impl<D: Dispatch> Execution<D> {
                 NodeShape::Group => continue,
                 NodeShape::Reroute => Operation::Relay,
                 NodeShape::Card => {
-                    CATALOG
-                        .iter()
-                        .find(|spec| spec.name == node.kind)
+                    catalog::spec(&node.kind)
                         .expect("accepted cards have a registered spec")
                         .operation
                 }
@@ -203,20 +222,23 @@ impl<D: Dispatch> Execution<D> {
             run.steps.push(Step {
                 id: node.id,
                 operation,
+                // A downstream plug-in needs its own configuration even if it waits
+                // on a producer or breakpoint long after the editor borrow ends.
+                draft: read(&node.data),
                 status: NodeStatus::Queued,
                 breakpoint: breakpoints.contains(&node.id),
                 attempts: 0,
                 outgoing: SmallVec::new(),
                 preview: NodePreview::default(),
             });
-            // Consumers have one single-input socket. Only roots need editor data.
+            // Consumers become ready only on delivery to their single input.
             let input = Endpoint {
                 node: node.id,
                 role: Role::Target,
                 key: 0,
             };
             if flow.incoming_single(input).is_none() {
-                run.ready.push_back(Ready::source(index, read(&node.data)));
+                run.ready.push_back(Ready::source(index));
                 if operation == Operation::Signal {
                     run.pending_signals += 1;
                 }
@@ -257,7 +279,7 @@ impl<D: Dispatch> Execution<D> {
         if let Drive::RetryStep(due, index) = self.drive {
             if now >= due {
                 self.drive = Drive::Step;
-                self.submit(Ready::source(index, None));
+                self.submit(Ready::source(index));
             }
             return;
         }
@@ -266,7 +288,7 @@ impl<D: Dispatch> Execution<D> {
             && now >= due
         {
             self.retries.pop();
-            self.ready.push_back(Ready::source(index, None));
+            self.ready.push_back(Ready::source(index));
         }
         while self.batch.len() < PARALLELISM
             && let Some(next) = self.ready.front()
@@ -323,7 +345,7 @@ impl<D: Dispatch> Execution<D> {
             slot,
             Job {
                 operation: step.operation,
-                draft: ready.draft,
+                draft: step.draft.take(),
                 input: ready.input,
                 branch: Arc::clone(&self.branch),
                 signalled: self.signalled,
@@ -408,6 +430,13 @@ impl<D: Dispatch> Execution<D> {
     fn transition(&mut self, index: usize, status: NodeStatus, detail: impl Into<String>) {
         let step = &mut self.steps[index];
         step.status = status;
+        // Skipped, cyclic and cancelled steps may never have dispatched their draft.
+        if matches!(
+            status,
+            NodeStatus::Skipped | NodeStatus::Failed | NodeStatus::Cancelled
+        ) {
+            step.draft = None;
+        }
         match status {
             NodeStatus::Succeeded => self.succeeded += 1,
             NodeStatus::Skipped => self.skipped += 1,
@@ -422,11 +451,18 @@ impl<D: Dispatch> Execution<D> {
         });
     }
 
-    fn begin(&mut self, index: usize, value: Value, port: u32) {
+    fn begin(&mut self, index: usize, value: PluginValue, port: u32) {
         let step = &mut self.steps[index];
         step.record_output(&value, port);
         let detail = match step.operation {
-            Operation::Branch => format!("{}: {value}", if port == 0 { "Yes" } else { "No" }),
+            Operation::Branch => {
+                format!(
+                    "{}: {}",
+                    if port == 0 { "Yes" } else { "No" },
+                    Detail(&value)
+                )
+            }
+            Operation::Plugin(kind) => format!("{kind}: {}", Detail(&value)),
             Operation::Signal if step.attempts > 1 => {
                 format!("Recovered on attempt {}/{ATTEMPTS}", step.attempts)
             }
@@ -457,10 +493,10 @@ impl<D: Dispatch> Execution<D> {
 
     fn deliver(&mut self) {
         for (index, value) in std::mem::take(&mut self.frontier) {
-            self.transition(index, NodeStatus::Succeeded, value.to_string());
+            self.transition(index, NodeStatus::Succeeded, Detail(&value).to_string());
             let step = &mut self.steps[index];
             if matches!(step.operation, Operation::Log | Operation::Meter) {
-                self.last_sink = Some(value);
+                self.last_sink = Some((step.name(), value));
                 continue;
             }
             let mut selected = std::mem::take(&mut step.outgoing)
@@ -538,11 +574,7 @@ impl<D: Dispatch> Execution<D> {
                 .front()
                 .map_or_else(|| self.next_retry().unwrap().1, |ready| ready.index);
             let step = &self.steps[index];
-            let kind = CATALOG
-                .iter()
-                .find(|spec| spec.operation == step.operation)
-                .map_or("Reroute", |spec| spec.name);
-            write!(self.summary, "Paused · {kind} #{} · ", step.id.0).unwrap();
+            write!(self.summary, "Paused · {} #{} · ", step.name(), step.id.0).unwrap();
         } else if self.phase == RunPhase::Computing && self.batch.is_empty() {
             self.summary.push_str("Retrying · ");
         } else if self.active() {
@@ -557,12 +589,8 @@ impl<D: Dispatch> Execution<D> {
         if let Some(reason) = self.failure {
             write!(self.summary, " · {} failed: {reason}", self.failed).unwrap();
         }
-        if let Some(value) = &self.last_sink {
-            let name = match value {
-                Value::Number(_) => "Meter",
-                Value::Text(_) => "Log",
-            };
-            write!(self.summary, " · {name}: {value}").unwrap();
+        if let Some((name, value)) = &self.last_sink {
+            write!(self.summary, " · {name}: {}", Detail(value)).unwrap();
         }
     }
 }
@@ -673,9 +701,11 @@ impl<D: Dispatch> ExecutionRun for Execution<D> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CATALOG, DraftValue, Execution};
-    use crate::catalog::LOG;
+    use super::{DraftValue, Execution};
+    use crate::catalog::{self, LOG};
     use crate::jobs::{Dispatch, Job, Outcome, evaluate};
+    use crate::plugins;
+    use crate::timeline::{Outcome as RunOutcome, Timeline};
     use gc_flow::DebugCommand::{Breakpoint, Continue, Pause, Signal, Step};
     use gc_flow::NodeStatus::{
         Cancelled, Failed, Idle, Paused, Queued, Retrying, Running, Skipped, Succeeded,
@@ -684,6 +714,7 @@ mod tests {
         Connection, Edge, EdgeId, Endpoint, ExecutionRun, Flow, Handle, Node, NodeId, NodeShape,
         NodeStatus, Role, RunPhase, Sample, Vec2,
     };
+    use serde_json::{Value, json};
     use std::time::{Duration, Instant};
 
     // Deliver real evaluations in reverse order, optionally holding the first jobs
@@ -754,10 +785,7 @@ mod tests {
                         };
                         (NodeShape::Reroute, vec![input, output])
                     }
-                    _ => {
-                        let spec = CATALOG.iter().find(|s| s.name == kind).unwrap();
-                        (NodeShape::Card, spec.ports.to_vec())
-                    }
+                    _ => (NodeShape::Card, catalog::spec(kind).unwrap().ports.to_vec()),
                 };
                 Node {
                     id: NodeId(i as u64 + 1),
@@ -1120,6 +1148,176 @@ mod tests {
             assert_eq!(run.status(NodeId(1)), Succeeded);
             assert!(run.summary().contains(result));
         }
+    }
+
+    fn plugin(kind: &'static str, config: Value) -> (&'static str, Option<DraftValue>) {
+        let (plugin, spec) = plugins::registry().get(kind).unwrap();
+        let draft = DraftValue::Plugin {
+            plugin: plugin.kind.into(),
+            version: plugin.version,
+            config,
+        };
+        (spec.name, Some(draft))
+    }
+
+    #[test]
+    fn paused_scale_uses_its_snapshot_and_format_delivers_text_to_log_and_history() {
+        let flow = document(
+            [
+                (
+                    "Number",
+                    Some(DraftValue::Number {
+                        number: 7.,
+                        enabled: true,
+                    }),
+                ),
+                plugin("Scale", json!({"factor": 0.5})),
+                plugin("Format", Value::Null),
+                ("Log", None),
+            ],
+            &[(1, 0, 2), (2, 0, 3), (3, 0, 4)],
+            &[],
+        );
+        let mut history = Timeline::default();
+        history.begin(&flow, 0, "main", None);
+        let mut run = Execution::snapshot(
+            &flow,
+            "main",
+            &[NodeId(2)].into(),
+            None,
+            false,
+            Manual::default(),
+            Clone::clone,
+        );
+        drop(flow);
+        run.advance();
+        transfer(&mut run);
+        assert!(run.summary().starts_with("Paused · Scale #2 · "));
+        let scale = run.preview(NodeId(2)).unwrap();
+        assert_eq!(scale.inputs, [(0, Sample::Number(7.))]);
+        assert!(scale.outputs.is_empty());
+        history.sync(Some(&run));
+
+        assert!(run.control(Step));
+        run.advance();
+        assert!(run.transferring(EdgeId(2)));
+        assert_eq!(
+            run.preview(NodeId(2)).unwrap().outputs,
+            [(0, Sample::Number(3.5))]
+        );
+        assert!(run.preview(NodeId(3)).is_none());
+        transfer(&mut run);
+        assert!(run.summary().starts_with("Paused · Format #3 · "));
+        assert!(run.control(Continue));
+        run.advance();
+        transfer(&mut run);
+        transfer(&mut run);
+        assert_eq!(run.summary(), "4/4 succeeded · Log: 3.5");
+        history.sync(Some(&run));
+        let saved = history.get(1).unwrap();
+        assert_eq!(saved.outcome, RunOutcome::Completed);
+        let format = &saved.nodes[&NodeId(3)].preview;
+        assert_eq!(format.inputs, [(0, Sample::Number(3.5))]);
+        assert_eq!(
+            format.outputs,
+            [(
+                0,
+                Sample::Text {
+                    text: "3.5".into(),
+                    chars: 3
+                }
+            )]
+        );
+        assert_eq!(saved.nodes[&NodeId(4)].preview.inputs, format.outputs);
+        assert!(saved.events.iter().any(|event| {
+            event.node == NodeId(3) && event.status == Succeeded && event.detail == "3.5"
+        }));
+    }
+
+    #[test]
+    fn invalid_parse_fails_permanently_without_blocking_an_independent_sink() {
+        for literal in ["bad literal", "NaN", "1e999"] {
+            let mut run = run(
+                literal,
+                [
+                    yes(),
+                    plugin("Parse", Value::Null),
+                    ("Meter", None),
+                    (
+                        "Number",
+                        Some(DraftValue::Number {
+                            number: 9.,
+                            enabled: true,
+                        }),
+                    ),
+                    ("Meter", None),
+                ],
+                &[(1, 0, 2), (2, 0, 3), (4, 0, 5)],
+            );
+            transfer(&mut run);
+            assert_eq!(run.status(NodeId(2)), Failed);
+            assert_eq!(run.status(NodeId(3)), Failed);
+            assert!(!run.transferring(EdgeId(2)));
+            let parse = run.preview(NodeId(2)).unwrap();
+            assert_eq!(parse.inputs, run.preview(NodeId(1)).unwrap().outputs[..1]);
+            assert!(parse.outputs.is_empty());
+            assert!(run.preview(NodeId(3)).is_none());
+            transfer(&mut run);
+            assert_eq!(run.phase(), RunPhase::Finished);
+            assert_eq!(run.status(NodeId(5)), Succeeded);
+            let reason = &run
+                .events()
+                .iter()
+                .find(|e| e.node == NodeId(2))
+                .unwrap()
+                .detail;
+            assert!(!reason.is_empty());
+            assert_eq!(
+                run.summary(),
+                format!("3/5 succeeded · 2 failed: {reason} · Meter: 9")
+            );
+        }
+    }
+
+    #[test]
+    fn scoped_parse_preserves_zero_and_skips_inactive_and_external_consumers() {
+        let flow = document(
+            [
+                ("Group", None),
+                yes(),
+                plugin("Parse", Value::Null),
+                ("Meter", None),
+                plugin("Parse", Value::Null),
+                ("Meter", None),
+                plugin("Parse", Value::Null),
+            ],
+            &[(2, 0, 3), (3, 0, 4), (2, 1, 5), (5, 0, 6), (2, 0, 7)],
+            &[(3, 1), (4, 1), (5, 1), (6, 1)],
+        );
+        let scope = flow.subflow(NodeId(1)).unwrap();
+        let mut run = Execution::snapshot(
+            &flow,
+            " 0 ",
+            &[NodeId(5)].into(),
+            Some(&scope),
+            false,
+            Manual::default(),
+            Clone::clone,
+        );
+        run.advance();
+        assert!(!run.transferring(EdgeId(5)));
+        transfer(&mut run);
+        assert_eq!(
+            run.preview(NodeId(3)).unwrap().outputs,
+            [(0, Sample::Number(0.))]
+        );
+        transfer(&mut run);
+        transfer(&mut run);
+        assert_eq!(run.summary(), "3/5 succeeded · 2 skipped · Meter: 0");
+        assert_eq!(run.status(NodeId(5)), Skipped);
+        assert_eq!(run.status(NodeId(6)), Skipped);
+        assert_eq!(run.status(NodeId(7)), Idle);
+        assert!((5..=7).all(|id| run.preview(NodeId(id)).is_none()));
     }
 
     #[test]

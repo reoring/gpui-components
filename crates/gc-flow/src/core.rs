@@ -5,8 +5,8 @@ use std::{
 
 use crate::{
     Attachment, Connection, Edge, EdgeId, Edit, EditRequest, Endpoint, HANDLE_RADIUS,
-    HEADER_HEIGHT, Handle, MiniMap, Node, NodeId, Press, Preview, Rect, Revision, Role, Vec2, Wire,
-    fit_transform,
+    HEADER_HEIGHT, Handle, MiniMap, Node, NodeId, Press, Preview, Rect, Revision, Role, Socket,
+    Vec2, Wire, fit_transform,
 };
 
 pub(crate) const MIN_ZOOM: f32 = 0.5;
@@ -316,6 +316,18 @@ impl<N, E> Flow<N, E> {
         c: Connection,
         edge: Option<EdgeId>,
     ) -> Result<(), FlowError> {
+        if self.required_conversion(c, edge)?.is_some() {
+            return Err(FlowError::IncompatibleSockets(c));
+        }
+        Ok(())
+    }
+
+    /// Check every wire constraint before distinguishing direct from convertible drops.
+    pub(crate) fn required_conversion(
+        &self,
+        c: Connection,
+        edge: Option<EdgeId>,
+    ) -> Result<Option<(Socket, Socket)>, FlowError> {
         if c.source.role != Role::Source || c.target.role != Role::Target {
             return Err(FlowError::WrongDirection(c));
         }
@@ -328,9 +340,6 @@ impl<N, E> Flow<N, E> {
         let target = self
             .handle(c.target)
             .ok_or(FlowError::MissingHandle(c.target))?;
-        if !source.socket.accepts(target.socket) {
-            return Err(FlowError::IncompatibleSockets(c));
-        }
         if self.connections.contains(&(c.source, c.target)) {
             return Err(FlowError::DuplicateConnection(c));
         }
@@ -348,7 +357,7 @@ impl<N, E> Flow<N, E> {
         {
             return Err(FlowError::OccupiedInput(c.target));
         }
-        Ok(())
+        Ok((!source.socket.accepts(target.socket)).then_some((source.socket, target.socket)))
     }
 
     fn index_connection(&mut self, id: EdgeId, c: Connection) {
@@ -590,7 +599,9 @@ impl<N, E> Flow<N, E> {
             (Edit::Reconnect { edge, connection }, None) => {
                 self.attach(Attachment::Reconnect { edge, connection })?;
             }
-            (Edit::InsertAt { .. }, _) => return Err(FlowError::HostOnlyEdit),
+            (Edit::InsertAt { .. } | Edit::Convert { .. }, _) => {
+                return Err(FlowError::HostOnlyEdit);
+            }
             _ => return Err(FlowError::EdgeDataMismatch),
         }
         self.revision = Revision::fresh();
@@ -638,6 +649,7 @@ pub struct FlowState {
     selection: HashSet<NodeId>,
     selected_edge: Option<EdgeId>,
     partial_marquee: bool,
+    conversion_policy: fn(Socket, Socket) -> bool,
     gesture: Option<Gesture>,
 }
 
@@ -650,6 +662,7 @@ impl Default for FlowState {
             selection: HashSet::new(),
             selected_edge: None,
             partial_marquee: false,
+            conversion_policy: |_, _| false,
             gesture: None,
         }
     }
@@ -724,6 +737,12 @@ impl FlowState {
     /// By default a marquee must fully enclose a node.
     pub fn set_partial_marquee(&mut self, partial: bool) {
         self.partial_marquee = partial;
+    }
+
+    /// Opt into `Edit::Convert` proposals for directed (source, target) socket pairs.
+    /// Disabled by default. This never changes which wires the document accepts.
+    pub fn set_conversion_policy(&mut self, policy: fn(Socket, Socket) -> bool) {
+        self.conversion_policy = policy;
     }
 
     pub fn marquee(&self) -> Option<Rect> {
@@ -892,7 +911,7 @@ impl FlowState {
         (base == flow.revision).then_some((wire, local))
     }
 
-    fn wire_edit<N, E>(flow: &Flow<N, E>, wire: Wire, ep: Endpoint) -> Option<Edit> {
+    fn wire_edit<N, E>(&self, flow: &Flow<N, E>, wire: Wire, ep: Endpoint) -> Option<Edit> {
         let (source, target) = match wire.fixed.role {
             Role::Source => (wire.fixed, ep),
             Role::Target => (ep, wire.fixed),
@@ -900,17 +919,20 @@ impl FlowState {
         let connection = Connection { source, target };
         // Only fresh drags may take over an occupied input, retaining its edge.
         let edge = wire.edge.or_else(|| flow.input_edge(target));
-        flow.validate_connection(connection, edge).ok()?;
+        if let Some((from, to)) = flow.required_conversion(connection, edge).ok()? {
+            return (self.conversion_policy)(from, to)
+                .then_some(Edit::Convert { connection, edge });
+        }
         Some(match edge {
             Some(edge) => Edit::Reconnect { edge, connection },
             None => Edit::Connect(connection),
         })
     }
 
-    /// Whether an explicit drop on this handle would commit a valid connection.
+    /// Whether an explicit drop on this handle would propose a wire or conversion.
     pub fn can_drop<N, E>(&self, flow: &Flow<N, E>, ep: Endpoint) -> bool {
         self.active_wire(flow)
-            .is_some_and(|(wire, _)| Self::wire_edit(flow, wire, ep).is_some())
+            .is_some_and(|(wire, _)| self.wire_edit(flow, wire, ep).is_some())
     }
 
     fn wire_drop<N, E>(
@@ -944,7 +966,7 @@ impl FlowState {
                 let center = self.screen(min + flow.handle_index[&ep].center(node, size));
                 let distance = (local - center).length();
                 if distance <= HANDLE_RADIUS {
-                    return (Some(ep), Self::wire_edit(flow, wire, ep));
+                    return (Some(ep), self.wire_edit(flow, wire, ep));
                 }
                 if distance < radius {
                     nearest = Some(ep);
@@ -958,18 +980,22 @@ impl FlowState {
             }
         }
         if let Some(node) = body {
+            let mut conversion = None;
             for handle in &node.handles {
                 let ep = endpoint(node.id, handle);
                 if !flow.single_inputs.contains_key(&ep)
-                    && let Some(edit) = Self::wire_edit(flow, wire, ep)
+                    && let Some(edit) = self.wire_edit(flow, wire, ep)
                 {
-                    return (Some(ep), Some(edit));
+                    if !matches!(edit, Edit::Convert { .. }) {
+                        return (Some(ep), Some(edit));
+                    }
+                    conversion.get_or_insert((ep, edit));
                 }
             }
-            return (None, None);
+            return conversion.unzip();
         }
         if let Some(ep) = nearest {
-            return (Some(ep), Self::wire_edit(flow, wire, ep));
+            return (Some(ep), self.wire_edit(flow, wire, ep));
         }
         // A fresh reverse drag keeps the pressed input fixed. The picker must
         // replace its incoming wire just as a direct drop on an output would.
@@ -1203,7 +1229,6 @@ impl FlowState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Socket;
 
     const YES: Endpoint = Endpoint {
         node: NodeId(1),
@@ -1543,6 +1568,135 @@ mod tests {
             data: "original",
         };
         Flow::try_new(nodes, vec![edge]).unwrap()
+    }
+
+    #[test]
+    fn conversion_is_directed_in_both_drag_directions_and_never_applies_as_a_wire() {
+        let mut flow = typed();
+        let mut view = FlowState::default();
+        let base = flow.revision();
+        let connection = Connection {
+            source: NO,
+            target: BAD,
+        };
+        let start = view.anchor(&flow, NO).unwrap();
+        let end = view.anchor(&flow, BAD).unwrap();
+        view.press(&flow, Press::Handle(NO), start);
+        assert!(!view.can_drop(&flow, BAD));
+        assert_eq!(view.release(&flow, end), None);
+        view.set_conversion_policy(|from, to| (from, to) == (Socket(2), Socket(1)));
+        view.press(&flow, Press::Handle(BAD), end);
+        assert_eq!(view.release(&flow, start), None);
+
+        view.set_conversion_policy(|from, to| (from, to) == (Socket(1), Socket(2)));
+        for (from, to) in [(NO, BAD), (BAD, NO)] {
+            let at = view.anchor(&flow, to).unwrap();
+            view.press(
+                &flow,
+                Press::Handle(from),
+                view.anchor(&flow, from).unwrap(),
+            );
+            view.drag(&flow, at);
+            assert!(view.can_drop(&flow, to));
+            let preview = view.preview(&flow).unwrap();
+            assert!(preview.valid);
+            assert_eq!((preview.start, preview.end), (start, end));
+            let proposal = view.release(&flow, at).unwrap();
+            assert_eq!(proposal.base, base);
+            assert_eq!(
+                proposal.edit,
+                Edit::Convert {
+                    connection,
+                    edge: None
+                }
+            );
+            assert_eq!(flow.apply(proposal, None), Err(FlowError::HostOnlyEdit));
+        }
+        let edit = Edit::Connect(connection);
+        assert_eq!(
+            flow.apply(EditRequest { base, edit }, Some((EdgeId(2), "raw"))),
+            Err(FlowError::IncompatibleSockets(connection))
+        );
+        let edge = EdgeId(1);
+        let connection = Connection {
+            source: YES,
+            ..connection
+        };
+        let input = view.anchor(&flow, INPUT).unwrap();
+        view.press(&flow, Press::Handle(INPUT), input);
+        assert_eq!(
+            view.release(&flow, end).unwrap().edit,
+            Edit::Convert {
+                connection,
+                edge: Some(edge)
+            }
+        );
+        let edit = Edit::Reconnect { edge, connection };
+        assert_eq!(
+            flow.apply(EditRequest { base, edit }, None),
+            Err(FlowError::IncompatibleSockets(connection))
+        );
+        assert_eq!(flow.revision(), base);
+        assert_eq!(flow.edge(edge).unwrap().connection.target, INPUT);
+
+        // The earlier convertible port must not hide the direct wildcard on a body drop.
+        view.press(&flow, Press::Handle(NO), start);
+        assert_eq!(
+            view.release(&flow, Vec2::new(350., 70.)).unwrap().edit,
+            Edit::Connect(Connection {
+                source: NO,
+                target: SPARE
+            })
+        );
+    }
+
+    #[test]
+    fn conversion_replaces_only_an_explicit_input_and_never_steals_a_second_wire() {
+        let (mut nodes, edges) = typed().into_parts();
+        nodes[0].handles[1].socket = Socket(2);
+        nodes[0].handles[2].socket = Socket(1);
+        nodes[1].handles.truncate(1);
+        nodes[2].handles[0].socket = Socket(2);
+        let mut flow = Flow::try_new(nodes, edges).unwrap();
+        let mut view = FlowState::default();
+        view.set_conversion_policy(|_, _| true);
+        let no = view.anchor(&flow, NO).unwrap();
+        let body = Vec2::new(350., 70.);
+        let input = view.anchor(&flow, INPUT).unwrap();
+        let next = view.anchor(&flow, NEXT).unwrap();
+        view.press(&flow, Press::Handle(YES), view.anchor(&flow, YES).unwrap());
+        assert_eq!(
+            view.release(&flow, next + Vec2::new(50., 0.)).unwrap().edit,
+            Edit::Convert {
+                connection: Connection {
+                    source: YES,
+                    target: NEXT
+                },
+                edge: None
+            }
+        );
+
+        view.press(&flow, Press::Handle(NO), no);
+        let direct = view.release(&flow, next).unwrap();
+        flow.apply(direct, Some((EdgeId(2), "other"))).unwrap();
+        let replace = Edit::Convert {
+            connection: Connection {
+                source: NO,
+                target: INPUT,
+            },
+            edge: Some(EdgeId(1)),
+        };
+        view.press(&flow, Press::Handle(NO), no);
+        assert!(!view.can_drop(&flow, SAME));
+        assert!(!view.can_drop(&flow, YES));
+        assert_eq!(view.release(&flow, body), None);
+        view.press(&flow, Press::Handle(NO), no);
+        assert_eq!(view.release(&flow, input).unwrap().edit, replace);
+        view.press(&flow, Press::Fresh(INPUT), input);
+        assert_eq!(view.release(&flow, no).unwrap().edit, replace);
+        view.press(&flow, Press::Handle(NEXT), next);
+        assert!(!view.can_drop(&flow, INPUT));
+        assert_eq!(view.release(&flow, input), None);
     }
 
     #[test]

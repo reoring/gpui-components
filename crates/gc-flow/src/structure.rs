@@ -7,6 +7,24 @@ use crate::{
 
 const GROUP_MARGIN: Vec2 = Vec2::new(24., 24.);
 
+fn split_connection(connection: Connection, via: NodeId) -> (Connection, Connection) {
+    let endpoint = |role| Endpoint {
+        node: via,
+        role,
+        key: 0,
+    };
+    (
+        Connection {
+            source: connection.source,
+            target: endpoint(Role::Target),
+        },
+        Connection {
+            source: endpoint(Role::Source),
+            target: connection.target,
+        },
+    )
+}
+
 impl<N, E> Flow<N, E> {
     /// Offset from a group's top left to its content, below the header and padding.
     pub const GROUP_INSET: Vec2 = Vec2::new(GROUP_MARGIN.x, GROUP_MARGIN.y + HEADER_HEIGHT);
@@ -82,6 +100,62 @@ impl<N, E> Flow<N, E> {
         Ok(change)
     }
 
+    /// Insert a typed unary card for an incompatible connection in one structural edit.
+    /// On reconnect, `downstream` is unused: the original wire keeps its ID and data.
+    pub fn plan_conversion(
+        &self,
+        connection: Connection,
+        edge: Option<EdgeId>,
+        converter: Node<N>,
+        upstream: EdgeId,
+        downstream: EdgeId,
+        data: E,
+    ) -> Result<Change<N, E>, FlowError>
+    where
+        E: Clone,
+    {
+        let (from, to) = self
+            .required_conversion(connection, edge)?
+            .ok_or(FlowError::InvalidStructure)?;
+        if self.node(converter.id).is_some()
+            || self.edge(upstream).is_some()
+            || (edge.is_none() && (downstream == upstream || self.edge(downstream).is_some()))
+            || converter.shape != NodeShape::Card
+            || converter.handles.len() != 2
+            || !converter
+                .handles
+                .iter()
+                .any(|h| h.role == Role::Target && h.key == 0 && h.single && h.socket == from)
+            || !converter
+                .handles
+                .iter()
+                .any(|h| h.role == Role::Source && h.key == 0 && h.socket == to)
+        {
+            return Err(FlowError::InvalidStructure);
+        }
+
+        let (incoming, outgoing) = split_connection(connection, converter.id);
+        let mut change = Change::new(self.revision());
+        change.add.nodes.push(converter);
+        let first = Edge {
+            id: upstream,
+            connection: incoming,
+            data,
+        };
+        if let Some(id) = edge {
+            change.add.edges.push(first);
+            change.reconnect.push((id, outgoing));
+        } else {
+            let second = Edge {
+                id: downstream,
+                connection: outgoing,
+                data: first.data.clone(),
+            };
+            change.add.edges.extend([first, second]);
+        }
+        Ok(change)
+    }
+
     /// Split a wire at a world-space point, retaining its ID and payload downstream.
     pub fn plan_reroute(
         &self,
@@ -138,26 +212,13 @@ impl<N, E> Flow<N, E> {
             handles: vec![input, output],
             data,
         });
-        let endpoint = |role| Endpoint {
-            node: id,
-            role,
-            key: 0,
-        };
+        let (incoming, outgoing) = split_connection(Connection { source, target }, id);
         change.add.edges.push(Edge {
             id: upstream_id,
-            connection: Connection {
-                source,
-                target: endpoint(Role::Target),
-            },
+            connection: incoming,
             data: upstream_data,
         });
-        change.reconnect.push((
-            edge,
-            Connection {
-                source: endpoint(Role::Source),
-                target,
-            },
-        ));
+        change.reconnect.push((edge, outgoing));
         Ok(change)
     }
 }
@@ -242,6 +303,164 @@ mod tests {
             flow.plan_ungroup(NodeId(1)),
             Err(FlowError::InvalidStructure)
         ));
+    }
+
+    fn unary(id: u64, input: u32, output: u32) -> Node<&'static str> {
+        let mut node = card(id, None, 100. * id as f32, 0.).map_data(|data| data.0);
+        for (role, socket) in [(Role::Source, output), (Role::Target, input)] {
+            node.handles.push(Handle {
+                role,
+                socket: Socket(socket),
+                key: 0,
+                single: role == Role::Target,
+                offset: 0.5,
+            });
+        }
+        node
+    }
+
+    fn link(source: u64, target: u64) -> Connection {
+        let port = |id, role| Endpoint {
+            node: NodeId(id),
+            role,
+            key: 0,
+        };
+        Connection {
+            source: port(source, Role::Source),
+            target: port(target, Role::Target),
+        }
+    }
+
+    #[test]
+    fn fresh_and_redirected_conversions_are_one_reversible_change() {
+        for previous in [None, Some(link(3, 2)), Some(link(1, 3))] {
+            let existing = previous.map(|_| EdgeId(10));
+            let edges = previous
+                .into_iter()
+                .map(|connection| Edge {
+                    id: EdgeId(10),
+                    connection,
+                    data: "original",
+                })
+                .collect();
+            let nodes = vec![unary(1, 1, 1), unary(2, 2, 2), unary(3, 1, 2)];
+            let mut flow = Flow::try_new(nodes, edges).unwrap();
+            let mut history = crate::History::new(2);
+            let plan = |flow: &Flow<_, _>| {
+                flow.plan_conversion(
+                    link(1, 2),
+                    existing,
+                    unary(4, 1, 2),
+                    EdgeId(11),
+                    EdgeId(12),
+                    "new",
+                )
+                .unwrap()
+            };
+            let change = plan(&flow);
+            let stale = plan(&flow);
+            let check = |flow: &Flow<&str, &str>| {
+                assert_eq!(flow.node(NodeId(4)).unwrap().handles[1].socket, Socket(1));
+                assert_eq!(flow.edges().len(), 2);
+                let first = flow.edge(EdgeId(11)).unwrap();
+                assert_eq!((first.connection, first.data), (link(1, 4), "new"));
+                let last = flow.edge(existing.unwrap_or(EdgeId(12))).unwrap();
+                assert_eq!(last.connection, link(4, 2));
+                assert_eq!(
+                    last.data,
+                    if existing.is_some() {
+                        "original"
+                    } else {
+                        "new"
+                    }
+                );
+            };
+            history.change(&mut flow, change).unwrap();
+            check(&flow);
+            assert!(history.undo(&mut flow));
+            assert!(!history.can_undo());
+            assert!(flow.node(NodeId(4)).is_none());
+            assert!(flow.edge(EdgeId(11)).is_none());
+            assert!(flow.edge(EdgeId(12)).is_none());
+            assert_eq!(flow.edge(EdgeId(10)).map(|e| e.connection), previous);
+            assert_eq!(
+                history.change(&mut flow, stale),
+                Err(FlowError::StaleRevision)
+            );
+            assert!(history.redo(&mut flow));
+            check(&flow);
+        }
+    }
+
+    #[test]
+    fn conversion_cannot_bypass_endpoint_or_converter_constraints() {
+        let flow = Flow::try_new(
+            vec![unary(1, 1, 1), unary(2, 2, 2), unary(3, 1, 2)],
+            vec![
+                Edge {
+                    id: EdgeId(10),
+                    connection: link(3, 2),
+                    data: (),
+                },
+                Edge {
+                    id: EdgeId(11),
+                    connection: link(1, 3),
+                    data: (),
+                },
+            ],
+        )
+        .unwrap();
+        let plan = |connection, edge, converter| {
+            flow.plan_conversion(connection, edge, converter, EdgeId(12), EdgeId(13), ())
+        };
+        let c = link(1, 2);
+        let old = Some(EdgeId(10));
+        let converter = || unary(4, 1, 2);
+        let reversed = Connection {
+            source: c.target,
+            target: c.source,
+        };
+        assert!(matches!(
+            plan(reversed, old, converter()),
+            Err(FlowError::WrongDirection(_))
+        ));
+        assert!(matches!(
+            plan(link(3, 3), None, converter()),
+            Err(FlowError::SameNode(_))
+        ));
+        for edge in [None, Some(EdgeId(11))] {
+            assert!(matches!(
+                plan(c, edge, converter()),
+                Err(FlowError::OccupiedInput(_))
+            ));
+        }
+        assert!(matches!(
+            plan(link(2, 1), Some(EdgeId(11)), unary(4, 2, 1)),
+            Err(FlowError::InvalidReconnect(EdgeId(11)))
+        ));
+        assert!(matches!(
+            plan(c, Some(EdgeId(99)), converter()),
+            Err(FlowError::MissingEdge(EdgeId(99)))
+        ));
+        let mut many = converter();
+        many.handles[1].single = false;
+        let mut named = converter();
+        named.handles[0].key = 1;
+        let mut extra = converter();
+        extra.handles.push(named.handles[0]);
+        for bad in [
+            many,
+            named,
+            extra,
+            unary(4, 2, 1),
+            unary(4, 0, 2),
+            unary(4, 1, 0),
+        ] {
+            assert!(matches!(
+                plan(c, old, bad),
+                Err(FlowError::InvalidStructure)
+            ));
+        }
     }
 
     #[test]

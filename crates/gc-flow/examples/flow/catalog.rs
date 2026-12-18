@@ -1,5 +1,5 @@
 use super::*;
-use gc_flow::{HEADER_HEIGHT, NodeContent, NodeRenderer, NodeView};
+use gc_flow::{HEADER_HEIGHT, NodeContent, NodePlugin, NodeRenderer, NodeView, PluginValue};
 use gpui_kit::component::{
     IndexPath, Size as ControlSize,
     input::Input,
@@ -8,6 +8,8 @@ use gpui_kit::component::{
     switch::Switch,
 };
 use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
+use std::sync::Arc;
 
 pub const TEXT: Socket = Socket(1);
 pub const NUMBER: Socket = Socket(2);
@@ -26,7 +28,7 @@ const PRESETS: [&str; 5] = [
 
 type Presets = Vec<&'static str>;
 
-pub fn type_name(socket: Socket) -> &'static str {
+pub const fn type_name(socket: Socket) -> &'static str {
     match socket {
         TEXT => "Text",
         NUMBER => "Number",
@@ -40,9 +42,28 @@ pub fn type_name(socket: Socket) -> &'static str {
 #[serde(untagged, deny_unknown_fields)]
 pub enum DraftValue {
     Text(String),
-    Number { number: f32, enabled: bool },
-    Choice { choice: String },
-    Plugin { plugin: String, version: u32, config: serde_json::Value },
+    Number {
+        number: f32,
+        enabled: bool,
+    },
+    Choice {
+        choice: String,
+    },
+    Plugin {
+        plugin: String,
+        version: u32,
+        config: serde_json::Value,
+    },
+}
+
+impl DraftValue {
+    fn plugin(plugin: &NodePlugin, config: serde_json::Value) -> Self {
+        Self::Plugin {
+            plugin: plugin.kind.into(),
+            version: plugin.version,
+            config,
+        }
+    }
 }
 
 /// Cloned by history on deletion. Editors survive undo without sharing state across nodes.
@@ -62,6 +83,10 @@ enum Editor {
     Choice {
         select: Entity<SelectState<Presets>>,
         chosen: Entity<&'static str>,
+    },
+    Plugin {
+        plugin: &'static NodePlugin,
+        config: Entity<serde_json::Value>,
     },
 }
 
@@ -130,6 +155,15 @@ impl Draft {
                 .detach();
                 Editor::Choice { select, chosen }
             }
+            DraftValue::Plugin { plugin, config, .. } => {
+                let (plugin, _) = plugins::registry()
+                    .get(&plugin)
+                    .expect("Spec::accepts admits registered plug-ins only");
+                Editor::Plugin {
+                    plugin,
+                    config: cx.new(|_| config),
+                }
+            }
         })
     }
 
@@ -143,7 +177,44 @@ impl Draft {
             Editor::Choice { chosen, .. } => DraftValue::Choice {
                 choice: (*chosen.read(cx)).to_owned(),
             },
+            Editor::Plugin { plugin, config } => {
+                DraftValue::plugin(plugin, config.read(cx).clone())
+            }
         }
+    }
+
+    fn plugin_state<'a>(
+        &'a self,
+        cx: &'a App,
+    ) -> Option<(&'static NodePlugin, &'a serde_json::Value)> {
+        let Editor::Plugin { plugin, config } = &self.0 else {
+            return None;
+        };
+        Some((*plugin, config.read(cx)))
+    }
+
+    pub(super) fn plugin_config(&self, cx: &App) -> Option<serde_json::Value> {
+        self.plugin_state(cx).map(|(_, config)| config.clone())
+    }
+
+    /// The widget listener owns the host borrow: bump its revision and notify only on true.
+    pub(super) fn set_plugin_config(
+        &self,
+        config: serde_json::Value,
+        cx: &mut Context<Example>,
+    ) -> bool {
+        let Editor::Plugin {
+            plugin,
+            config: current,
+        } = &self.0
+        else {
+            return false;
+        };
+        if current.read(cx) == &config || (plugin.validate)(&config).is_err() {
+            return false;
+        }
+        current.update(cx, |value, _| *value = config);
+        true
     }
 
     /// The editable condition or selected preset, not the result of a Branch.
@@ -151,7 +222,7 @@ impl Draft {
         match &self.0 {
             Editor::Text { value, .. } => Some(value.read(cx).clone()),
             Editor::Choice { chosen, .. } => Some((*chosen.read(cx)).into()),
-            Editor::Number { .. } => None,
+            Editor::Number { .. } | Editor::Plugin { .. } => None,
         }
     }
 
@@ -163,7 +234,7 @@ impl Draft {
             } else {
                 0.
             }),
-            Editor::Text { .. } | Editor::Choice { .. } => None,
+            Editor::Text { .. } | Editor::Choice { .. } | Editor::Plugin { .. } => None,
         }
     }
 
@@ -194,6 +265,12 @@ impl Payload {
             Payload::Choice => Some(DraftValue::Choice {
                 choice: PRESETS[0].into(),
             }),
+            Payload::Plugin(kind) => {
+                let (plugin, _) = plugins::registry()
+                    .get(kind)
+                    .expect("plug-in specs come from the registry");
+                Some(DraftValue::plugin(plugin, (plugin.defaults)()))
+            }
         }
     }
 }
@@ -332,13 +409,7 @@ pub const CATALOG: &[&Spec] = &[
 ];
 
 impl Spec {
-    pub fn create(
-        &self,
-        id: NodeId,
-        position: Vec2,
-        window: &mut Window,
-        cx: &mut Context<Example>,
-    ) -> Node<Option<Draft>> {
+    fn initial_node(&self, id: NodeId, position: Vec2) -> Node<Option<DraftValue>> {
         Node {
             shape: gc_flow::NodeShape::Card,
             collapsed: false,
@@ -349,11 +420,19 @@ impl Spec {
             size: self.size,
             min_size: self.min,
             handles: self.ports.to_vec(),
-            data: self
-                .payload
-                .initial()
-                .map(|value| Draft::new(value, window, cx)),
+            data: self.payload.initial(),
         }
+    }
+
+    pub fn create(
+        &self,
+        id: NodeId,
+        position: Vec2,
+        window: &mut Window,
+        cx: &mut Context<Example>,
+    ) -> Node<Option<Draft>> {
+        self.initial_node(id, position)
+            .map_data(|data| data.map(|value| Draft::new(value, window, cx)))
     }
 
     /// Whether `data` is a value this card's editor can be built from.
@@ -367,6 +446,19 @@ impl Spec {
             }
             (Payload::Choice, Some(DraftValue::Choice { choice })) => {
                 PRESETS.contains(&choice.as_str())
+            }
+            (
+                Payload::Plugin(kind),
+                Some(DraftValue::Plugin {
+                    plugin,
+                    version,
+                    config,
+                }),
+            ) => {
+                plugin == kind
+                    && plugins::registry()
+                        .get(kind)
+                        .is_some_and(|(node, _)| node.validate_config(*version, config).is_ok())
             }
             _ => false,
         }
@@ -384,7 +476,7 @@ fn control_size(zoom: f32) -> ControlSize {
     }
 }
 
-fn body_font(zoom: f32) -> Pixels {
+pub(super) fn body_font(zoom: f32) -> Pixels {
     px((14. * zoom).clamp(10., 22.))
 }
 
@@ -415,6 +507,59 @@ fn signal_output(status: NodeStatus, branch: &SharedString) -> Result<SharedStri
             Err("Signal not sent")
         }
     }
+}
+
+fn incoming<N>(flow: &Flow<N, ()>, node: NodeId) -> Option<Endpoint> {
+    let input = Endpoint {
+        node,
+        role: Role::Target,
+        key: 0,
+    };
+    Some(flow.incoming_single(input)?.connection.source)
+}
+
+/// Follow the single input back to a producer, then evaluate toward the requested output.
+/// Keep borrowed configurations, not editor snapshots, on the path. A simple upstream
+/// path cannot visit more nodes than the document contains, including reroutes.
+fn preview_chain<'a, N>(
+    flow: &'a Flow<N, ()>,
+    mut from: Endpoint,
+    plugin: impl Fn(&'a N) -> Option<(&'static NodePlugin, &'a serde_json::Value)>,
+    source: impl FnOnce(&Node<N>, u32) -> Result<PluginValue, &'static str>,
+) -> Result<PluginValue, &'static str> {
+    enum Step<'a> {
+        Length,
+        Plugin(&'static NodePlugin, &'a serde_json::Value),
+    }
+
+    let mut steps = SmallVec::<[Step<'_>; 4]>::new();
+    let mut remaining = flow.nodes().len();
+    let mut value = loop {
+        let node = flow.node(from.node).ok_or(DISCONNECTED)?;
+        remaining = remaining.checked_sub(1).ok_or("Cycle")?;
+        if node.shape != NodeShape::Reroute {
+            if node.kind == LENGTH.name {
+                steps.push(Step::Length);
+            } else if let Some((plugin, config)) = plugin(&node.data) {
+                steps.push(Step::Plugin(plugin, config));
+            } else {
+                break source(node, from.key)?;
+            }
+        }
+        from = incoming(flow, node.id).ok_or(DISCONNECTED)?;
+    };
+    while let Some(step) = steps.pop() {
+        value = match step {
+            Step::Length => {
+                let PluginValue::Text(text) = value else {
+                    return Err("Wrong input type");
+                };
+                PluginValue::Number(text.chars().count() as f64)
+            }
+            Step::Plugin(plugin, config) => plugin.run(config, value)?,
+        };
+    }
+    Ok(value)
 }
 
 impl Example {
@@ -649,15 +794,7 @@ impl Example {
     pub(super) fn source(&self, mut node: NodeId) -> Option<Endpoint> {
         // A cycle of relays has no producer. Do not recurse or allocate a visited set.
         for _ in 0..self.flow.nodes().len() {
-            let from = self
-                .flow
-                .incoming_single(Endpoint {
-                    node,
-                    role: Role::Target,
-                    key: 0,
-                })?
-                .connection
-                .source;
+            let from = incoming(&self.flow, node)?;
             if self.flow.node(from.node)?.shape != NodeShape::Reroute {
                 return Some(from);
             }
@@ -666,16 +803,53 @@ impl Example {
         None
     }
 
-    pub(super) fn text_at(&self, from: Endpoint, cx: &App) -> Result<SharedString, &'static str> {
-        let node = self.flow.node(from.node).ok_or(DISCONNECTED)?;
+    fn text_source(
+        &self,
+        node: &Node<Option<Draft>>,
+        key: u32,
+        cx: &App,
+    ) -> Result<SharedString, &'static str> {
         if node.kind == SIGNAL.name {
             return signal_output(self.node_status(node.id), &self.branch);
         }
         let draft = node.data.as_ref().ok_or(DISCONNECTED)?;
         if let Editor::Text { value, .. } = &draft.0 {
-            return branch_output(value.read(cx), &self.branch, from.key);
+            return branch_output(value.read(cx), &self.branch, key);
         }
         draft.text(cx).ok_or(DISCONNECTED)
+    }
+
+    pub(super) fn preview_value(
+        &self,
+        from: Endpoint,
+        cx: &App,
+    ) -> Result<PluginValue, &'static str> {
+        preview_chain(
+            &self.flow,
+            from,
+            |data| data.as_ref()?.plugin_state(cx),
+            |node, key| {
+                if let Some(n) = node.data.as_ref().and_then(|draft| draft.number(cx)) {
+                    return Ok(PluginValue::Number(n.into()));
+                }
+                let text = self.text_source(node, key, cx)?;
+                Ok(PluginValue::Text(Arc::new(text.to_string())))
+            },
+        )
+    }
+
+    pub(super) fn text_at(&self, from: Endpoint, cx: &App) -> Result<SharedString, &'static str> {
+        let node = self.flow.node(from.node).ok_or(DISCONNECTED)?;
+        // Keep direct Branch, Choice and Signal readouts shared across frames.
+        if node.shape != NodeShape::Reroute
+            && !matches!(node.data.as_ref(), Some(Draft(Editor::Plugin { .. })))
+        {
+            return self.text_source(node, from.key, cx);
+        }
+        match self.preview_value(from, cx)? {
+            PluginValue::Text(text) => Ok(Arc::unwrap_or_clone(text).into()),
+            PluginValue::Number(_) => Err("Expected text"),
+        }
     }
 
     fn length_at(&self, node: NodeId, cx: &App) -> Result<usize, &'static str> {
@@ -683,13 +857,10 @@ impl Example {
         Ok(self.text_at(from, cx)?.chars().count())
     }
 
-    /// A Number source sends its gated value; a Length sends the length of its input text.
-    pub(super) fn number_at(&self, from: Endpoint, cx: &App) -> Result<f32, &'static str> {
-        let node = self.flow.node(from.node).ok_or(DISCONNECTED)?;
-        match &node.data {
-            Some(draft) => draft.number(cx).ok_or(DISCONNECTED),
-            None if node.kind == LENGTH.name => self.length_at(node.id, cx).map(|n| n as f32),
-            None => Err(DISCONNECTED),
+    pub(super) fn number_at(&self, from: Endpoint, cx: &App) -> Result<f64, &'static str> {
+        match self.preview_value(from, cx)? {
+            PluginValue::Number(number) => Ok(number),
+            PluginValue::Text(_) => Err("Expected number"),
         }
     }
 
@@ -755,13 +926,13 @@ impl Example {
             source
                 .ok_or(DISCONNECTED)
                 .and_then(|ep| self.number_at(ep, cx))
-                .map(|n| format!("{n:.0}").into()),
+                .map(|n| n.to_string().into()),
             cx,
         )
     }
 }
 
-fn readout(
+pub(super) fn readout(
     view: NodeView<'_, Option<Draft>>,
     caption: &'static str,
     value: Result<SharedString, &'static str>,
@@ -789,8 +960,16 @@ fn readout(
 #[cfg(test)]
 mod tests {
     // Not `super::*`: the GPUI glob exports a `test` attribute that shadows `#[test]`.
-    use super::{CATALOG, DraftValue, PRESETS, SharedString, Spec, branch_output, signal_output};
+    use super::{
+        CATALOG, DISCONNECTED, DraftValue, PRESETS, SharedString, Spec, TEXT, branch_output, input,
+        output, plugins, preview_chain, signal_output,
+    };
     use gc_flow::NodeStatus::*;
+    use gc_flow::{
+        Connection, Edge, EdgeId, Endpoint, Flow, Node, NodeId, NodeShape, PluginValue, Role, Vec2,
+    };
+    use serde_json::json;
+    use std::sync::Arc;
 
     fn spec(name: &str) -> &'static Spec {
         CATALOG.iter().copied().find(|s| s.name == name).unwrap()
@@ -798,6 +977,140 @@ mod tests {
 
     fn parse(json: &str) -> Option<DraftValue> {
         serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn plugin_drafts_require_matching_kind_version_and_valid_config() {
+        let scale = super::spec("Scale").unwrap();
+        let initial = scale.payload.initial().unwrap();
+        let mut saved = serde_json::to_value(&initial).unwrap();
+        assert_eq!(saved["config"], json!({"factor": 2.0}));
+        saved["config"]["factor"] = json!(0.5);
+        let restored = parse(&saved.to_string());
+        assert!(scale.accepts(restored.as_ref()));
+        assert_eq!(scale.payload.initial(), Some(initial));
+        assert!(!scale.accepts(None));
+        for (field, bad) in [
+            ("plugin", json!("Format")),
+            ("version", json!(saved["version"].as_u64().unwrap() + 1)),
+            ("config", json!({"factor": 3.0})),
+            ("config", json!(null)),
+        ] {
+            let mut invalid = saved.clone();
+            invalid[field] = bad;
+            assert!(
+                !scale.accepts(parse(&invalid.to_string()).as_ref()),
+                "{field}"
+            );
+        }
+        let format = super::spec("Format").unwrap();
+        let draft = format.payload.initial();
+        let mut encoded = serde_json::to_value(&draft).unwrap();
+        assert!(format.accepts(parse(&encoded.to_string()).as_ref()));
+        assert_eq!(
+            encoded.as_object_mut().unwrap().remove("config"),
+            Some(json!(null))
+        );
+        assert!(serde_json::from_value::<DraftValue>(encoded).is_err());
+        assert!(!format.accepts(None));
+        assert!(!super::spec("Parse").unwrap().accepts(draft.as_ref()));
+    }
+
+    fn preview(kinds: &[&str], cycle: bool, branch: &str) -> Result<PluginValue, &'static str> {
+        let nodes = kinds
+            .iter()
+            .enumerate()
+            .map(|(i, &kind)| {
+                let id = NodeId(i as u64);
+                if kind == "Reroute" {
+                    return Node {
+                        id,
+                        kind: kind.into(),
+                        shape: NodeShape::Reroute,
+                        collapsed: false,
+                        parent: None,
+                        handles: vec![input(TEXT), output(TEXT, 0, 0.5)],
+                        position: Vec2::ZERO,
+                        size: Vec2::new(16., 16.),
+                        min_size: Vec2::new(1., 1.),
+                        data: None,
+                    };
+                }
+                super::spec(kind).unwrap().initial_node(id, Vec2::ZERO)
+            })
+            .collect();
+        let end = kinds.len() as u64 - 1;
+        let source = |id| Endpoint {
+            node: NodeId(id),
+            role: Role::Source,
+            // Wire the No port: the default predicate selects Yes only for "main".
+            key: u32::from(id == 0 && kinds[0] == "Branch"),
+        };
+        let edges = (u64::from(!cycle)..=end)
+            .map(|id| Edge {
+                id: EdgeId(id),
+                connection: Connection {
+                    source: source(if id == 0 { end } else { id - 1 }),
+                    target: Endpoint {
+                        node: NodeId(id),
+                        role: Role::Target,
+                        key: 0,
+                    },
+                },
+                data: (),
+            })
+            .collect();
+        let flow = Flow::try_new(nodes, edges).unwrap();
+        preview_chain(
+            &flow,
+            source(end),
+            |data| {
+                let DraftValue::Plugin { plugin, config, .. } = data.as_ref()? else {
+                    return None;
+                };
+                Some((plugins::registry().get(plugin).unwrap().0, config))
+            },
+            |node, key| {
+                let DraftValue::Text(predicate) = node.data.as_ref().unwrap() else {
+                    panic!("expected a Branch producer");
+                };
+                let text = branch_output(predicate, &branch.to_owned().into(), key)?;
+                Ok(PluginValue::Text(Arc::new(text.to_string())))
+            },
+        )
+    }
+
+    #[test]
+    fn previews_follow_typed_chains_without_narrowing_or_losing_errors() {
+        let kinds = ["Branch", "Reroute", "Parse", "Scale", "Format", "Length"];
+        assert_eq!(
+            preview(&kinds[..3], false, "1e100"),
+            Ok(PluginValue::Number(1e100))
+        );
+        assert_eq!(
+            preview(&kinds[..4], false, " 0.625 "),
+            Ok(PluginValue::Number(1.25))
+        );
+        assert_eq!(preview(&kinds, false, "0.625"), Ok(PluginValue::Number(4.)));
+        assert_eq!(preview(&kinds, false, "main"), Err("Inactive"));
+        let parse = plugins::registry().get("Parse").unwrap().0;
+        let invalid = parse
+            .run(
+                &(parse.defaults)(),
+                PluginValue::Text(Arc::new("NaN".into())),
+            )
+            .unwrap_err();
+        assert_eq!(preview(&kinds, false, "NaN"), Err(invalid));
+        assert_eq!(preview(&["Parse", "Scale"], false, ""), Err(DISCONNECTED));
+    }
+
+    #[test]
+    fn conversion_cycles_stop_even_through_relays_and_length() {
+        assert_eq!(preview(&["Parse", "Format"], true, ""), Err("Cycle"));
+        assert_eq!(
+            preview(&["Length", "Format", "Reroute"], true, ""),
+            Err("Cycle")
+        );
     }
 
     #[test]

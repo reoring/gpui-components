@@ -4,7 +4,7 @@ use super::*;
 use catalog::{DraftValue, Operation, Spec};
 use gc_flow::NodeCatalog;
 use gpui_kit::component::{
-    ElementExt as _, Icon, IconName, button::ButtonVariants as _, input::Input,
+    ElementExt as _, Icon, IconName, button::ButtonVariants as _, input::Input, tooltip::Tooltip,
 };
 
 /// Includes the gutter between the library and the pane.
@@ -14,7 +14,7 @@ const PRESET_LIMIT: usize = 8;
 
 #[derive(Clone, Copy)]
 pub(super) enum Card {
-    BuiltIn(&'static Spec),
+    Catalog(&'static Spec),
     Preset(u64),
 }
 
@@ -46,11 +46,11 @@ impl Presets {
     }
 
     fn save(&mut self, mut node: Node<Option<DraftValue>>) -> Result<(), String> {
-        let spec = CATALOG
-            .iter()
-            .copied()
-            .find(|spec| spec.name == node.kind)
-            .ok_or("Unknown card kind")?;
+        let bytes = storage::payload_bytes(node.data.as_ref());
+        if bytes > storage::MAX_BYTES {
+            return Err("Preset exceeds 8 MiB".into());
+        }
+        let spec = storage::card_spec(&node).ok_or("Invalid preset type or payload")?;
         // Never recycle a key: an evicted row can still be in a native drag.
         let key = self
             .rows
@@ -61,15 +61,16 @@ impl Presets {
         let name = format!("{} preset {key}", spec.name);
         let hint: SharedString = match &node.data {
             Some(DraftValue::Text(text) | DraftValue::Choice { choice: text }) => {
-                if text.len() > storage::MAX_BYTES {
-                    return Err("Preset exceeds 8 MiB".into());
-                }
                 text.chars().take(128).collect::<String>().into()
             }
             Some(DraftValue::Number { number, enabled }) => {
                 format!("{number} · {}", if *enabled { "on" } else { "off" }).into()
             }
-            None => description(spec).into(),
+            // Show small settings without serializing an arbitrarily large configuration.
+            Some(DraftValue::Plugin { config, .. }) if !config.is_null() && bytes <= 128 => {
+                config.to_string().into()
+            }
+            Some(DraftValue::Plugin { .. }) | None => description(spec).into(),
         };
         // A placed preset starts open so its saved value can be edited immediately.
         node.collapsed = false;
@@ -102,7 +103,19 @@ fn description(spec: &Spec) -> &'static str {
         Operation::Log => "Display text",
         Operation::Meter => "Display a number",
         Operation::Relay => "Forward a value",
+        Operation::Plugin(kind) => plugins::registry().get(kind).unwrap().0.description,
     }
+}
+
+/// Library and picker both receive a trimmed, lower-case search term.
+pub(super) fn matching_specs(query: &str) -> impl Iterator<Item = &'static Spec> {
+    catalog::specs().filter(move |spec| {
+        query.is_empty()
+            || spec.name.to_lowercase().contains(query)
+            || (matches!(spec.operation, Operation::Plugin(_))
+                && ("extensions".starts_with(query)
+                    || description(spec).to_lowercase().contains(query)))
+    })
 }
 
 pub(super) struct Library {
@@ -127,7 +140,7 @@ impl Library {
         Self {
             search,
             query: String::new(),
-            visible: CATALOG.to_vec(),
+            visible: catalog::specs().collect(),
             subflows: Vec::new(),
             scroll: ScrollHandle::new(),
             pane: Rc::default(),
@@ -138,7 +151,7 @@ impl Library {
         self.query = self.search.read(cx).value().trim().to_lowercase();
         let query = self.query.as_str();
         self.visible.clear();
-        self.visible.extend(picker::matching_specs(query));
+        self.visible.extend(matching_specs(query));
         self.subflows.clear();
         self.subflows.extend(
             templates
@@ -305,26 +318,28 @@ impl Example {
                 );
             }
         }
-        let sections: [(&str, &[Operation]); 3] = [
-            (
-                "Sources",
-                &[
-                    Operation::Branch,
-                    Operation::Text,
-                    Operation::Number,
-                    Operation::Signal,
-                ],
-            ),
-            ("Transform", &[Operation::Length, Operation::Relay]),
-            ("Outputs", &[Operation::Log, Operation::Meter]),
+        let sections: [(&str, fn(Operation) -> bool); 4] = [
+            ("Sources", |op| {
+                matches!(
+                    op,
+                    Operation::Branch | Operation::Text | Operation::Number | Operation::Signal
+                )
+            }),
+            ("Transform", |op| {
+                matches!(op, Operation::Length | Operation::Relay)
+            }),
+            ("Extensions", |op| matches!(op, Operation::Plugin(_))),
+            ("Outputs", |op| {
+                matches!(op, Operation::Log | Operation::Meter)
+            }),
         ];
-        for (title, operations) in sections {
+        for (title, includes) in sections {
             let mut matches = self
                 .library
                 .visible
                 .iter()
                 .copied()
-                .filter(|spec| operations.contains(&spec.operation))
+                .filter(|spec| includes(spec.operation))
                 .peekable();
             if matches.peek().is_none() {
                 continue;
@@ -391,7 +406,7 @@ impl Example {
         let (card, name, hint) = match preset {
             Some(row) => (Card::Preset(row.key), row.name.clone(), row.hint.clone()),
             None => (
-                Card::BuiltIn(spec),
+                Card::Catalog(spec),
                 spec.name.into(),
                 description(spec).into(),
             ),
@@ -430,10 +445,12 @@ impl Example {
             .child(
                 v_flex().flex_1().min_w_0().child(title).child(
                     div()
+                        .id("hint")
                         .truncate()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(hint),
+                        .child(hint.clone())
+                        .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx)),
                 ),
             )
             .child(
@@ -520,7 +537,54 @@ impl Example {
 
 #[cfg(test)]
 mod tests {
-    use super::{BRANCH, DraftValue, Node, NodeId, NodeShape, PRESET_LIMIT, Presets, Vec2};
+    use super::{
+        BRANCH, DraftValue, Node, NodeId, NodeShape, PRESET_LIMIT, Presets, Vec2, matching_specs,
+        plugins, storage,
+    };
+
+    #[test]
+    fn extensions_are_discoverable_by_section_name_and_description() {
+        for (plugin, spec) in plugins::registry().entries() {
+            for term in ["extensions", spec.name, plugin.description] {
+                assert!(
+                    matching_specs(&term.to_lowercase()).any(|found| found.name == spec.name),
+                    "missing {} for {term}",
+                    spec.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_configured_preset_creates_independent_scoped_instances() {
+        let mut card = storage::plugin_cards()
+            .find(|node| matches!(&node.data, Some(DraftValue::Plugin { config, .. }) if config.get("factor").is_some()))
+            .unwrap();
+        let Some(DraftValue::Plugin { config, .. }) = &mut card.data else {
+            unreachable!()
+        };
+        config["factor"] = 0.5.into();
+        let mut presets = Presets::default();
+        presets.save(card).unwrap();
+        let key = presets.matching("0.5").next().unwrap().key;
+        let instantiate = |id| {
+            presets
+                .catalog
+                .instantiate(key, NodeId(id), Some(NodeId(10)), Vec2::ZERO)
+                .unwrap()
+        };
+        let mut first = instantiate(11);
+        let Some(DraftValue::Plugin { config, .. }) = &mut first.data else {
+            panic!("missing plugin settings")
+        };
+        config["factor"] = 4.0.into();
+        let second = instantiate(12);
+        assert_eq!(second.parent, Some(NodeId(10)));
+        let Some(DraftValue::Plugin { config, .. }) = second.data else {
+            panic!("missing plugin settings")
+        };
+        assert_eq!(config["factor"], 0.5);
+    }
 
     #[test]
     fn filtering_and_eviction_do_not_retarget_a_dragged_preset() {

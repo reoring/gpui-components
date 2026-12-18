@@ -2303,3 +2303,36 @@ Only a stable kind, version and portable configuration travel with a document.
 - Prove an independent plug-in, widget editing and round trip, two-way conversion, invalid
   and non-finite input, scoped and projected wiring, undo/redo and diagnostic recovery
   using both pure tests and the actual example window.
+
+### 26.27 As built: typed extensions and workflow checks
+
+The **Extensions** section and the connection picker share the card registrations.
+Try Number → Scale → Log: the second drop inserts Format. Switch Scale to 4× and
+run with Number set to 21. The inspector reports a numeric 84 at Scale and the
+Log receives text. Drag Branch's active output to Meter for the opposite conversion.
+Set the inspector's `branch` input to `12.5` rather than its default `main`. This input
+belongs to a run, not to the saved file.
+
+**Checks** shows the number of findings across the whole graph. Open it to reveal
+a problem inside a folded group. A missing input, invalid condition, dependency cycle
+or failed conversion is advisory: independent paths can still run. Only the actual
+cycle members are marked. Checks skip unknown Signal values and inactive outputs;
+they cannot guarantee runtime success.
+
+`NodePlugin` is a trusted, pure unary operation on text or finite numbers, paired with
+a host widget by `PluginRegistry<W>`. See `crates/gc-flow/tests/plugins.rs` for a
+headless host and `crates/gc-flow/examples/flow/plugins.rs` for the Kit controls.
+The example registers compiled Rust callbacks, not shared libraries or scripts.
+A saved configuration has to match its registered kind and version. The conversion
+policy is opt-in; hosts without one still reject mismatched drops.
+
+- Passed in both UI and headless configurations: 88 library and 12 external tests;
+  the ignored scene measurement passed separately. The 64 example tests, rustfmt
+  check and windowed build passed.
+- Linux/Xvfb: verified both conversion directions, lock, retained wire identity,
+  compact and entered groups, single-step undo/redo, Scale and narrow-gap placement
+  at 50/100/200%, picker, preset, copy independence and JSON reload. Invalid plug-in
+  kind, version and config were rejected without replacing the current graph.
+  Revealing and fixing a hidden condition cleared its diagnostic. A failed Parse left
+  an independent Log running; zero restored the complete run. No native Wayland,
+  macOS or device-scale verification.

@@ -1,15 +1,8 @@
 use super::*;
-use catalog::{CATALOG, Spec, type_name};
+use catalog::type_name;
 use gpui_kit::base::input::{Enter, Escape, MoveDown, MoveUp};
 use gpui_kit::component::input::Input;
-use library::{Card, Presets};
-
-pub(super) fn matching_specs(query: &str) -> impl Iterator<Item = &'static Spec> {
-    CATALOG
-        .iter()
-        .copied()
-        .filter(move |spec| query.is_empty() || spec.name.to_lowercase().contains(query))
-}
+use library::{Card, Presets, matching_specs};
 
 struct Choice {
     card: Card,
@@ -50,12 +43,12 @@ impl Picker {
             None => None,
         };
         let query = query.trim().to_lowercase();
-        let builtins = matching_specs(&query)
-            .map(|spec| (Card::BuiltIn(spec), spec, SharedString::from(spec.name)));
+        let cards = matching_specs(&query)
+            .map(|spec| (Card::Catalog(spec), spec, SharedString::from(spec.name)));
         let saved = presets
             .matching(&query)
             .map(|row| (Card::Preset(row.key), row.spec, row.name.clone()));
-        for (card, spec, name) in builtins.chain(saved) {
+        for (card, spec, name) in cards.chain(saved) {
             if let Some(fixed) = fixed {
                 for (&port, &hint) in spec.ports.iter().zip(spec.labels) {
                     if port.role != fixed.role && fixed.socket.accepts(port.socket) {
@@ -185,7 +178,7 @@ impl Example {
         let next = self.next_id.checked_add(1).ok_or("No free identifiers")?;
         let id = NodeId(self.next_id);
         let size = match card {
-            Card::BuiltIn(spec) => spec.size,
+            Card::Catalog(spec) => spec.size,
             Card::Preset(key) => {
                 self.presets
                     .catalog
@@ -242,7 +235,7 @@ impl Example {
         let origin = self.local_position(origin);
         let parent = self.scope();
         let node = match card {
-            Card::BuiltIn(spec) => {
+            Card::Catalog(spec) => {
                 let mut node = spec.create(id, origin, window, cx);
                 node.parent = parent;
                 node

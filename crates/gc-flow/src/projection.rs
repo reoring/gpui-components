@@ -144,6 +144,14 @@ impl<N, E> Projection<N, E> {
                 view.validate_connection(*connection, Some(*edge))?;
                 *connection = resolve(*connection);
             }
+            Edit::Convert { connection, edge } => {
+                view.required_conversion(*connection, *edge)?
+                    .ok_or(FlowError::InvalidStructure)?;
+                *connection = resolve(*connection);
+                if edge.is_none() {
+                    *edge = source.incoming_single(connection.target).map(|old| old.id);
+                }
+            }
             Edit::InsertAt { wire, .. } => {
                 if let Some(wire) = wire {
                     let fixed = wire.fixed;
@@ -659,6 +667,61 @@ mod tests {
         assert_eq!(
             restored.subflow(group.id).unwrap().outputs,
             [EdgeId(94), EdgeId(95), id]
+        );
+    }
+
+    #[test]
+    fn conversions_resolve_compact_ends_and_recover_the_hidden_input_wire() {
+        let mut source = nested();
+        let mut producer = node(11, Some(10), 500., Card);
+        producer.handles[1].socket = Socket(2);
+        source.insert(source.revision(), producer, None).unwrap();
+        let mut projection = Projection::default();
+        let mut state = FlowState::default();
+        state.set_conversion_policy(|_, _| true);
+        projection.prepare(&source, None).unwrap();
+        let view = projection.view(&source);
+        let out = projection.project_endpoint(output(1)).unwrap();
+        let end = state.anchor(view, input(4)).unwrap();
+        for (from, edge) in [(out, None), (input(5), Some(EdgeId(94)))] {
+            state.press(view, Press::Handle(from), state.anchor(view, from).unwrap());
+            let proposal = state.release(view, end).unwrap();
+            assert_eq!(
+                projection.translate(&source, proposal).unwrap(),
+                request(
+                    &source,
+                    Edit::Convert {
+                        connection: connection(1, 4),
+                        edge
+                    }
+                )
+            );
+        }
+
+        projection.prepare(&source, Some(NodeId(10))).unwrap();
+        let view = projection.view(&source);
+        let target = projection.project_endpoint(input(1)).unwrap();
+        let end = state.anchor(view, target).unwrap();
+        let start = state.anchor(view, output(11)).unwrap();
+        state.press(view, Press::Handle(output(11)), start);
+        assert_eq!(state.release(view, end + Vec2::new(80., 0.)), None);
+        state.press(view, Press::Fresh(target), end);
+        let proposal = state.release(view, start).unwrap();
+        assert!(matches!(proposal.edit, Edit::Convert { edge: None, .. }));
+        assert_eq!(
+            projection.translate(&source, proposal.clone()).unwrap(),
+            request(
+                &source,
+                Edit::Convert {
+                    connection: connection(11, 1),
+                    edge: Some(EdgeId(91))
+                }
+            )
+        );
+        projection.prepare(&source, None).unwrap();
+        assert_eq!(
+            projection.translate(&source, proposal),
+            Err(FlowError::StaleRevision)
         );
     }
 

@@ -1,45 +1,21 @@
 //! Worker boundary. Jobs own only values, never editor or window state.
-use std::fmt::{self, Write};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use super::catalog::{DraftValue, Operation};
 use super::condition::decide;
+use super::plugins;
+use gc_flow::PluginValue;
 use gpui_kit::{App, BackgroundExecutor, FallibleTask};
 
 pub(super) const PARALLELISM: usize = 4;
-
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum Value {
-    Text(Arc<String>),
-    Number(f64),
-}
-
-impl fmt::Display for Value {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Number(n) => write!(f, "{n}"),
-            Self::Text(text) => {
-                let mut chars = text.chars();
-                for c in chars.by_ref().take(24) {
-                    let breaks_line = c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
-                    f.write_char(if breaks_line { ' ' } else { c })?;
-                }
-                if chars.next().is_some() {
-                    f.write_char('…')?;
-                }
-                Ok(())
-            }
-        }
-    }
-}
 
 #[derive(Clone)]
 pub(super) struct Job {
     pub operation: Operation,
     pub draft: Option<DraftValue>,
-    pub input: Option<Value>,
+    pub input: Option<PluginValue>,
     pub branch: Arc<String>,
     pub signalled: bool,
 }
@@ -51,32 +27,48 @@ pub(super) enum Failure {
 }
 
 /// Successful value plus the selected output key (zero for single outputs and sinks).
-pub(super) type Outcome = Result<(Value, u32), Failure>;
+pub(super) type Outcome = Result<(PluginValue, u32), Failure>;
 
 pub(super) fn evaluate(job: Job) -> Outcome {
     use Failure::{Permanent, Transient};
+    use PluginValue::{Number, Text};
 
     let value = match (job.operation, job.draft, job.input) {
         (Operation::Branch, Some(DraftValue::Text(predicate)), _) => {
             let yes = decide(&predicate, &job.branch).map_err(Permanent)?;
-            return Ok((Value::Text(job.branch), u32::from(!yes)));
+            return Ok((Text(job.branch), u32::from(!yes)));
         }
-        (Operation::Signal, _, _) if job.signalled => Value::Text(job.branch),
+        (Operation::Signal, _, _) if job.signalled => Text(job.branch),
         (Operation::Signal, _, _) => return Err(Transient("waiting for signal")),
-        (Operation::Text, Some(DraftValue::Choice { choice }), _) => Value::Text(Arc::new(choice)),
+        (Operation::Text, Some(DraftValue::Choice { choice }), _) => Text(Arc::new(choice)),
         (Operation::Number, Some(DraftValue::Number { number, enabled }), _) => {
-            Value::Number(if enabled { number.into() } else { 0. })
+            Number(if enabled { number.into() } else { 0. })
         }
         (Operation::Branch | Operation::Text | Operation::Number, _, _) => {
             return Err(Permanent("missing value"));
         }
-        (Operation::Length, _, Some(Value::Text(text))) => {
-            Value::Number(text.chars().count() as f64)
-        }
-        (Operation::Log, _, Some(value @ Value::Text(_)))
-        | (Operation::Meter, _, Some(value @ Value::Number(_)))
-        | (Operation::Relay, _, Some(value)) => value,
         (_, _, None) => return Err(Permanent("missing input")),
+        (Operation::Plugin(kind), draft, Some(input)) => {
+            let Some(DraftValue::Plugin {
+                plugin,
+                version,
+                config,
+            }) = draft
+            else {
+                return Err(Permanent("missing plug-in configuration"));
+            };
+            let (definition, _) = plugins::registry()
+                .get(kind)
+                .ok_or(Permanent("unknown plug-in"))?;
+            if plugin != kind || version != definition.version {
+                return Err(Permanent("incompatible plug-in configuration"));
+            }
+            definition.run(&config, input).map_err(Permanent)?
+        }
+        (Operation::Length, _, Some(Text(text))) => Number(text.chars().count() as f64),
+        (Operation::Log, _, Some(value @ Text(_)))
+        | (Operation::Meter, _, Some(value @ Number(_)))
+        | (Operation::Relay, _, Some(value)) => value,
         _ => return Err(Permanent("wrong input type")),
     };
     Ok((value, 0))
@@ -143,9 +135,8 @@ impl Dispatch for Workers {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Dispatch, DraftValue, Failure, Job, Operation, PARALLELISM, Value, Workers, evaluate,
-    };
+    use super::{Dispatch, DraftValue, Failure, Job, Operation, PARALLELISM, Workers, evaluate};
+    use gc_flow::PluginValue;
     use gpui_kit::{BackgroundExecutor, PlatformDispatcher, Priority, RunnableVariant};
     use std::sync::{Arc, mpsc};
     use std::time::Duration;
@@ -170,7 +161,7 @@ mod tests {
             Err(Transient("waiting for signal"))
         );
         signal.signalled = true;
-        let expected = Value::Text(Arc::clone(&signal.branch));
+        let expected = PluginValue::Text(Arc::clone(&signal.branch));
         assert_eq!(evaluate(signal), Ok((expected, 0)));
 
         let mut branch = job(Operation::Branch);
@@ -180,7 +171,7 @@ mod tests {
 
         let mut log = job(Operation::Log);
         assert_eq!(evaluate(log.clone()), Err(Permanent("missing input")));
-        log.input = Some(Value::Number(7.));
+        log.input = Some(PluginValue::Number(7.));
         assert_eq!(evaluate(log), Err(Permanent("wrong input type")));
     }
 
@@ -221,14 +212,14 @@ mod tests {
         let (mut workers, ready) = controlled();
         for slot in 0..PARALLELISM {
             let mut length = job(Operation::Length);
-            length.input = Some(Value::Text(Arc::new("界".repeat(slot + 1))));
+            length.input = Some(PluginValue::Text(Arc::new("界".repeat(slot + 1))));
             workers.submit(slot, length);
         }
         let tasks: [_; PARALLELISM] = std::array::from_fn(|_| ready.try_recv().unwrap());
         assert_eq!(workers.try_recv(), None);
         for (slot, task) in tasks.into_iter().enumerate().rev() {
             task.run();
-            let value = Value::Number((slot + 1) as f64);
+            let value = PluginValue::Number((slot + 1) as f64);
             assert_eq!(workers.try_recv(), Some((slot, Ok((value, 0)))));
             assert_eq!(workers.try_recv(), None);
         }
@@ -259,7 +250,7 @@ mod tests {
         let mut next = Workers::with_executor(workers.executor.clone());
         let mut signal = job(Operation::Signal);
         signal.signalled = true;
-        let expected = Value::Text(Arc::clone(&signal.branch));
+        let expected = PluginValue::Text(Arc::clone(&signal.branch));
         next.submit(0, signal);
         late.run();
         assert_eq!(workers.try_recv(), None);

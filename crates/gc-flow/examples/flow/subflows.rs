@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 
 use super::*;
 use catalog::DraftValue;
-use storage::{MAX_BYTES, Portable, freeze, hydrate};
+use storage::{MAX_BYTES, Portable, freeze, hydrate, payload_bytes};
 
 const LIMIT: usize = 8;
 
@@ -70,10 +70,7 @@ impl Templates {
         let mut count = 0;
         for node in &graph.nodes {
             bytes += node.kind.capacity() + node.handles.capacity() * size_of::<Handle>();
-            bytes += match &node.data {
-                Some(DraftValue::Text(s) | DraftValue::Choice { choice: s }) => s.capacity(),
-                Some(DraftValue::Number { .. }) | None => 0,
-            };
+            bytes += payload_bytes(node.data.as_ref());
             if node.shape != NodeShape::Group {
                 count += 1;
             }
@@ -137,7 +134,7 @@ mod tests {
     use super::{
         BRANCH, Change, Connection, DraftValue, Edge, EdgeId, Endpoint, Flow, FlowState, Fragment,
         HashSet, History, LIMIT, LOG, MAX_BYTES, Node, NodeId, NodeShape, Portable, Role, Route,
-        Templates, Vec2, Viewport, catalog, operations,
+        Templates, Vec2, Viewport, catalog, operations, storage,
     };
 
     fn snapshot() -> Portable {
@@ -263,6 +260,33 @@ mod tests {
         assert_eq!(frame.parent, Some(scope));
         assert!(frame.collapsed && frame.handles.is_empty());
         assert_eq!(restored.world_position(child), Some(world + local));
+    }
+
+    #[test]
+    fn templates_copy_extension_settings_and_count_nested_configuration_storage() {
+        let mut graph = snapshot();
+        let mut card = storage::plugin_cards().next().unwrap();
+        card.id = NodeId(90);
+        card.parent = Some(NodeId(4));
+        let settings = card.data.clone();
+        graph.nodes.push(card);
+        let mut templates = Templates::default();
+        templates.save(graph).unwrap();
+        let template = &templates.items[0];
+        let (mut copy, _) = template
+            .instantiate(100, &FlowState::default(), Vec2::new(800., 600.), false)
+            .unwrap();
+        let parent = copy.nodes[template.root].id;
+        let inserted = copy.nodes.last_mut().unwrap();
+        assert_eq!(inserted.parent, Some(parent));
+        assert_eq!(inserted.data, settings);
+        let Some(DraftValue::Plugin { config, .. }) = &mut inserted.data else {
+            panic!("missing plugin settings")
+        };
+        *config = serde_json::json!({"nested": [null]});
+        config["nested"][0] = serde_json::Value::String("x".repeat(MAX_BYTES));
+        assert_eq!(template.graph.nodes.last().unwrap().data, settings);
+        assert_eq!(templates.save(copy).unwrap_err(), "Subflow exceeds 8 MiB");
     }
 
     #[test]
