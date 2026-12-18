@@ -6,8 +6,12 @@
 
 #[path = "flow/catalog.rs"]
 mod catalog;
+#[path = "flow/condition.rs"]
+mod condition;
 #[path = "flow/execution.rs"]
 mod execution;
+#[path = "flow/inspector.rs"]
+mod inspector;
 #[path = "flow/library.rs"]
 mod library;
 #[path = "flow/menu.rs"]
@@ -16,6 +20,8 @@ mod menu;
 mod operations;
 #[path = "flow/picker.rs"]
 mod picker;
+#[path = "flow/run_log.rs"]
+mod run_log;
 #[path = "flow/storage.rs"]
 mod storage;
 
@@ -41,6 +47,8 @@ use picker::Picker;
 const TITLE: &str = "Flow — Branch & Log";
 const HISTORY_LIMIT: usize = 100;
 const FRONTIER_DURATION: Duration = Duration::from_millis(800);
+/// Includes the gutter between the pane and the inspector.
+const RAIL_WIDTH: f32 = 292.;
 type Document = Flow<Option<Draft>, ()>;
 
 fn document(window: &mut Window, cx: &mut Context<Example>) -> Document {
@@ -66,10 +74,25 @@ fn document(window: &mut Window, cx: &mut Context<Example>) -> Document {
 }
 
 struct RunClock {
-    base: (Revision, u64),
     started: Instant,
     progress: f32,
-    summary: SharedString,
+    summary: Option<SharedString>,
+}
+
+#[derive(Default)]
+struct CachedLabel<K> {
+    key: Option<K>,
+    text: SharedString,
+}
+
+impl<K: Copy + PartialEq> CachedLabel<K> {
+    fn get(&mut self, key: K, format: impl FnOnce(K) -> String) -> SharedString {
+        if self.key != Some(key) {
+            self.text = format(key).into();
+            self.key = Some(key);
+        }
+        self.text.clone()
+    }
 }
 
 struct Example {
@@ -78,9 +101,14 @@ struct Example {
     history: History<Option<Draft>, ()>,
     file: storage::FileSlot,
     draft_revision: u64,
+    branch: SharedString,
+    branch_input: Entity<InputState>,
     library: library::Library,
-    execution: Option<execution::Execution>,
+    engine: Box<dyn for<'a> gc_flow::ExecutionEngine<Option<Draft>, (), execution::Inputs<'a>>>,
+    session: gc_flow::RunSession,
     clock: RunClock,
+    zoom_label: CachedLabel<f32>,
+    counts_label: CachedLabel<(usize, usize)>,
     paste_count: u32,
     next_id: u64,
     picker: Option<Picker>,
@@ -205,10 +233,20 @@ fn message(result: Result<&'static str, String>) -> SharedString {
     }
 }
 
+fn status_color(status: NodeStatus, cx: &App) -> Hsla {
+    match status {
+        NodeStatus::Idle | NodeStatus::Queued | NodeStatus::Skipped => cx.theme().muted_foreground,
+        NodeStatus::Running => cx.theme().info,
+        NodeStatus::Succeeded => cx.theme().success,
+        NodeStatus::Failed => cx.theme().danger,
+        NodeStatus::Cancelled => cx.theme().warning,
+    }
+}
+
 fn pane_size(window: &Window) -> Vec2 {
     let size = window.viewport_size();
     Vec2::new(
-        f32::from(size.width) - 48. - library::WIDTH,
+        f32::from(size.width) - 48. - library::WIDTH - RAIL_WIDTH,
         f32::from(size.height) - 112.,
     )
 }
@@ -237,59 +275,77 @@ enum Action {
 }
 
 impl Example {
-    fn trace(&self) -> Option<&execution::Execution> {
-        self.execution
-            .as_ref()
-            .filter(|_| self.clock.base == (self.flow.revision(), self.draft_revision))
+    fn reveal(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(node) = self.flow.node(id) else {
+            return;
+        };
+        self.state.select_nodes(&self.flow, [id]);
+        let center =
+            self.state.position(&self.flow, node) + self.state.size(&self.flow, node) * 0.5;
+        self.state
+            .pan_by(pane_size(window) * 0.5 - self.state.screen(center));
+        self.menu = None;
+        self.close_picker(window, cx);
+    }
+
+    fn trace(&self) -> Option<&dyn gc_flow::ExecutionRun> {
+        self.session
+            .current(self.flow.revision(), self.draft_revision)
+    }
+
+    fn refresh_summary(&mut self) {
+        let summary = self.trace().map(|run| run.summary());
+        if self.clock.summary.as_deref() != summary {
+            self.clock.summary = summary.map(|text| text.to_owned().into());
+        }
     }
 
     fn toggle_run(&mut self, cx: &App) {
-        let base = (self.flow.revision(), self.draft_revision);
-        if self.clock.base == base
-            && let Some(run) = &mut self.execution
-            && run.active()
-        {
-            run.stop();
-            self.clock.summary = run.summary().to_owned().into();
+        if self.trace().is_some_and(|run| run.active()) {
+            self.session.stop();
         } else {
-            let run = execution::Execution::start(&self.flow, cx);
-            self.clock = RunClock {
-                base,
-                started: Instant::now(),
-                progress: 0.,
-                summary: run.summary().to_owned().into(),
-            };
-            self.execution = Some(run);
+            self.session.start(
+                self.engine.as_ref(),
+                &self.flow,
+                &execution::Inputs {
+                    cx,
+                    branch: &self.branch,
+                },
+                self.draft_revision,
+            );
+            self.clock.started = Instant::now();
+            self.clock.progress = 0.;
         }
+        self.refresh_summary();
     }
 
-    fn update_run(&mut self, window: &Window) {
-        let Some(run) = &mut self.execution else {
-            return;
+    fn update_run(&mut self, window: &Window) -> bool {
+        let revision = self.flow.revision();
+        self.session.reconcile(revision, self.draft_revision);
+        let Some(run) = self.trace() else {
+            self.clock.summary = None;
+            return false;
         };
-        if self.clock.base != (self.flow.revision(), self.draft_revision) {
-            self.execution = None;
-            self.clock.summary = SharedString::default();
-            return;
-        }
         if !run.active() {
-            return;
+            return false;
         }
         // Sample once for every wire. Even after a delayed frame, show the next
         // frontier for its own interval rather than skipping over it.
         let now = Instant::now();
         let elapsed = now - self.clock.started;
         if elapsed >= FRONTIER_DURATION {
-            run.advance();
+            self.session.advance(revision, self.draft_revision);
             self.clock.started = now;
             self.clock.progress = 0.;
-            self.clock.summary = run.summary().to_owned().into();
+            self.refresh_summary();
+            if !self.trace().is_some_and(|run| run.active()) {
+                return false;
+            }
         } else {
             self.clock.progress = elapsed.div_duration_f32(FRONTIER_DURATION);
         }
-        if run.active() {
-            window.request_animation_frame();
-        }
+        window.request_animation_frame();
+        true
     }
 
     fn run(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
@@ -502,8 +558,7 @@ impl Example {
 
 impl Render for Example {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.update_run(window);
-        let running = self.execution.as_ref().is_some_and(|run| run.active());
+        let running = self.update_run(window);
         let run_button = Button::new("toggle-run")
             .small()
             .when_else(
@@ -566,13 +621,34 @@ impl Render for Example {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(format!("{:.0}%", self.state.zoom() * 100.)),
+                    .child(
+                        self.zoom_label
+                            .get(self.state.zoom(), |zoom| format!("{:.0}%", zoom * 100.)),
+                    ),
             )
             .child(actions)
             .child(div().flex_1())
             .child(files);
         let pane = flow_element(self, window, cx);
         let pane = self.drop_zone(pane.into_any_element(), cx);
+        let pane = div()
+            .relative()
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .child(pane)
+            .when(self.picker.is_some(), |pane| {
+                pane.child(self.picker_overlay(window, cx))
+            });
+        let rail = v_flex()
+            .flex_none()
+            .w(px(RAIL_WIDTH))
+            .pl(px(12.))
+            .h_full()
+            .gap(px(10.))
+            .child(self.inspector(cx))
+            .child(self.run_log(cx));
         let hint = if self.state.selected_edge().is_some() {
             "Double-click wire to reroute"
         } else if self.selected_group().is_some() {
@@ -582,12 +658,15 @@ impl Render for Example {
         } else {
             "Right-click for actions  ·  L to arrange"
         };
-        let nodes = self.flow.nodes().len();
-        let wires = self.flow.edges().len();
-        let summary = format!(
-            "{nodes} node{}  /  {wires} wire{}",
-            if nodes == 1 { "" } else { "s" },
-            if wires == 1 { "" } else { "s" }
+        let summary = self.counts_label.get(
+            (self.flow.nodes().len(), self.flow.edges().len()),
+            |(nodes, wires)| {
+                format!(
+                    "{nodes} node{}  /  {wires} wire{}",
+                    if nodes == 1 { "" } else { "s" },
+                    if wires == 1 { "" } else { "s" }
+                )
+            },
         );
         v_flex()
             .size_full()
@@ -610,18 +689,12 @@ impl Render for Example {
             .children(self.menu.as_ref().map(|menu| menu.overlay(window)))
             .child(tools)
             .child(
-                h_flex().flex_1().min_h_0().child(self.sidebar(cx)).child(
-                    div()
-                        .relative()
-                        .h_full()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .child(pane)
-                        .when(self.picker.is_some(), |pane| {
-                            pane.child(self.picker_overlay(window, cx))
-                        }),
-                ),
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.sidebar(cx))
+                    .child(pane)
+                    .child(rail),
             )
             .child(
                 h_flex()
@@ -637,15 +710,13 @@ impl Render for Example {
                             .flex_1()
                             .min_w_0()
                             .line_height(px(20.))
-                            .when(self.execution.is_some(), |column| {
-                                column.child(
-                                    div()
-                                        .truncate()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(cx.theme().foreground)
-                                        .child(self.clock.summary.clone()),
-                                )
-                            })
+                            .children(self.clock.summary.clone().map(|summary| {
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(cx.theme().foreground)
+                                    .child(summary)
+                            }))
                             .child(
                                 h_flex()
                                     .gap_3()
@@ -670,7 +741,7 @@ fn main() {
         gpui_kit::init(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, size(px(1280.), px(704.)), cx)),
+            window_bounds: Some(WindowBounds::centered(None, size(px(1536.), px(840.)), cx)),
             titlebar: Some(TitlebarOptions {
                 title: Some(TITLE.into()),
                 ..Default::default()
@@ -696,19 +767,39 @@ fn main() {
                 for spec in CATALOG {
                     registry.register(spec.name, spec.render);
                 }
-                let flow = document(window, cx);
+                let branch = SharedString::from("main");
+                let branch_input =
+                    cx.new(|cx| InputState::new(window, cx).default_value(branch.clone()));
+                cx.subscribe(&branch_input, |host, input, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        host.branch = input.read(cx).value();
+                        host.draft_revision += 1;
+                        cx.notify();
+                    }
+                })
+                .detach();
+                cx.on_focus(&branch_input.focus_handle(cx), window, |host, _, cx| {
+                    if host.picker.take().is_some() {
+                        cx.notify();
+                    }
+                })
+                .detach();
                 Example {
                     registry,
                     route: Route::Bezier,
                     clock: RunClock {
-                        base: (flow.revision(), 0),
                         started: Instant::now(),
                         progress: 0.,
-                        summary: SharedString::default(),
+                        summary: None,
                     },
-                    flow,
+                    zoom_label: CachedLabel::default(),
+                    counts_label: CachedLabel::default(),
+                    flow: document(window, cx),
+                    branch,
+                    branch_input,
                     library: library::Library::new(window, cx),
-                    execution: None,
+                    engine: Box::new(execution::LocalEngine),
+                    session: gc_flow::RunSession::default(),
                     history: History::new(HISTORY_LIMIT),
                     file: storage::FileSlot::new(
                         std::env::args_os()

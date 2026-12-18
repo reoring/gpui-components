@@ -89,7 +89,10 @@ impl Example {
             .gap(px(6.))
             .overflow_y_scroll();
         let sections: [(&str, &[Operation]); 3] = [
-            ("Sources", &[Operation::Branch, Operation::Text, Operation::Number]),
+            (
+                "Sources",
+                &[Operation::Branch, Operation::Text, Operation::Number],
+            ),
             ("Transform", &[Operation::Length, Operation::Relay]),
             ("Outputs", &[Operation::Log, Operation::Meter]),
         ];

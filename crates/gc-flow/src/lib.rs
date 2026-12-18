@@ -9,10 +9,12 @@ mod core;
 mod geometry;
 mod history;
 mod layout;
+mod session;
 mod structure;
 mod transfer;
 pub use geometry::fit_transform;
 pub use history::History;
+pub use session::RunSession;
 
 #[cfg(feature = "ui")]
 mod registry;

@@ -145,8 +145,8 @@ impl Draft {
         }
     }
 
-    /// The text this editor sends out of a Text socket.
-    fn text(&self, cx: &App) -> Option<SharedString> {
+    /// The editable condition or selected preset, not the result of a Branch.
+    pub(super) fn text(&self, cx: &App) -> Option<SharedString> {
         match &self.0 {
             Editor::Text { value, .. } => Some(value.read(cx).clone()),
             Editor::Choice { chosen, .. } => Some((*chosen.read(cx)).into()),
@@ -155,7 +155,7 @@ impl Draft {
     }
 
     /// The number this editor sends out of a Number socket: zero while switched off.
-    fn number(&self, cx: &App) -> Option<f32> {
+    pub(super) fn number(&self, cx: &App) -> Option<f32> {
         match &self.0 {
             Editor::Number { slider, enabled } => Some(if *enabled.read(cx) {
                 slider.read(cx).value().end()
@@ -357,39 +357,84 @@ fn body_font(zoom: f32) -> Pixels {
     px((14. * zoom).clamp(10., 22.))
 }
 
+const DISCONNECTED: &str = "Disconnected";
+
+fn branch_port(predicate: &str, branch: &str) -> Result<u32, &'static str> {
+    condition::decide(predicate, branch).map(|yes| if yes { 0 } else { 1 })
+}
+
+fn branch_output(
+    predicate: &str,
+    branch: &SharedString,
+    key: u32,
+) -> Result<SharedString, &'static str> {
+    if branch_port(predicate, branch)? != key {
+        return Err("Inactive");
+    }
+    Ok(branch.clone())
+}
+
 impl Example {
     fn branch(
         &self,
         view: NodeView<'_, Option<Draft>>,
         _: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> NodeContent {
         let zoom = view.zoom;
         let inset = px(14. * zoom);
         let font = body_font(zoom);
-        let Some(Draft(Editor::Text { input, .. })) = view.node.data.as_ref() else {
+        let Some(Draft(Editor::Text { input, value })) = view.node.data.as_ref() else {
             unreachable!("branch owns a text editor");
         };
+        let port = branch_port(value.read(cx), &self.branch);
+        // At 50% the fixed-height Kit editor still needs room above the first port.
+        let top = if zoom < 0.9 { 4. } else { 10. };
         let input = Input::new(input)
             .aria_label("Condition")
             .with_size(control_size(zoom));
         let mut body = div().relative().size_full().text_size(font).child(
             div()
                 .absolute()
-                .top(px(10. * zoom))
+                .top(px(top * zoom))
                 .left(inset)
                 .right(inset)
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .child(input),
         );
         for (handle, &label) in view.node.handles.iter().zip(BRANCH.labels) {
+            let active = port == Ok(handle.key);
+            let hint = match (port, handle.key) {
+                (Ok(_), 0) => "If true",
+                (Ok(_), _) => "If false",
+                (Err(_), 0) if view.frame.x < 128. => "Error",
+                (Err(error), 0) => error,
+                (Err(_), _) => "",
+            };
             body = body.child(
-                div()
+                h_flex()
                     .absolute()
-                    .right(inset)
+                    .left(inset)
+                    .right(px((14. * zoom).max(12.)))
                     .top(px(handle.offset * view.frame.y - HEADER_HEIGHT * zoom) - font * 0.6)
                     .line_height(font * 1.2)
-                    .child(label),
+                    .justify_between()
+                    .text_color(cx.theme().muted_foreground)
+                    .when(active, |row| {
+                        row.text_color(cx.theme().foreground)
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .child(
+                        div()
+                            .when(port.is_err(), |hint| hint.text_color(cx.theme().danger))
+                            .child(hint),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(4. * zoom))
+                            .when(active, |port| port.child("→"))
+                            .child(label),
+                    ),
             );
         }
         NodeContent {
@@ -501,7 +546,7 @@ impl Example {
         }
     }
 
-    fn source(&self, mut node: NodeId) -> Option<Endpoint> {
+    pub(super) fn source(&self, mut node: NodeId) -> Option<Endpoint> {
         // A cycle of relays has no producer. Do not recurse or allocate a visited set.
         for _ in 0..self.flow.nodes().len() {
             let from = self
@@ -521,20 +566,30 @@ impl Example {
         None
     }
 
-    fn text_at(&self, from: Endpoint, cx: &App) -> Option<SharedString> {
-        self.flow.node(from.node)?.data.as_ref()?.text(cx)
+    pub(super) fn text_at(&self, from: Endpoint, cx: &App) -> Result<SharedString, &'static str> {
+        let draft = self
+            .flow
+            .node(from.node)
+            .and_then(|node| node.data.as_ref())
+            .ok_or(DISCONNECTED)?;
+        if let Editor::Text { value, .. } = &draft.0 {
+            return branch_output(value.read(cx), &self.branch, from.key);
+        }
+        draft.text(cx).ok_or(DISCONNECTED)
+    }
+
+    fn length_at(&self, node: NodeId, cx: &App) -> Result<usize, &'static str> {
+        let from = self.source(node).ok_or(DISCONNECTED)?;
+        Ok(self.text_at(from, cx)?.chars().count())
     }
 
     /// A Number source sends its gated value; a Length sends the length of its input text.
-    fn number_at(&self, from: Endpoint, cx: &App) -> Option<f32> {
-        let node = self.flow.node(from.node)?;
+    pub(super) fn number_at(&self, from: Endpoint, cx: &App) -> Result<f32, &'static str> {
+        let node = self.flow.node(from.node).ok_or(DISCONNECTED)?;
         match &node.data {
-            Some(draft) => draft.number(cx),
-            None if node.kind == LENGTH.name => {
-                let text = self.text_at(self.source(node.id)?, cx)?;
-                Some(text.chars().count() as f32)
-            }
-            None => None,
+            Some(draft) => draft.number(cx).ok_or(DISCONNECTED),
+            None if node.kind == LENGTH.name => self.length_at(node.id, cx).map(|n| n as f32),
+            None => Err(DISCONNECTED),
         }
     }
 
@@ -555,7 +610,9 @@ impl Example {
         readout(
             view,
             caption,
-            source.and_then(|ep| self.text_at(ep, cx)),
+            source
+                .ok_or(DISCONNECTED)
+                .and_then(|ep| self.text_at(ep, cx)),
             cx,
         )
     }
@@ -566,14 +623,11 @@ impl Example {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> NodeContent {
-        let text = self
-            .source(view.node.id)
-            .and_then(|ep| self.text_at(ep, cx));
+        let length = self.length_at(view.node.id, cx);
         readout(
             view,
             "Text → Number",
-            text.map(|s| {
-                let count = s.chars().count();
+            length.map(|count| {
                 format!("{count} character{}", if count == 1 { "" } else { "s" }).into()
             }),
             cx,
@@ -598,6 +652,7 @@ impl Example {
                 "Number"
             },
             source
+                .ok_or(DISCONNECTED)
                 .and_then(|ep| self.number_at(ep, cx))
                 .map(|n| format!("{n:.0}").into()),
             cx,
@@ -608,10 +663,14 @@ impl Example {
 fn readout(
     view: NodeView<'_, Option<Draft>>,
     caption: &'static str,
-    value: Option<SharedString>,
+    value: Result<SharedString, &'static str>,
     cx: &App,
 ) -> NodeContent {
     let zoom = view.zoom;
+    let reading = match value {
+        Ok(text) => div().child(text),
+        Err(reason) => div().text_color(cx.theme().muted_foreground).child(reason),
+    };
     let body = v_flex()
         .size_full()
         .justify_center()
@@ -619,12 +678,7 @@ fn readout(
         .gap(px(6. * zoom))
         .text_size(body_font(zoom))
         .child(div().text_color(cx.theme().muted_foreground).child(caption))
-        .child(
-            div()
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .child(value.unwrap_or_else(|| "Disconnected".into())),
-        );
+        .child(reading.truncate().font_weight(FontWeight::MEDIUM));
     NodeContent {
         title: view.node.kind.clone().into(),
         body: body.into_any_element(),
@@ -634,7 +688,7 @@ fn readout(
 #[cfg(test)]
 mod tests {
     // Not `super::*`: the GPUI glob exports a `test` attribute that shadows `#[test]`.
-    use super::{CATALOG, DraftValue, PRESETS, Spec};
+    use super::{CATALOG, DraftValue, PRESETS, SharedString, Spec, branch_output};
 
     fn spec(name: &str) -> &'static Spec {
         CATALOG.iter().copied().find(|s| s.name == name).unwrap()
@@ -654,6 +708,30 @@ mod tests {
             assert!(spec(name).accepts(parse("null").as_ref()));
             assert!(!spec(name).accepts(text.as_ref()));
         }
+    }
+
+    #[test]
+    fn preview_delivers_context_only_on_the_picked_output() {
+        let branch = SharedString::from("feature/a-b");
+        for (predicate, active) in [("branch != main", 0), ("branch == main", 1)] {
+            assert_eq!(branch_output(predicate, &branch, active).unwrap(), branch);
+            assert_eq!(
+                branch_output(predicate, &branch, 1 - active),
+                Err("Inactive")
+            );
+            assert_eq!(
+                branch_output("branch =", &branch, active),
+                Err("Invalid condition")
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_free_text_remains_an_editable_branch_draft() {
+        let json = r#""Send a notification""#;
+        let draft = parse(json);
+        assert!(spec("Branch").accepts(draft.as_ref()));
+        assert_eq!(serde_json::to_string(&draft).unwrap(), json);
     }
 
     #[test]

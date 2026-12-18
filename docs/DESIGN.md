@@ -1571,7 +1571,7 @@ keys inside the terminal, and a binding the Kit adds later would take a key from
 Goal: an application can put a real Kit input inside a node, connect one of its outputs to
 another node, and accept or refuse that edit. Moving or zooming the view must not change what
 the graph means. The reference is [xyflow/system at a50bf03](https://github.com/xyflow/xyflow/tree/a50bf035631cc993177a5d93745363433bba71ab/packages/system/src)
-(`@xyflow/system` 1.0.2), not a browser running React Flow. Verified increments: §26.7, §26.9, §26.11, §26.13, §26.15 and §26.17.
+(`@xyflow/system` 1.0.2), not a browser running React Flow. Verified increments: §26.7, §26.9, §26.11, §26.13, §26.15, §26.17 and §26.19.
 
 ### 26.1 Domain and ownership
 
@@ -2044,3 +2044,34 @@ protection against document and input revisions. The adapter owns wall time and 
   variable are separate: only the former persists. Test an independent engine with no
   UI, both routes, failure and skip propagation, replay invalidation, log-to-node
   navigation and pan/zoom/drop behaviour in the narrower pane.
+
+### 26.19 As built: conditional runs, inspection and execution adapters
+
+The Branch behaviour in §26.18 supersedes §26.17. Run the same four-card graph with
+**branch** set to `main`: Log receives `main`, while Length and Meter are skipped.
+Set the input to `staging` and run again: Log is skipped and Meter receives `7`.
+The inspector input is transient and case-sensitive. Only the condition on the card
+is saved. Bare literals in comparisons cannot contain spaces or quotes. An invalid
+predicate fails the dependent path; it never silently selects No.
+
+Select a card header, group, relay or wire to see the corresponding details. Click an
+endpoint or run-log row to select and centre its node at the current zoom. The log shows
+newest events first; steps are logical, not elapsed milliseconds. Stopping keeps the log;
+a new run replaces it. Editing the document, a draft or the run input invalidates it.
+
+To supply another runner, implement `ExecutionEngine<N, E, I>` and `ExecutionRun` using
+only `gc_flow`. Pass the engine, graph, input and an input revision to `RunSession::start`.
+Use the current graph and input revisions for `current`, `advance` and `reconcile`. Advance
+on the host's schedule and bump the input revision on non-document changes. The session
+stops outstanding work on invalidation, replacement or drop. See `crates/gc-flow/tests/custom_engine.rs`
+for two headless meters and `examples/flow.rs` in that crate for the native adapter.
+The local engine supports the existing single-input catalog, not arbitrary scripts.
+
+- `scripts/cargo.sh test -p gc-flow`, with and without default features: 64 library and
+  3 public engine integration tests per build. `scripts/cargo.sh test -p gc-flow --example flow`:
+  18 tests. Native build and `rustfmt --check` passed.
+- Linux/Xvfb at 1536 × 840: compared wire pixels on both branches, `!=` and invalid
+  predicates. Only the chosen route moved. Also exercised constants, a relay, cancellation,
+  log scrolling and navigation, group/selection inspection, undo/load invalidation and
+  sidebar drops at 50/100/200%. The previous graph re-saved byte-for-byte without run state.
+  No native Wayland, HiDPI or macOS verification.
