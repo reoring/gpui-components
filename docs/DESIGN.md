@@ -1571,7 +1571,7 @@ keys inside the terminal, and a binding the Kit adds later would take a key from
 Goal: an application can put a real Kit input inside a node, connect one of its outputs to
 another node, and accept or refuse that edit. Moving or zooming the view must not change what
 the graph means. The reference is [xyflow/system at a50bf03](https://github.com/xyflow/xyflow/tree/a50bf035631cc993177a5d93745363433bba71ab/packages/system/src)
-(`@xyflow/system` 1.0.2), not a browser running React Flow. Verified increments: §26.7, §26.9, §26.11, §26.13, §26.15, §26.17, §26.19 and §26.21.
+(`@xyflow/system` 1.0.2), not a browser running React Flow. For verified behaviour see the “As built” subsections through §26.23.
 
 ### 26.1 Domain and ownership
 
@@ -2169,3 +2169,41 @@ the previous host-paced protocol.
   eviction and old IDs, then compare indexed and exhaustive candidate membership, route
   counts and elapsed time on the same synthetic scene. Report warm queries separately
   from building the cache; do not call a CPU query time a frame time.
+
+### 26.23 As built: group execution, previews, history and indexed scenes
+
+Select a group header. **Run group** runs the nested members and the producers they
+depend on, not the other consumers of those producers. The inspector shows incoming
+and outgoing boundary values. **Save subflow** adds a snapshot to the searchable library;
+**+** inserts an independent instance. Reconnect external inputs explicitly. Up to eight
+templates of at most 8 MiB each live in the session. A placed instance is an ordinary
+editable group, saved in v1 files. There is no live link to the template.
+
+**Received** is an input delivered to a node, **Produced** is a computed output.
+The live card can preview a value before it is received. Text samples retain up to
+128 Unicode scalar values and the full length. **History** keeps 20 runs in memory,
+up to 512 events and 256 node snapshots per run, with truncation indicated. Select a
+run and click a coloured step to navigate its trace. Long histories combine steps into
+at most 20 segments. The data panel shows that node's last observed values in the run,
+not a replay of its memory at each event. Elapsed time includes pauses and animations.
+**Reveal** is available only while the document and input revisions match.
+
+`Scene::prepare` indexes accepted frames and route bounds. A route change rebuilds paths;
+pan, zoom and trace changes reuse them. The editor uses live geometry during move/resize.
+Above 256 nodes the minimap groups frames into at most 256 background bins, plus selection.
+A debug-build CPU measurement with 2,560 nodes and 2,520 SmoothStep wires over 20 pans
+took 57.795 ms with exhaustive projection, 5.519 ms to build the scene, then 0.084 ms
+for all warm queries with no rerouting. Both paths returned the same ordered candidates.
+These are query times, not frame times. Reproduce with:
+
+```sh
+scripts/cargo.sh test -p gc-flow --no-default-features measure_scene_queries -- --ignored --nocapture
+```
+
+- `scripts/cargo.sh test -p gc-flow` with and without default features: 71 library and
+  5 public API tests per build; the ignored measurement ran separately. Example: 40 tests.
+  Native build and `rustfmt --check` passed.
+- Linux/Xvfb: ran nested and independent groups, verified scoped breakpoints and exports,
+  restored separate template drafts, and checked sample history after replacing a document.
+  A 2,402-node / 1,201-wire window supported picking a crossing wire with both ends offscreen,
+  route changes, drag/resize, undo, pan, zoom and minimap navigation. No macOS or HiDPI proof.

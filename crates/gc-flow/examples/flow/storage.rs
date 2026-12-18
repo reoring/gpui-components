@@ -8,8 +8,8 @@ use tempfile::NamedTempFile;
 
 use super::*;
 
-const MAX_BYTES: usize = 8 * 1024 * 1024;
-type Portable = Fragment<Option<catalog::DraftValue>, ()>;
+pub(super) const MAX_BYTES: usize = 8 * 1024 * 1024;
+pub(super) type Portable = Fragment<Option<catalog::DraftValue>, ()>;
 
 /// One explicit file per editor. A first save never overwrites an existing file.
 pub(super) struct FileSlot {
@@ -108,7 +108,7 @@ fn validate(graph: &Portable) -> Result<(), String> {
     Ok(())
 }
 
-fn freeze(graph: Fragment<Option<Draft>, ()>, cx: &App) -> Portable {
+pub(super) fn freeze(graph: Fragment<Option<Draft>, ()>, cx: &App) -> Portable {
     Portable {
         nodes: graph
             .nodes
@@ -119,7 +119,7 @@ fn freeze(graph: Fragment<Option<Draft>, ()>, cx: &App) -> Portable {
     }
 }
 
-fn hydrate(
+pub(super) fn hydrate(
     graph: Portable,
     window: &mut Window,
     cx: &mut Context<Example>,

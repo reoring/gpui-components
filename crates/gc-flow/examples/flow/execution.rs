@@ -4,8 +4,8 @@ use super::catalog::{CATALOG, DraftValue, Operation};
 use super::jobs::{Dispatch, Failure, Job, Outcome, PARALLELISM, Value, Workers};
 use super::{Document, Draft};
 use gc_flow::{
-    DebugCommand, EdgeId, Endpoint, ExecutionEngine, ExecutionRun, Flow, NodeId, NodeShape,
-    NodeStatus, Role, RunEvent, RunPhase,
+    DebugCommand, EdgeId, Endpoint, ExecutionEngine, ExecutionRun, Flow, NodeId, NodePreview,
+    NodeShape, NodeStatus, Role, RunEvent, RunPhase, Sample, Subflow,
 };
 use gpui_kit::App;
 use smallvec::SmallVec;
@@ -23,7 +23,7 @@ pub(super) struct Inputs<'a> {
     pub cx: &'a App,
     pub branch: &'a str,
     pub breakpoints: &'a HashSet<NodeId>,
-    pub scope: Option<&'a gc_flow::Subflow>,
+    pub scope: Option<&'a Subflow>,
     pub step: bool,
 }
 
@@ -33,6 +33,7 @@ impl<'a> ExecutionEngine<Option<Draft>, (), Inputs<'a>> for LocalEngine {
             flow,
             input.branch,
             input.breakpoints,
+            input.scope,
             input.step,
             Workers::new(input.cx),
             |data| data.as_ref().map(|draft| draft.save(input.cx)),
@@ -43,7 +44,8 @@ impl<'a> ExecutionEngine<Option<Draft>, (), Inputs<'a>> for LocalEngine {
 #[derive(Clone, Copy)]
 struct Wire {
     id: EdgeId,
-    port: u32,
+    source_port: u32,
+    target_port: u32,
     target: usize,
 }
 
@@ -54,6 +56,40 @@ struct Step {
     breakpoint: bool,
     attempts: usize,
     outgoing: SmallVec<[Wire; 1]>,
+    preview: NodePreview,
+}
+
+impl Step {
+    // A successful computation publishes its output even without a local consumer.
+    // Relay and fan-out copy only the bounded observation, never the full text.
+    fn record_output(&mut self, value: &Value, port: u32) {
+        let sample = match self.operation {
+            Operation::Log | Operation::Meter => return,
+            Operation::Relay => self.preview.inputs[0].1.clone(),
+            _ => match value {
+                Value::Number(n) => Sample::Number(*n),
+                Value::Text(text) => Sample::Text {
+                    chars: text.chars().count(),
+                    text: text
+                        .chars()
+                        .take(128)
+                        .map(|c| {
+                            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                                ' '
+                            } else {
+                                c
+                            }
+                        })
+                        .collect(),
+                },
+            },
+        };
+        self.preview.outputs = match self.operation {
+            Operation::Branch if port == 0 => vec![(0, sample), (1, Sample::Inactive)],
+            Operation::Branch => vec![(0, Sample::Inactive), (1, sample)],
+            _ => vec![(port, sample)],
+        };
+    }
 }
 
 struct Ready {
@@ -118,10 +154,12 @@ impl<D: Dispatch> Execution<D> {
         flow: &Flow<N, ()>,
         branch: &str,
         breakpoints: &HashSet<NodeId>,
+        scope: Option<&Subflow>,
         step: bool,
         workers: D,
         read: impl Fn(&N) -> Option<DraftValue>,
     ) -> Self {
+        let capacity = scope.map_or(flow.nodes().len(), |scope| scope.required.len());
         let mut run = Self {
             workers,
             branch: Arc::new(branch.to_owned()),
@@ -129,8 +167,8 @@ impl<D: Dispatch> Execution<D> {
             pending_signals: 0,
             phase: RunPhase::Computing,
             drive: if step { Drive::Step } else { Drive::Run },
-            steps: Vec::with_capacity(flow.nodes().len()),
-            indices: HashMap::with_capacity(flow.nodes().len()),
+            steps: Vec::with_capacity(capacity),
+            indices: HashMap::with_capacity(capacity),
             ready: VecDeque::new(),
             retries: BinaryHeap::new(),
             batch: SmallVec::new(),
@@ -146,6 +184,9 @@ impl<D: Dispatch> Execution<D> {
             summary: String::new(),
         };
         for node in flow.nodes() {
+            if scope.is_some_and(|scope| !scope.required.contains(&node.id)) {
+                continue;
+            }
             let operation = match node.shape {
                 NodeShape::Group => continue,
                 NodeShape::Reroute => Operation::Relay,
@@ -166,6 +207,7 @@ impl<D: Dispatch> Execution<D> {
                 breakpoint: breakpoints.contains(&node.id),
                 attempts: 0,
                 outgoing: SmallVec::new(),
+                preview: NodePreview::default(),
             });
             // Consumers have one single-input socket. Only roots need editor data.
             let input = Endpoint {
@@ -182,13 +224,18 @@ impl<D: Dispatch> Execution<D> {
         }
         for edge in flow.edges() {
             let wire = edge.connection;
-            run.steps[run.indices[&wire.source.node]]
-                .outgoing
-                .push(Wire {
-                    id: edge.id,
-                    port: wire.source.key,
-                    target: run.indices[&wire.target.node],
-                });
+            let (Some(&source), Some(&target)) = (
+                run.indices.get(&wire.source.node),
+                run.indices.get(&wire.target.node),
+            ) else {
+                continue;
+            };
+            run.steps[source].outgoing.push(Wire {
+                id: edge.id,
+                source_port: wire.source.key,
+                target_port: wire.target.key,
+                target,
+            });
         }
 
         run.schedule(Instant::now());
@@ -376,7 +423,8 @@ impl<D: Dispatch> Execution<D> {
     }
 
     fn begin(&mut self, index: usize, value: Value, port: u32) {
-        let step = &self.steps[index];
+        let step = &mut self.steps[index];
+        step.record_output(&value, port);
         let detail = match step.operation {
             Operation::Branch => format!("{}: {value}", if port == 0 { "Yes" } else { "No" }),
             Operation::Signal if step.attempts > 1 => {
@@ -393,7 +441,7 @@ impl<D: Dispatch> Execution<D> {
         self.transition(index, NodeStatus::Running, detail);
         for i in 0..self.steps[index].outgoing.len() {
             let wire = self.steps[index].outgoing[i];
-            if wire.port == port {
+            if wire.source_port == port {
                 self.transfers.insert(wire.id);
             } else {
                 let reason = if port == 0 {
@@ -419,11 +467,23 @@ impl<D: Dispatch> Execution<D> {
                 .into_iter()
                 .filter(|wire| self.transfers.contains(&wire.id));
             if let Some(last) = selected.next_back() {
+                // All selected wires share one output. Only delivery, not the start
+                // of an animation, makes an input observable at the destination.
+                let output = step
+                    .preview
+                    .outputs
+                    .iter()
+                    .position(|(key, _)| *key == last.source_port)
+                    .unwrap();
+                let mut receive = |wire: Wire, value| {
+                    let sample = self.steps[index].preview.outputs[output].1.clone();
+                    self.steps[wire.target].preview.inputs = vec![(wire.target_port, sample)];
+                    self.ready.push_back(Ready::consumer(wire.target, value));
+                };
                 for wire in selected {
-                    self.ready
-                        .push_back(Ready::consumer(wire.target, value.clone()));
+                    receive(wire, value.clone());
                 }
-                self.ready.push_back(Ready::consumer(last.target, value));
+                receive(last, value);
             }
         }
         self.transfers.clear();
@@ -604,6 +664,11 @@ impl<D: Dispatch> ExecutionRun for Execution<D> {
     fn events(&self) -> &[RunEvent] {
         &self.events
     }
+
+    fn preview(&self, id: NodeId) -> Option<&NodePreview> {
+        let preview = &self.steps[*self.indices.get(&id)?].preview;
+        (!preview.inputs.is_empty() || !preview.outputs.is_empty()).then_some(preview)
+    }
 }
 
 #[cfg(test)]
@@ -617,7 +682,7 @@ mod tests {
     };
     use gc_flow::{
         Connection, Edge, EdgeId, Endpoint, ExecutionRun, Flow, Handle, Node, NodeId, NodeShape,
-        NodeStatus, Role, RunPhase, Vec2,
+        NodeStatus, Role, RunPhase, Sample, Vec2,
     };
     use std::time::{Duration, Instant};
 
@@ -658,7 +723,23 @@ mod tests {
         marks: &[u64],
         step: bool,
     ) -> Run {
-        let nodes = cards
+        Execution::snapshot(
+            &document(cards, wires, &[]),
+            branch,
+            &marks.iter().copied().map(NodeId).collect(),
+            None,
+            step,
+            Manual::default(),
+            Clone::clone,
+        )
+    }
+
+    fn document<const N: usize>(
+        cards: [(&str, Option<DraftValue>); N],
+        wires: &[(u64, u32, u64)],
+        parents: &[(u64, u64)],
+    ) -> Flow<Option<DraftValue>, ()> {
+        let mut nodes: Vec<_> = cards
             .into_iter()
             .enumerate()
             .map(|(i, (kind, data))| {
@@ -692,6 +773,9 @@ mod tests {
                 }
             })
             .collect();
+        for &(child, parent) in parents {
+            nodes[child as usize - 1].parent = Some(NodeId(parent));
+        }
         let edges = wires
             .iter()
             .enumerate()
@@ -712,14 +796,7 @@ mod tests {
                 data: (),
             })
             .collect();
-        Execution::snapshot(
-            &Flow::try_new(nodes, edges).unwrap(),
-            branch,
-            &marks.iter().copied().map(NodeId).collect(),
-            step,
-            Manual::default(),
-            Clone::clone,
-        )
+        Flow::try_new(nodes, edges).unwrap()
     }
 
     // Reach the first presentation boundary, then each subsequent boundary.
@@ -746,6 +823,113 @@ mod tests {
             .iter()
             .map(|event| (event.step, event.node.0, event.status))
             .collect()
+    }
+
+    #[test]
+    fn group_imports_shared_producers_and_exposes_exports_without_running_consumers() {
+        let flow = document(
+            [
+                ("Group", None),
+                ("Group", None),
+                yes(),
+                ("Reroute", None),
+                ("Length", None),
+                ("Log", None),
+                ("Meter", None),
+                ("Length", None), // unrelated missing input
+                ("Signal", None),
+                ("Log", None),
+                (
+                    "Number",
+                    Some(DraftValue::Number {
+                        number: 42.,
+                        enabled: true,
+                    }),
+                ),
+                ("Log", None),
+            ],
+            &[
+                (3, 0, 4),
+                (4, 0, 5),
+                (3, 1, 6),
+                (5, 0, 7),
+                (3, 0, 10),
+                (4, 0, 12),
+            ],
+            &[(2, 1), (5, 2), (6, 1), (11, 2), (12, 2)],
+        );
+        let scope = flow.subflow(NodeId(1)).unwrap();
+        let branch = format!("{}終", "界".repeat(128));
+        let text = Sample::Text {
+            text: "界".repeat(128),
+            chars: 129,
+        };
+        let mut run = Execution::snapshot(
+            &flow,
+            &branch,
+            &[5, 6, 8].map(NodeId).into(),
+            Some(&scope),
+            false,
+            Manual::default(),
+            Clone::clone,
+        );
+        assert!(!run.awaiting_signal());
+        assert!(!run.control(Breakpoint(NodeId(7), true)));
+        assert!(run.preview(NodeId(3)).is_none());
+        run.advance();
+        assert!(run.transferring(EdgeId(1)));
+        assert!(!run.transferring(EdgeId(5)));
+        assert_eq!(run.status(NodeId(6)), Skipped);
+        assert!(run.preview(NodeId(6)).is_none());
+        assert!(run.preview(NodeId(4)).is_none());
+        assert_eq!(
+            run.preview(NodeId(3)).unwrap().outputs,
+            [(0, text.clone()), (1, Sample::Inactive)]
+        );
+        assert_eq!(
+            run.preview(NodeId(11)).unwrap().outputs,
+            [(0, Sample::Number(42.))]
+        );
+
+        transfer(&mut run);
+        let relay = run.preview(NodeId(4)).unwrap();
+        assert_eq!(relay.inputs, [(0, text.clone())]);
+        assert_eq!(relay.outputs, relay.inputs);
+        assert!(run.preview(NodeId(5)).is_none());
+        run.advance();
+        assert_eq!(run.status(NodeId(5)), Paused);
+        let length = run.preview(NodeId(5)).unwrap();
+        assert_eq!(length.inputs, [(0, text.clone())]);
+        assert!(length.outputs.is_empty());
+        assert!(run.control(Step));
+        run.advance();
+        assert!(!run.transferring(EdgeId(4)));
+        assert_eq!(
+            run.preview(NodeId(5)).unwrap().outputs,
+            [(0, Sample::Number(129.))]
+        );
+        run.advance();
+        assert_eq!(run.status(NodeId(12)), Paused);
+        assert!(run.control(Continue));
+        run.advance();
+        run.advance();
+        assert!(!run.active());
+        assert!(
+            run.summary()
+                .starts_with("5/6 succeeded · 1 skipped · Log: ")
+        );
+        let log = run.preview(NodeId(12)).unwrap();
+        assert_eq!(log.inputs, [(0, text)]);
+        assert!(log.outputs.is_empty());
+        for id in [1, 2, 7, 8, 9, 10].map(NodeId) {
+            assert_eq!(run.status(id), Idle);
+            assert!(run.preview(id).is_none());
+        }
+        assert!(
+            run.events()
+                .iter()
+                .all(|e| scope.required.contains(&e.node))
+        );
     }
 
     #[test]
@@ -805,6 +989,15 @@ mod tests {
             &[(1, 0, 2), (1, 1, 3), (1, 1, 6), (3, 0, 4), (4, 0, 5)],
         );
         assert_eq!(run.events()[0].detail, "No: a\u{301}界");
+        let text = Sample::Text {
+            text: "a\u{301}界".into(),
+            chars: 3,
+        };
+        assert_eq!(
+            run.preview(NodeId(1)).unwrap().outputs,
+            [(0, Sample::Inactive), (1, text.clone())]
+        );
+        assert!(run.preview(NodeId(2)).is_none());
         assert_eq!(run.status(NodeId(2)), Skipped);
         assert!(!run.transferring(EdgeId(1)));
         assert!(run.transferring(EdgeId(2)));
@@ -824,6 +1017,11 @@ mod tests {
         transfer(&mut run);
         assert!(!run.active());
         assert_eq!(run.summary(), "5/6 succeeded · 1 skipped · Meter: 3");
+        assert_eq!(run.preview(NodeId(3)).unwrap().inputs, [(0, text.clone())]);
+        assert_eq!(run.preview(NodeId(6)).unwrap().inputs, [(0, text)]);
+        let meter = run.preview(NodeId(5)).unwrap();
+        assert_eq!(meter.inputs, [(0, Sample::Number(3.))]);
+        assert!(meter.outputs.is_empty());
     }
 
     #[test]
@@ -868,6 +1066,7 @@ mod tests {
                 (0, 2, Failed)
             ]
         );
+        assert!((1..=4).all(|id| run.preview(NodeId(id)).is_none()));
         let reason = &run.events()[0].detail;
         assert!(!reason.is_empty());
         assert!(run.summary().contains(&format!("4 failed: {reason}")));
@@ -889,6 +1088,16 @@ mod tests {
         transfer(&mut run);
         transfer(&mut run);
         assert!(run.events()[0].detail.ends_with('…'));
+        assert_eq!(
+            run.preview(NodeId(2)).unwrap().inputs,
+            [(
+                0,
+                Sample::Text {
+                    text: format!("{} {}", "界".repeat(12), "界".repeat(12)),
+                    chars: 25,
+                }
+            )]
+        );
         assert!(run.events().iter().all(|e| !e.detail.contains('\n')));
         assert!(run.summary().contains("Meter: 25"));
     }
@@ -936,6 +1145,18 @@ mod tests {
         transfer(&mut run);
         assert!(!run.active());
         assert!(run.summary().contains("2 failed: missing input"));
+        assert!(run.preview(NodeId(1)).is_none());
+        assert!(run.preview(NodeId(2)).is_none());
+        assert_eq!(
+            run.preview(NodeId(3)).unwrap().outputs,
+            [(
+                0,
+                Sample::Text {
+                    text: "Deploy to staging".into(),
+                    chars: 17,
+                }
+            )]
+        );
         assert!(run.summary().contains("Log: Deploy to staging"));
     }
 
@@ -979,6 +1200,12 @@ mod tests {
         assert_eq!(run.status(NodeId(3)), Cancelled);
         assert_eq!(run.status(NodeId(4)), Skipped);
         assert_eq!(run.summary(), "Stopped · 1/4 succeeded · 1 skipped");
+        assert_eq!(
+            run.preview(NodeId(2)).unwrap().outputs,
+            [(0, Sample::Number(4.))]
+        );
+        assert!(run.preview(NodeId(3)).is_none());
+        assert!(run.preview(NodeId(4)).is_none());
         run.stop();
         assert_eq!(
             transitions(&run),
@@ -1015,6 +1242,7 @@ mod tests {
         assert!(!run.transferring(EdgeId(1)));
         assert_eq!(run.phase(), RunPhase::Computing);
         assert!(run.events().is_empty());
+        assert!((1..=6).all(|id| run.preview(NodeId(id)).is_none()));
         run.workers.hold = 0;
         run.advance();
         assert_eq!(run.phase(), RunPhase::Transferring);
@@ -1170,6 +1398,7 @@ mod tests {
         let now = Instant::now();
         run.advance_at(now);
         assert_eq!(run.status(NodeId(1)), Retrying);
+        assert!(run.preview(NodeId(1)).is_none());
         assert!(!run.transferring(EdgeId(1)));
         assert!(run.transferring(EdgeId(2)));
         run.advance_at(now);
@@ -1191,10 +1420,26 @@ mod tests {
             run.events().last().unwrap().detail,
             "Recovered on attempt 2/3"
         );
+        let output = run.preview(NodeId(1)).unwrap();
+        assert_eq!(
+            output.outputs,
+            [(
+                0,
+                Sample::Text {
+                    text: "feature".into(),
+                    chars: 7,
+                }
+            )]
+        );
+        assert!(run.preview(NodeId(3)).is_none());
         run.advance_at(retry);
         run.advance_at(retry);
         run.advance_at(retry);
         assert_eq!(run.summary(), "4/4 succeeded · Log: feature");
+        assert_eq!(
+            run.preview(NodeId(3)).unwrap().inputs,
+            run.preview(NodeId(1)).unwrap().outputs
+        );
         assert!(!run.awaiting_signal());
     }
 
@@ -1273,6 +1518,8 @@ mod tests {
         assert!(run.events()[2].detail.contains("retries exhausted"));
         assert_eq!(run.events()[3].detail, "upstream failed");
         assert_eq!(run.summary(), "0/2 succeeded · 2 failed: retries exhausted");
+        assert!(run.preview(NodeId(1)).is_none());
+        assert!(run.preview(NodeId(2)).is_none());
     }
 
     #[test]
@@ -1301,6 +1548,8 @@ mod tests {
             assert_eq!(run.events(), log);
             assert_eq!(run.workers.pending.len(), pending);
             assert!(!run.transferring(EdgeId(1)));
+            assert!(run.preview(NodeId(1)).is_none());
+            assert!(run.preview(NodeId(2)).is_none());
         }
         let fresh = run("new", cards, &wires);
         assert!(fresh.awaiting_signal());

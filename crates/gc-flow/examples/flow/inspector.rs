@@ -1,6 +1,121 @@
+use std::{
+    cell::{Cell, Ref, RefCell},
+    ops::Range,
+};
+
 use super::*;
-use gc_flow::Rect;
-use gpui_kit::component::{IconName, button::ButtonVariants as _, input::Input};
+use gc_flow::{Rect, RunEvent, Sample};
+use gpui_kit::component::{IconName, button::ButtonVariants as _, input::Input, tooltip::Tooltip};
+
+#[derive(Default)]
+pub(super) struct InspectorCache {
+    group: RefCell<Option<GroupRows>>,
+    latest: Cell<Option<Latest>>,
+    draft_input: RefCell<Option<(Revision, u64, NodeId, SharedString)>>,
+}
+
+// Only IDs and counts are structural. Never retain drafts or run values in this list.
+struct GroupRows {
+    revision: Revision,
+    id: NodeId,
+    runnable: bool,
+    inputs: Vec<EdgeId>,
+    outputs: Vec<EdgeId>,
+    children: Vec<NodeId>,
+}
+
+#[derive(Clone, Copy)]
+struct Latest {
+    run: u64,
+    node: NodeId,
+    seen: usize,
+    index: Option<usize>,
+}
+
+impl InspectorCache {
+    fn group(&self, flow: &Document, id: NodeId) -> Ref<'_, GroupRows> {
+        let revision = flow.revision();
+        if self
+            .group
+            .borrow()
+            .as_ref()
+            .is_none_or(|rows| rows.revision != revision || rows.id != id)
+        {
+            let (runnable, inputs, outputs) = match flow.subflow(id) {
+                Ok(scope) => (true, scope.inputs, scope.outputs),
+                Err(_) => (false, Vec::new(), Vec::new()),
+            };
+            let children = flow
+                .nodes()
+                .iter()
+                .filter(|node| node.parent == Some(id))
+                .map(|node| node.id)
+                .collect();
+            self.group.replace(Some(GroupRows {
+                revision,
+                id,
+                runnable,
+                inputs,
+                outputs,
+                children,
+            }));
+        }
+        Ref::map(self.group.borrow(), |rows| rows.as_ref().unwrap())
+    }
+
+    pub(super) fn runnable(&self, flow: &Document, id: NodeId) -> bool {
+        flow.node(id).is_some_and(|n| n.shape == NodeShape::Group) && self.group(flow, id).runnable
+    }
+
+    // The live log is append-only. A tick with no new events costs no search, even
+    // when the selected node completed thousands of events ago.
+    fn latest<'a>(&self, run: u64, node: NodeId, events: &'a [RunEvent]) -> Option<&'a RunEvent> {
+        let mut last = self
+            .latest
+            .get()
+            .filter(|last| last.run == run && last.node == node)
+            .unwrap_or(Latest {
+                run,
+                node,
+                seen: 0,
+                index: None,
+            });
+        if last.seen < events.len() {
+            if let Some(offset) = events[last.seen..].iter().rposition(|e| e.node == node) {
+                last.index = Some(last.seen + offset);
+            }
+            last.seen = events.len();
+            self.latest.set(Some(last));
+        }
+        last.index.map(|i| &events[i])
+    }
+}
+
+pub(super) fn sample_text(sample: &Sample) -> String {
+    match sample {
+        Sample::Text { text, chars } => {
+            let unit = if *chars == 1 { "char" } else { "chars" };
+            let end = if text.chars().count() < *chars {
+                "…"
+            } else {
+                ""
+            };
+            format!("{chars} {unit} · “{text}{end}”")
+        }
+        Sample::Number(value) => value.to_string(),
+        Sample::Inactive => "Inactive".into(),
+    }
+}
+
+fn clipped(id: &'static str, text: SharedString) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .child(text.clone())
+        .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+}
 
 fn heading(text: impl Into<SharedString>) -> Div {
     div()
@@ -21,7 +136,7 @@ fn field(label: &'static str, value: impl Into<SharedString>, cx: &App) -> Div {
                 .text_color(cx.theme().muted_foreground)
                 .child(label),
         )
-        .child(div().flex_1().min_w_0().truncate().child(value.into()))
+        .child(clipped(label, value.into()))
 }
 
 fn frame(bounds: Rect, cx: &App) -> Div {
@@ -63,12 +178,15 @@ fn jump(slot: &'static str, node: &Node<Option<Draft>>, cx: &mut Context<Example
 }
 
 fn port(node: &Node<Option<Draft>>, ep: Endpoint, socket: Socket) -> String {
-    let name = match ep.role {
-        Role::Target => "In",
-        Role::Source if node.kind == BRANCH.name => BRANCH.labels[ep.key as usize],
-        Role::Source => "Out",
-    };
-    format!("{name} {} · {}", ep.key, catalog::type_name(socket))
+    let kind = catalog::type_name(socket);
+    let key = ep.key;
+    match ep.role {
+        Role::Target => format!("In {key} · {kind}"),
+        Role::Source if node.kind == BRANCH.name => {
+            format!("Out {key} · {} · {kind}", BRANCH.labels[key as usize])
+        }
+        Role::Source => format!("Out {key} · {kind}"),
+    }
 }
 
 impl Example {
@@ -97,11 +215,25 @@ impl Example {
                     )),
             )
         };
+        let panel = v_flex()
+            .id(key)
+            .flex_1()
+            .min_h_0()
+            .mt(px(8.))
+            .border_t_1()
+            .border_color(cx.theme().border);
+        let details = details.mt(px(8.));
+        let panel = if self.selected_group().is_some() {
+            // Keep the group controls visible; its virtual list owns scrolling.
+            panel.child(details.flex_1().min_h_0())
+        } else {
+            panel.overflow_y_scroll().child(details.flex_none())
+        };
         v_flex()
             .id("flow-inspector")
             .flex_none()
             .w_full()
-            .h(px(342.))
+            .h(px(370.))
             .p(px(10.))
             .rounded_lg()
             .border_1()
@@ -140,17 +272,7 @@ impl Example {
                     .text_color(muted)
                     .child("Case-sensitive. Also accepts true or false."),
             )
-            .child(
-                v_flex()
-                    .id(key)
-                    .flex_1()
-                    .min_h_0()
-                    .mt(px(8.))
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .overflow_y_scroll()
-                    .child(details.flex_none().mt(px(8.))),
-            )
+            .child(panel)
             .into_any_element()
     }
 
@@ -184,10 +306,171 @@ impl Example {
             .child(field("Relays", relays.to_string(), cx))
     }
 
-    fn inspect_node(&self, node: &Node<Option<Draft>>, cx: &mut Context<Self>) -> Div {
+    fn inspect_group(&self, node: &Node<Option<Draft>>, cx: &mut Context<Self>) -> Div {
         let id = node.id;
-        let group = node.shape == NodeShape::Group;
+        let revision = self.flow.revision();
+        let rows = self.inspector_cache.group(&self.flow, id);
+        let count = rows.outputs.len() + rows.inputs.len() + rows.children.len();
+        let mut title = h_flex()
+            .gap_1()
+            .justify_between()
+            .child(heading(format!("{} #{}", node.kind, id.0)));
+        if let Some(parent) = node.parent {
+            let parent = self.flow.node(parent).expect("validated parent");
+            title = title
+                .child("Parent")
+                .child(jump("inspect-parent", parent, cx));
+        }
+        let mut panel = v_flex()
+            .gap_1()
+            .child(title)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        self.debug_button("Run group", Action::RunGroup(id), cx)
+                            .primary()
+                            .tooltip("Run descendants and their upstream producers"),
+                    )
+                    .child(
+                        self.debug_button("Save subflow", Action::SaveGroup(id), cx)
+                            .tooltip("Save a reusable copy without external wires"),
+                    ),
+            )
+            .child(frame(self.inspector_frame(node), cx))
+            .child(
+                h_flex().child(clipped(
+                    "group-counts",
+                    format!(
+                        "Inputs {}  ·  Outputs {}  ·  Children {}",
+                        rows.inputs.len(),
+                        rows.outputs.len(),
+                        rows.children.len()
+                    )
+                    .into(),
+                )),
+            );
+        if !rows.runnable {
+            panel = panel.child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("No executable nodes"),
+            );
+        }
+        if count != 0 {
+            let list = uniform_list(
+                ("inspect-group-rows", id.0),
+                count,
+                cx.processor(move |this, range: Range<usize>, _, cx| {
+                    if this.flow.revision() != revision {
+                        return Vec::new();
+                    }
+                    let rows = this.inspector_cache.group(&this.flow, id);
+                    range.map(|i| this.group_row(&rows, i, cx)).collect()
+                }),
+            )
+            .size_full();
+            panel = panel.child(div().flex_1().min_h_0().overflow_hidden().child(list));
+        }
+        panel
+    }
+
+    fn group_row(&self, rows: &GroupRows, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let row = v_flex()
+            .w_full()
+            .h(px(48.))
+            .justify_center()
+            .border_t_1()
+            .border_color(cx.theme().border);
+        // Exports come first: the consumer can be outside the current run. Measure
+        // the internal port, not the other endpoint or a hypothetical draft value.
+        let (wire, output) = if let Some(&wire) = rows.outputs.get(index) {
+            (wire, true)
+        } else if let Some(&wire) = rows.inputs.get(index - rows.outputs.len()) {
+            (wire, false)
+        } else {
+            let id = rows.children[index - rows.outputs.len() - rows.inputs.len()];
+            let node = self.flow.node(id).expect("cached child");
+            return row
+                .id(("inspect-member", id.0))
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .child(jump("inspect-child", node, cx))
+                        .when(node.shape != NodeShape::Group, |row| {
+                            row.child(badge(self.node_status(id), cx))
+                        }),
+                )
+                .child(frame(self.inspector_frame(node), cx))
+                .into_any_element();
+        };
+        let Connection { source, target } = self.flow.edge(wire).expect("cached wire").connection;
+        let from = self.flow.node(source.node).expect("validated source");
+        let to = self.flow.node(target.node).expect("validated target");
+        let ep = if output { source } else { target };
+        let socket = self.flow.handle(ep).expect("validated handle").socket;
+        row.id(("inspect-boundary", wire.0))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(jump("inspect-from", from, cx))
+                    .when(!output && from.kind == BRANCH.name, |row| {
+                        row.child(BRANCH.labels[source.key as usize])
+                    })
+                    .child("→")
+                    .child(jump("inspect-to", to, cx)),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(port(if output { from } else { to }, ep, socket)),
+                    )
+                    .child(clipped("boundary-value", self.observed(ep))),
+            )
+            .into_any_element()
+    }
+
+    fn observed(&self, ep: Endpoint) -> SharedString {
+        let Some(run) = self.trace() else {
+            return "Not run".into();
+        };
+        if let Some(preview) = run.preview(ep.node) {
+            let samples = match ep.role {
+                Role::Target => &preview.inputs,
+                Role::Source => &preview.outputs,
+            };
+            if let Some((_, sample)) = samples.iter().find(|(key, _)| *key == ep.key) {
+                return sample_text(sample).into();
+            }
+        }
+        if ep.role == Role::Target && self.flow.degree(ep) == 0 {
+            return "Disconnected".into();
+        }
+        match run.status(ep.node) {
+            NodeStatus::Idle => "Not run",
+            NodeStatus::Queued
+            | NodeStatus::Paused
+            | NodeStatus::Retrying
+            | NodeStatus::Running => "Waiting",
+            NodeStatus::Succeeded => "Not captured",
+            NodeStatus::Skipped => "Skipped",
+            NodeStatus::Failed => "Failed",
+            NodeStatus::Cancelled => "Cancelled",
+        }
+        .into()
+    }
+
+    fn inspect_node(&self, node: &Node<Option<Draft>>, cx: &mut Context<Self>) -> Div {
+        if node.shape == NodeShape::Group {
+            return self.inspect_group(node, cx);
+        }
+        let id = node.id;
         let status = self.node_status(id);
+        let marked = self.has_breakpoint(id);
         let mut details = v_flex()
             .gap_1()
             .child(
@@ -196,82 +479,18 @@ impl Example {
                     .justify_between()
                     .child(heading(format!("{} #{}", node.kind, id.0)))
                     .when(node.collapsed, |row| row.child("Collapsed"))
-                    .when(!group, |row| row.child(badge(status, cx))),
+                    .child(badge(status, cx)),
             )
-            .child(frame(self.inspector_frame(node), cx));
-        if let Some(parent) = node.parent {
-            let parent = self.flow.node(parent).expect("validated parent");
-            details = details.child(h_flex().justify_between().child("Parent").child(jump(
-                "inspect-parent",
-                parent,
-                cx,
-            )));
-        }
-        if group {
-            let mut children = v_flex();
-            let mut count = 0;
-            for child in self.flow.nodes().iter().filter(|n| n.parent == Some(id)) {
-                count += 1;
-                children = children.child(
-                    h_flex()
-                        .justify_between()
-                        .child(jump("inspect-child", child, cx))
-                        .when(child.shape != NodeShape::Group, |row| {
-                            row.child(badge(self.node_status(child.id), cx))
-                        }),
-                );
-            }
-            return details
-                .child(field("Children", count.to_string(), cx))
-                .child(children);
-        }
-        let marked = self.has_breakpoint(id);
-        details = details.child(
-            Button::new(("inspect-breakpoint", id.0))
-                .xsmall()
-                .selected(marked)
-                .label(menu::breakpoint_label(marked))
-                .disabled(self.menu.is_some() || self.picker.is_some())
-                .on_click(cx.listener(move |host, _: &ClickEvent, window, cx| {
-                    host.run(Action::Breakpoint(id), window, cx);
-                })),
-        );
-        if let Some(draft) = &node.data {
-            if let Some(text) = draft.text(cx) {
-                if node.kind == BRANCH.name {
-                    let decision = match condition::decide(&text, &self.branch) {
-                        Ok(true) => field("Yes · 0 →", self.branch.clone(), cx),
-                        Ok(false) => field("No · 1 →", self.branch.clone(), cx),
-                        Err(reason) => field("Decision", reason, cx),
-                    };
-                    details = details.child(field("Condition", text, cx)).child(decision);
-                } else {
-                    details = details.child(field("Choice", text, cx));
-                }
-            } else if let Some(value) = draft.number(cx) {
-                details = details.child(field("Output", value.to_string(), cx));
-            }
-        } else if node.kind == catalog::SIGNAL.name {
-            let output = Endpoint {
-                node: id,
-                role: Role::Source,
-                key: 0,
-            };
-            let value = self.text_at(output, cx).unwrap_or_else(Into::into);
-            details = details.child(field("Output", value, cx));
-        } else {
-            details = details.child(field("Input", self.input_preview(id, cx), cx));
-        }
-        if status != NodeStatus::Idle
-            && let Some(run) = self.trace()
-            && let Some(event) = run.events().iter().rev().find(|event| event.node == id)
-        {
-            details = details.child(field(
-                "Latest",
-                format!("{} · {}", event.step, event.detail),
-                cx,
-            ));
-        }
+            .child(
+                Button::new(("inspect-breakpoint", id.0))
+                    .xsmall()
+                    .selected(marked)
+                    .label(menu::breakpoint_label(marked))
+                    .disabled(self.menu.is_some() || self.picker.is_some())
+                    .on_click(cx.listener(move |host, _: &ClickEvent, window, cx| {
+                        host.run(Action::Breakpoint(id), window, cx);
+                    })),
+            );
         for handle in &node.handles {
             let ep = Endpoint {
                 node: id,
@@ -301,22 +520,81 @@ impl Example {
                 };
                 row = row.child(div().text_color(cx.theme().muted_foreground).child(count));
             }
-            details = details.child(row);
+            let (slot, label) = match ep.role {
+                Role::Target => ("inspect-input", "Received"),
+                Role::Source => ("inspect-output", "Produced"),
+            };
+            details = details.child(v_flex().id((slot, ep.key as usize)).child(row).child(field(
+                label,
+                self.observed(ep),
+                cx,
+            )));
         }
-        details
+        if let Some(draft) = &node.data {
+            if let Some(text) = draft.text(cx) {
+                details = details.child(field("Draft", text.clone(), cx));
+                if node.kind == BRANCH.name && self.trace().is_none() {
+                    let decision = match condition::decide(&text, &self.branch) {
+                        Ok(true) => field("Yes · 0 →", self.branch.clone(), cx),
+                        Ok(false) => field("No · 1 →", self.branch.clone(), cx),
+                        Err(reason) => field("Decision", reason, cx),
+                    };
+                    details = details.child(decision);
+                }
+            } else if let Some(value) = draft.number(cx) {
+                details = details.child(field("Draft", value.to_string(), cx));
+            }
+        } else if self.trace().is_none() {
+            let value = if node.kind == catalog::SIGNAL.name {
+                "Signal not sent".into()
+            } else {
+                self.input_preview(id, cx)
+            };
+            details = details.child(field("Preview", value, cx));
+        }
+        if status != NodeStatus::Idle
+            && let Some(run) = self.trace()
+            && let Some(event) =
+                self.inspector_cache
+                    .latest(self.timeline.latest_number(), id, run.events())
+        {
+            details = details.child(field(
+                "Latest",
+                format!("{} · {}", event.step, event.detail),
+                cx,
+            ));
+        }
+        if let Some(parent) = node.parent {
+            let parent = self.flow.node(parent).expect("validated parent");
+            details = details.child(h_flex().justify_between().child("Parent").child(jump(
+                "inspect-parent",
+                parent,
+                cx,
+            )));
+        }
+        details.child(frame(self.inspector_frame(node), cx))
     }
 
     // Resolve through relays exactly as the card readouts do. In particular an inactive
     // Branch port must never display the active port's value on its wire.
     fn input_preview(&self, target: NodeId, cx: &App) -> SharedString {
-        let Some(from) = self.source(target) else {
-            return "Disconnected".into();
-        };
-        match self.flow.handle(from).expect("validated source").socket {
-            NUMBER => self.number_at(from, cx).map(|n| n.to_string().into()),
-            _ => self.text_at(from, cx),
+        let revision = self.flow.revision();
+        let mut cached = self.inspector_cache.draft_input.borrow_mut();
+        if let Some((base, draft, id, text)) = cached.as_ref()
+            && (*base, *draft, *id) == (revision, self.draft_revision, target)
+        {
+            return text.clone();
         }
-        .unwrap_or_else(Into::into)
+        let value = match self.source(target) {
+            Some(from) => match self.flow.handle(from).expect("validated source").socket {
+                NUMBER => self.number_at(from, cx).map(|n| n.to_string().into()),
+                _ => self.text_at(from, cx),
+            },
+            None => Err("Disconnected"),
+        }
+        .unwrap_or_else(Into::into);
+        *cached = Some((revision, self.draft_revision, target, value.clone()));
+        value
     }
 
     fn inspect_wire(&self, edge: &Edge<()>, cx: &mut Context<Self>) -> Div {
@@ -330,7 +608,9 @@ impl Example {
                     .child(heading(format!("Wire #{}", edge.id.0)))
                     .when(transferring, |row| row.child("Transferring")),
             )
-            .child(field("Preview", self.input_preview(target.node, cx), cx));
+            .when(self.trace().is_none(), |details| {
+                details.child(field("Preview", self.input_preview(target.node, cx), cx))
+            });
         for (label, slot, ep) in [
             ("From", "inspect-from", source),
             ("To", "inspect-to", target),
@@ -360,7 +640,16 @@ impl Example {
                             at.x,
                             at.y
                         )),
-                );
+                )
+                .child(field(
+                    if ep.role == Role::Source {
+                        "Produced"
+                    } else {
+                        "Received"
+                    },
+                    self.observed(ep),
+                    cx,
+                ));
         }
         details
     }

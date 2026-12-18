@@ -93,6 +93,12 @@ impl Example {
                 MenuTarget::Node(id) => {
                     let mut menu = menu;
                     let node = self.flow.node(id);
+                    if node.is_some_and(|n| n.shape == NodeShape::Group) {
+                        menu = menu
+                            .item(item("Run group", Action::RunGroup(id)))
+                            .item(item("Save subflow", Action::SaveGroup(id)))
+                            .separator();
+                    }
                     if let Some(node) = node.filter(|n| n.shape == NodeShape::Card) {
                         menu = menu.item(item(
                             if node.collapsed { "Expand" } else { "Collapse" },

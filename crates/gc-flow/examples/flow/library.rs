@@ -12,17 +12,17 @@ pub(super) const WIDTH: f32 = 212.;
 pub(super) struct Library {
     search: Entity<InputState>,
     visible: Vec<&'static Spec>,
+    subflows: Vec<(usize, SharedString)>,
+    scroll: ScrollHandle,
     pane: Rc<Cell<Bounds<Pixels>>>,
 }
 
 impl Library {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Example>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search nodes"));
-        cx.subscribe(&search, |host, input, event: &InputEvent, cx| {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search library"));
+        cx.subscribe(&search, |host, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                let visible = &mut host.library.visible;
-                visible.clear();
-                visible.extend(picker::matching_specs(&input.read(cx).value()));
+                host.library.refresh(&host.templates, cx);
                 cx.notify();
             }
         })
@@ -30,8 +30,25 @@ impl Library {
         Self {
             search,
             visible: CATALOG.to_vec(),
+            subflows: Vec::new(),
+            scroll: ScrollHandle::new(),
             pane: Rc::default(),
         }
+    }
+
+    pub(super) fn refresh(&mut self, templates: &subflows::Templates, cx: &App) {
+        let query = self.search.read(cx).value();
+        self.visible.clear();
+        self.visible.extend(picker::matching_specs(&query));
+        let query = query.trim().to_lowercase();
+        self.subflows.clear();
+        self.subflows.extend(
+            templates
+                .entries()
+                .filter(|(_, name)| query.is_empty() || name.to_lowercase().contains(&query))
+                .map(|(index, name)| (index, SharedString::from(name.to_owned()))),
+        );
+        self.scroll.scroll_to_item(0);
     }
 }
 
@@ -87,7 +104,57 @@ impl Example {
             .min_h_0()
             .mt(px(6.))
             .gap(px(6.))
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .track_scroll(&self.library.scroll);
+        let heading = |title: &'static str| {
+            div()
+                .flex_none()
+                .h(px(24.))
+                .pt(px(6.))
+                .text_xs()
+                .text_color(muted)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title)
+        };
+        if !self.library.subflows.is_empty() {
+            rows = rows.child(heading("Subflows"));
+            for &(index, ref name) in &self.library.subflows {
+                let action = Action::InsertGroup(index);
+                rows = rows.child(
+                    h_flex()
+                        .id(name.clone())
+                        .flex_none()
+                        .h(px(40.))
+                        .px(px(8.))
+                        .rounded_md()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().background)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .child(name.clone()),
+                        )
+                        .child(
+                            Button::new("add")
+                                .ghost()
+                                .with_size(px(24.))
+                                .icon(IconName::Plus)
+                                .accessibility_label(name.clone())
+                                .tooltip("Insert subflow at center")
+                                .disabled(!enabled || self.disabled(action))
+                                .on_click(cx.listener(move |host, _: &ClickEvent, window, cx| {
+                                    if host.library_enabled() {
+                                        host.run(action, window, cx);
+                                    }
+                                })),
+                        ),
+                );
+            }
+        }
         let sections: [(&str, &[Operation]); 3] = [
             (
                 "Sources",
@@ -112,21 +179,12 @@ impl Example {
             if matches.peek().is_none() {
                 continue;
             }
-            rows = rows.child(
-                div()
-                    .flex_none()
-                    .h(px(24.))
-                    .pt(px(6.))
-                    .text_xs()
-                    .text_color(muted)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            );
+            rows = rows.child(heading(title));
             for spec in matches {
                 rows = rows.child(self.library_row(spec, enabled, cx));
             }
         }
-        if self.library.visible.is_empty() {
+        if self.library.visible.is_empty() && self.library.subflows.is_empty() {
             rows = rows.child(
                 div()
                     .pt_3()
@@ -160,7 +218,7 @@ impl Example {
                         .small()
                         .cleanable(true)
                         .prefix(Icon::new(IconName::Search).small().text_color(muted))
-                        .aria_label("Search nodes")
+                        .aria_label("Search library")
                         .disabled(!enabled),
                 ),
             )

@@ -27,10 +27,10 @@ mod picker;
 mod run_log;
 #[path = "flow/storage.rs"]
 mod storage;
-#[path = "flow/timeline.rs"]
-mod timeline;
 #[path = "flow/subflows.rs"]
 mod subflows;
+#[path = "flow/timeline.rs"]
+mod timeline;
 
 use std::{
     collections::HashSet,
@@ -85,6 +85,8 @@ fn document(window: &mut Window, cx: &mut Context<Example>) -> Document {
 
 #[derive(Default)]
 struct RunClock {
+    serial: u64,
+    group: Option<(NodeId, SharedString)>,
     transfer_started: Option<Instant>,
     progress: f32,
     pausing: bool,
@@ -116,8 +118,12 @@ struct Example {
     branch: SharedString,
     branch_input: Entity<InputState>,
     library: library::Library,
+    templates: subflows::Templates,
+    inspector_cache: inspector::InspectorCache,
+    scene: gc_flow::Scene,
     engine: Box<dyn for<'a> gc_flow::ExecutionEngine<Option<Draft>, (), execution::Inputs<'a>>>,
     session: gc_flow::RunSession,
+    timeline: timeline::Timeline,
     clock: RunClock,
     breakpoints: HashSet<NodeId>,
     zoom_label: CachedLabel<f32>,
@@ -148,6 +154,10 @@ impl FlowHost for Example {
     }
     fn router(&self, _: Option<&Edge<()>>) -> &dyn EdgeRouter {
         &self.route
+    }
+    fn scene(&self) -> Option<&gc_flow::Scene> {
+        (self.scene.matches(self.flow.revision(), self.route) && !self.state.geometry_preview())
+            .then_some(&self.scene)
     }
     fn focus_handle(&self) -> &FocusHandle {
         &self.focus
@@ -274,6 +284,7 @@ enum Action {
     RunGroup(NodeId),
     SaveGroup(NodeId),
     InsertGroup(usize),
+    Restart,
     Stop,
     Pause,
     Continue,
@@ -354,7 +365,20 @@ impl Example {
         self.trace().is_some_and(|run| run.awaiting_signal())
     }
 
-    fn start_run(&mut self, step: bool, cx: &App) {
+    fn start_run(&mut self, group: Option<NodeId>, step: bool, cx: &App) {
+        let scope = match group.map(|id| self.flow.subflow(id)).transpose() {
+            Ok(scope) => scope,
+            Err(error) => {
+                self.status = format!("Cannot run group: {error:?}").into();
+                return;
+            }
+        };
+        self.timeline.begin(
+            &self.flow,
+            self.draft_revision,
+            &self.branch,
+            scope.as_ref(),
+        );
         self.session.start(
             self.engine.as_ref(),
             &self.flow,
@@ -362,14 +386,35 @@ impl Example {
                 cx,
                 branch: &self.branch,
                 breakpoints: &self.breakpoints,
+                scope: scope.as_ref(),
                 step,
             },
             self.draft_revision,
         );
         self.clock = RunClock {
+            serial: self.clock.serial + 1,
+            group: group.map(|id| (id, format!("Group #{} ·", id.0).into())),
             pausing: step,
             ..Default::default()
         };
+        // An empty or cyclic document can finish before the first frame.
+        if self.run_phase() == RunPhase::Finished {
+            self.sync_run();
+        }
+    }
+
+    fn sync_run(&mut self) {
+        let run = self
+            .session
+            .current(self.flow.revision(), self.draft_revision);
+        self.timeline.sync(run);
+        if run.is_none() {
+            self.clock.group = None;
+        }
+        let summary = run.map(|run| run.summary());
+        if self.clock.summary.as_deref() != summary {
+            self.clock.summary = summary.map(|text| text.to_owned().into());
+        }
     }
 
     fn control(&mut self, command: DebugCommand) {
@@ -404,10 +449,7 @@ impl Example {
             self.clock.transfer_started = (phase == RunPhase::Transferring).then(Instant::now);
             self.clock.progress = 0.;
         }
-        let summary = self.trace().map(|run| run.summary());
-        if self.clock.summary.as_deref() != summary {
-            self.clock.summary = summary.map(|text| text.to_owned().into());
-        }
+        self.sync_run();
         if matches!(phase, RunPhase::Computing | RunPhase::Transferring) {
             window.request_animation_frame();
         } else {
@@ -428,21 +470,40 @@ impl Example {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.disabled(action) {
+            if matches!(action, Action::RunGroup(_) | Action::SaveGroup(_))
+                && self.run_phase() == RunPhase::Finished
+            {
+                self.status = "Select a group with executable nodes".into();
+                cx.notify();
+            }
+            return;
+        }
         self.menu = None;
         self.close_picker(window, cx);
         self.state.cancel();
-        if self.disabled(action) {
-            return;
-        }
         match action {
-            Action::Run => self.start_run(false, cx),
-            Action::Stop => self.session.stop(),
+            Action::Run => self.start_run(None, false, cx),
+            Action::RunGroup(id) => self.start_run(Some(id), false, cx),
+            Action::SaveGroup(id) => self.status = message(self.save_group(id, cx)),
+            Action::InsertGroup(index) => {
+                self.status = message(self.insert_group(index, window, cx))
+            }
+            Action::Restart => {
+                let group = self.clock.group.as_ref().map(|(id, _)| *id);
+                self.start_run(group, false, cx);
+            }
+            Action::Stop => {
+                self.session.stop();
+                // Preserve cancellation even if another command replaces the run before paint.
+                self.sync_run();
+            }
             Action::Pause => self.control(DebugCommand::Pause),
             Action::Continue => self.control(DebugCommand::Continue),
             Action::Step if self.run_phase() == RunPhase::Paused => {
                 self.control(DebugCommand::Step)
             }
-            Action::Step => self.start_run(true, cx),
+            Action::Step => self.start_run(None, true, cx),
             Action::Signal => self.control(DebugCommand::Signal),
             Action::Breakpoint(id) => {
                 let enabled = !self.breakpoints.remove(&id);
@@ -606,7 +667,15 @@ impl Example {
 impl Example {
     fn disabled(&self, action: Action) -> bool {
         match action {
-            Action::Run | Action::Step => matches!(
+            Action::Run => self.run_phase() != RunPhase::Finished,
+            Action::RunGroup(id) => {
+                self.run_phase() != RunPhase::Finished
+                    || !self.inspector_cache.runnable(&self.flow, id)
+            }
+            Action::SaveGroup(id) => !self.inspector_cache.runnable(&self.flow, id),
+            Action::InsertGroup(index) => index >= self.templates.len(),
+            Action::Restart => self.run_phase() != RunPhase::Paused,
+            Action::Step => matches!(
                 self.run_phase(),
                 RunPhase::Computing | RunPhase::Transferring
             ),
@@ -650,13 +719,13 @@ impl Example {
     }
 
     fn debug_button(&self, label: &'static str, action: Action, cx: &mut Context<Self>) -> Button {
-        let base = (self.flow.revision(), self.draft_revision);
+        let base = (self.flow.revision(), self.draft_revision, self.clock.serial);
         Button::new(label)
             .small()
             .label(label)
             .disabled(self.disabled(action))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                if base == (this.flow.revision(), this.draft_revision) {
+                if base == (this.flow.revision(), this.draft_revision, this.clock.serial) {
                     this.run(action, window, cx);
                 }
             }))
@@ -701,10 +770,12 @@ impl Example {
                 )
             })
             .when(paused, |row| {
-                row.child(
-                    self.debug_button("Run", Action::Run, cx)
-                        .tooltip("Restart the flow from the beginning"),
-                )
+                let (label, tip) = if self.clock.group.is_some() {
+                    ("Restart group", "Restart this group and its inputs")
+                } else {
+                    ("Run", "Restart the flow from the beginning")
+                };
+                row.child(self.debug_button(label, Action::Restart, cx).tooltip(tip))
             })
     }
 
@@ -731,6 +802,7 @@ impl Example {
 
 impl Render for Example {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.scene.prepare(&self.flow, self.route);
         let phase = self.update_run(window);
         let run_controls = self.run_controls(phase, cx);
         let target = self.breakpoint_target();
@@ -891,11 +963,15 @@ impl Render for Example {
                             .min_w_0()
                             .line_height(px(20.))
                             .children(self.clock.summary.clone().map(|summary| {
-                                div()
-                                    .truncate()
+                                h_flex()
+                                    .gap_1()
+                                    .min_w_0()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(cx.theme().foreground)
-                                    .child(summary)
+                                    .children(self.clock.group.as_ref().map(|(_, label)| {
+                                        div().flex_shrink_0().child(label.clone())
+                                    }))
+                                    .child(div().min_w_0().truncate().child(summary))
                             }))
                             .child(
                                 h_flex()
@@ -975,8 +1051,12 @@ fn main() {
                     branch,
                     branch_input,
                     library: library::Library::new(window, cx),
+                    templates: subflows::Templates::default(),
+                    inspector_cache: Default::default(),
+                    scene: gc_flow::Scene::default(),
                     engine: Box::new(execution::LocalEngine),
                     session: gc_flow::RunSession::default(),
+                    timeline: timeline::Timeline::default(),
                     history: History::new(HISTORY_LIMIT),
                     file: storage::FileSlot::new(
                         std::env::args_os()
