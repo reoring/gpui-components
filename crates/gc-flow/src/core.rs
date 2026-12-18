@@ -4,8 +4,9 @@ use std::{
 };
 
 use crate::{
-    Attachment, Connection, Edge, EdgeId, Edit, EditRequest, Endpoint, HANDLE_RADIUS, Handle,
-    MiniMap, Node, NodeId, Press, Preview, Rect, Revision, Role, Vec2, Wire, fit_transform,
+    Attachment, Connection, Edge, EdgeId, Edit, EditRequest, Endpoint, HANDLE_RADIUS,
+    HEADER_HEIGHT, Handle, MiniMap, Node, NodeId, Press, Preview, Rect, Revision, Role, Vec2, Wire,
+    fit_transform,
 };
 
 pub(crate) const MIN_ZOOM: f32 = 0.5;
@@ -64,12 +65,31 @@ fn endpoint(node: NodeId, handle: &Handle) -> Endpoint {
 struct Location {
     index: usize,
     world: Vec2,
+    folded_height: f32,
 }
 
 #[derive(Debug)]
 struct PortIndex {
     slot: usize,
     degree: usize,
+    folded_offset: f32,
+}
+
+impl PortIndex {
+    fn center<N>(&self, node: &Node<N>, size: Vec2) -> Vec2 {
+        let handle = &node.handles[self.slot];
+        let x = if handle.role == Role::Source {
+            size.x
+        } else {
+            0.
+        };
+        let offset = if node.collapsed {
+            self.folded_offset
+        } else {
+            handle.offset
+        };
+        Vec2::new(x, size.y * offset)
+    }
 }
 
 #[derive(Debug)]
@@ -114,7 +134,19 @@ impl<N, E> Flow<N, E> {
 
     fn index_node(&mut self, index: usize, world: Vec2) -> Result<(), FlowError> {
         let node = &self.nodes[index];
-        let location = Location { index, world };
+        // Handle order is immutable. Index the folded rows once so projecting a
+        // socket never scans its siblings, even on a card with many wires.
+        let sources = node
+            .handles
+            .iter()
+            .filter(|h| h.role == Role::Source)
+            .count();
+        let targets = node.handles.len() - sources;
+        let location = Location {
+            index,
+            world,
+            folded_height: HEADER_HEIGHT * sources.max(targets).max(1) as f32,
+        };
         if self.node_index.insert(node.id, location).is_some() {
             return Err(FlowError::DuplicateNode(node.id));
         }
@@ -126,6 +158,9 @@ impl<N, E> Flow<N, E> {
             || !finite(node.position + node.size)
         {
             return Err(FlowError::InvalidGeometry(node.id));
+        }
+        if node.collapsed && node.shape != crate::NodeShape::Card {
+            return Err(FlowError::InvalidStructure);
         }
         match node.shape {
             crate::NodeShape::Group if !node.handles.is_empty() => {
@@ -146,16 +181,23 @@ impl<N, E> Flow<N, E> {
             }
             _ => {}
         }
-        for (j, handle) in node.handles.iter().enumerate() {
+        let (mut source, mut target) = (0usize, 0usize);
+        for (slot, handle) in node.handles.iter().enumerate() {
             let ep = endpoint(node.id, handle);
             if !(0.0..=1.0).contains(&handle.offset) {
                 return Err(FlowError::InvalidOffset(ep));
             }
-            if self
-                .handle_index
-                .insert(ep, PortIndex { slot: j, degree: 0 })
-                .is_some()
-            {
+            let (ordinal, count) = match handle.role {
+                Role::Source => (&mut source, sources),
+                Role::Target => (&mut target, targets),
+            };
+            let port = PortIndex {
+                slot,
+                degree: 0,
+                folded_offset: (*ordinal as f32 + 0.5) / count as f32,
+            };
+            *ordinal += 1;
+            if self.handle_index.insert(ep, port).is_some() {
                 return Err(FlowError::DuplicateHandle(ep));
             }
         }
@@ -492,11 +534,19 @@ impl<N, E> Flow<N, E> {
         }
         match (request.edit, new_edge) {
             (Edit::Move(moves), None) => self.move_nodes(moves)?,
+            (Edit::Collapse { node, collapsed }, None) => {
+                let i = self.location(node)?.index;
+                if self.nodes[i].shape != crate::NodeShape::Card {
+                    return Err(FlowError::InvalidStructure);
+                }
+                self.nodes[i].collapsed = collapsed;
+            }
             (Edit::Resize { node, size }, None) => {
                 let location = self.location(node)?;
                 let i = location.index;
                 let accepted = &self.nodes[i];
-                if size.x < accepted.min_size.x
+                if accepted.collapsed
+                    || size.x < accepted.min_size.x
                     || size.y < accepted.min_size.y
                     || !finite(accepted.position + size)
                     || !finite(location.world + size)
@@ -746,7 +796,12 @@ impl FlowState {
         position
     }
 
+    /// Displayed frame in world units, including any pending resize.
     pub fn size<N, E>(&self, flow: &Flow<N, E>, node: &Node<N>) -> Vec2 {
+        if node.collapsed {
+            let height = flow.node_index[&node.id].folded_height;
+            return Vec2::new(node.size.x, height.min(node.size.y));
+        }
         if let Some(Gesture {
             drag: Drag::Resize { node: id, world },
             local,
@@ -774,20 +829,10 @@ impl FlowState {
             .reduce(Rect::union)
     }
 
-    fn world_center<N, E>(&self, flow: &Flow<N, E>, node: &Node<N>, handle: &Handle) -> Vec2 {
-        let size = self.size(flow, node);
-        let x = if handle.role == Role::Source {
-            size.x
-        } else {
-            0.
-        };
-        self.position(flow, node) + Vec2::new(x, size.y * handle.offset)
-    }
-
     pub fn world_anchor<N, E>(&self, flow: &Flow<N, E>, ep: Endpoint) -> Option<Vec2> {
-        let handle = flow.handle(ep)?;
+        let port = flow.handle_index.get(&ep)?;
         let node = &flow.nodes[flow.node_index[&ep.node].index];
-        Some(self.world_center(flow, node, handle))
+        Some(self.position(flow, node) + port.center(node, self.size(flow, node)))
     }
 
     pub fn anchor<N, E>(&self, flow: &Flow<N, E>, ep: Endpoint) -> Option<Vec2> {
@@ -873,19 +918,20 @@ impl FlowState {
                 continue;
             }
             let min = self.position(flow, node);
+            let size = self.size(flow, node);
             let frame = Rect {
                 min,
-                max: min + node.size,
+                max: min + size,
             };
             for handle in node.handles.iter().rev() {
-                let center = self.screen(self.world_center(flow, node, handle));
+                let ep = endpoint(node.id, handle);
+                let center = self.screen(min + flow.handle_index[&ep].center(node, size));
                 let distance = (local - center).length();
                 if distance <= HANDLE_RADIUS {
-                    let ep = endpoint(node.id, handle);
                     return (Some(ep), Self::wire_edit(flow, wire, ep));
                 }
                 if distance < radius {
-                    nearest = Some(endpoint(node.id, handle));
+                    nearest = Some(ep);
                     radius = distance;
                 }
             }
@@ -981,13 +1027,20 @@ impl FlowState {
                 }
                 return;
             }
-            Press::Header(node) | Press::Resize(node) if flow.node_index.contains_key(&node) => {
+            Press::Header(node) | Press::Resize(node) => {
+                let Some(accepted) = flow.node(node) else {
+                    return;
+                };
+                let resize = matches!(owner, Press::Resize(_));
+                if resize && accepted.collapsed {
+                    return;
+                }
                 if !self.selected(node) {
                     self.clear_selection();
                     self.selection.insert(node);
                 }
                 let world = self.world(local);
-                if matches!(owner, Press::Resize(_)) {
+                if resize {
                     Drag::Resize { node, world }
                 } else {
                     Drag::Move {
@@ -1064,7 +1117,7 @@ impl FlowState {
                     let min = self.screen(self.position(flow, node));
                     let frame = Rect {
                         min,
-                        max: min + node.size * self.zoom,
+                        max: min + self.size(flow, node) * self.zoom,
                     };
                     let hit = if self.partial_marquee {
                         rect.intersects(frame)
@@ -1185,6 +1238,169 @@ mod tests {
             data: (),
         };
         Flow::try_new(nodes, vec![edge]).unwrap()
+    }
+
+    #[test]
+    fn folding_preserves_expanded_geometry_and_invalidates_a_pending_resize() {
+        let mut card = node(YES.node, None, Vec2::ZERO);
+        let expanded = Vec2::new(180., 240.);
+        card.size = expanded;
+        card.handles = vec![handle(NO, 0.75), handle(SAME, 0.25), handle(YES, 0.5)];
+        let mut flow = Flow::<_, ()>::try_new(vec![card], vec![]).unwrap();
+        let mut history = crate::History::new(2);
+        let mut view = FlowState::default();
+        view.press(&flow, Press::Resize(YES.node), expanded);
+        let end = expanded + Vec2::new(20., 30.);
+        view.drag(&flow, end);
+        let fold = EditRequest {
+            base: flow.revision(),
+            edit: Edit::Collapse {
+                node: YES.node,
+                collapsed: true,
+            },
+        };
+        history.apply(&mut flow, fold.clone(), None).unwrap();
+        assert_eq!(view.release(&flow, end), None);
+        assert_eq!(flow.apply(fold, None), Err(FlowError::StaleRevision));
+        assert_eq!(flow.nodes()[0].size, expanded);
+        assert_eq!(view.size(&flow, &flow.nodes()[0]), Vec2::new(180., 80.));
+        assert_eq!(view.world_anchor(&flow, NO), Some(Vec2::new(180., 20.)));
+        assert_eq!(view.world_anchor(&flow, SAME), Some(Vec2::new(0., 40.)));
+        assert_eq!(view.world_anchor(&flow, YES), Some(Vec2::new(180., 60.)));
+
+        view.press(&flow, Press::Resize(YES.node), expanded);
+        assert!(!view.active());
+        let resize = EditRequest {
+            base: flow.revision(),
+            edit: Edit::Resize {
+                node: YES.node,
+                size: end,
+            },
+        };
+        assert_eq!(
+            flow.apply(resize, None),
+            Err(FlowError::InvalidGeometry(YES.node))
+        );
+        assert!(history.undo(&mut flow));
+        assert_eq!(view.size(&flow, &flow.nodes()[0]), expanded);
+        assert_eq!(view.world_anchor(&flow, NO), Some(Vec2::new(180., 180.)));
+        assert!(history.redo(&mut flow));
+        assert_eq!(view.world_anchor(&flow, NO), Some(Vec2::new(180., 20.)));
+    }
+
+    #[test]
+    fn folded_frames_drive_fit_marquee_motion_and_wire_drops() {
+        let (mut nodes, edges) = branch().into_parts();
+        for card in &mut nodes {
+            card.collapsed = true;
+        }
+        let flow = Flow::try_new(nodes, edges).unwrap();
+        let mut view = FlowState::default();
+        let pane = Vec2::new(820., 160.);
+        view.fit_view(&flow, pane, 0.);
+        assert_eq!(view.screen(Vec2::new(-10., 20.)), Vec2::ZERO);
+        assert_eq!(view.screen(Vec2::new(400., 100.)), pane);
+        let a = view.screen(Vec2::new(300., 20.));
+        let b = view.screen(Vec2::new(400., 60.));
+        view.press(&flow, Press::Marquee, a);
+        assert_eq!(view.release(&flow, b), None);
+        assert_eq!(view.selection(), &HashSet::from([INPUT.node]));
+
+        let no = view.screen(Vec2::new(90., 80.));
+        let input = view.screen(Vec2::new(300., 40.));
+        let grab = view.screen(Vec2::new(20., 80.));
+        let delta = Vec2::new(40., 20.);
+        view.press(&flow, Press::Header(YES.node), grab);
+        view.drag(&flow, grab + delta);
+        assert_eq!(view.anchor(&flow, NO), Some(no + delta));
+        assert_eq!(
+            view.release(&flow, grab + delta).unwrap().edit,
+            Edit::Move(vec![(YES.node, Vec2::new(10., 30.))])
+        );
+
+        view.press(&flow, Press::Handle(INPUT), input);
+        view.drag(&flow, no);
+        let preview = view.preview(&flow).unwrap();
+        assert!(preview.valid);
+        assert_eq!((preview.start, preview.end), (no, input));
+        assert_eq!(
+            view.release(&flow, no).unwrap().edit,
+            Edit::Connect(Connection {
+                source: NO,
+                target: INPUT,
+            })
+        );
+
+        let hidden = Vec2::new(350., 90.);
+        view.press(&flow, Press::Handle(NO), no);
+        let point = view.screen(hidden);
+        view.drag(&flow, point);
+        assert_eq!(view.preview(&flow).unwrap().candidate, None);
+        assert!(matches!(
+            view.release(&flow, point).unwrap().edit,
+            Edit::InsertAt { position, .. } if position == hidden
+        ));
+    }
+
+    #[test]
+    fn folded_height_has_one_row_minimum_but_never_grows_a_short_card() {
+        let mut card = node(YES.node, None, Vec2::ZERO);
+        card.collapsed = true;
+        let mut flow = Flow::<_, ()>::try_new(vec![card], vec![]).unwrap();
+        let view = FlowState::default();
+        assert_eq!(view.size(&flow, &flow.nodes()[0]).y, HEADER_HEIGHT);
+        let mut short = node(INPUT.node, None, Vec2::ZERO);
+        short.size.y = 60.;
+        short.handles = vec![handle(SPARE, 0.5), handle(INPUT, 0.5)];
+        short.collapsed = true;
+        flow.insert(flow.revision(), short, None).unwrap();
+        assert_eq!(view.size(&flow, &flow.nodes()[1]).y, 60.);
+        assert_eq!(view.world_anchor(&flow, SPARE), Some(Vec2::new(0., 15.)));
+        assert_eq!(view.world_anchor(&flow, INPUT), Some(Vec2::new(0., 45.)));
+    }
+
+    #[test]
+    fn only_cards_can_be_folded_on_load_insert_or_edit() {
+        for shape in [crate::NodeShape::Group, crate::NodeShape::Reroute] {
+            let mut other = node(ROOT, None, Vec2::ZERO);
+            other.shape = shape;
+            if shape == crate::NodeShape::Reroute {
+                let source = Handle {
+                    key: 0,
+                    ..handle(YES, 0.5)
+                };
+                let target = Handle {
+                    role: Role::Target,
+                    single: true,
+                    ..source
+                };
+                other.handles = vec![source, target];
+            }
+            other.collapsed = true;
+            assert_eq!(
+                Flow::<_, ()>::try_new(vec![other.clone()], vec![]).unwrap_err(),
+                FlowError::InvalidStructure
+            );
+            let mut flow = branch();
+            let base = flow.revision();
+            assert_eq!(
+                flow.insert(base, other.clone(), None),
+                Err(FlowError::InvalidStructure)
+            );
+            other.collapsed = false;
+            flow.insert(base, other, None).unwrap();
+            let base = flow.revision();
+            let edit = Edit::Collapse {
+                node: ROOT,
+                collapsed: true,
+            };
+            assert_eq!(
+                flow.apply(EditRequest { base, edit }, None),
+                Err(FlowError::InvalidStructure)
+            );
+            assert_eq!(flow.revision(), base);
+            assert!(!flow.node(ROOT).unwrap().collapsed);
+        }
     }
 
     #[test]

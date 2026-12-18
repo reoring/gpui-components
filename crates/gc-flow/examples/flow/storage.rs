@@ -9,7 +9,7 @@ use tempfile::NamedTempFile;
 use super::*;
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
-type Portable = Fragment<Option<String>, ()>;
+type Portable = Fragment<Option<catalog::DraftValue>, ()>;
 
 /// One explicit file per editor. A first save never overwrites an existing file.
 pub(super) struct FileSlot {
@@ -98,7 +98,7 @@ fn validate(graph: &Portable) -> Result<(), String> {
                 spec.name == node.kind
                     && node.handles == spec.ports
                     && node.min_size == spec.min
-                    && spec.editor == node.data.is_some()
+                    && spec.accepts(node.data.as_ref())
             }),
         };
         if !valid {
@@ -113,7 +113,7 @@ fn freeze(graph: Fragment<Option<Draft>, ()>, cx: &App) -> Portable {
         nodes: graph
             .nodes
             .into_iter()
-            .map(|n| n.map_data(|data| data.map(|d| d.text(cx))))
+            .map(|n| n.map_data(|data| data.map(|d| d.save(cx))))
             .collect(),
         edges: graph.edges,
     }
@@ -128,7 +128,7 @@ fn hydrate(
         nodes: graph
             .nodes
             .into_iter()
-            .map(|n| n.map_data(|data| data.map(|text| Draft::new(text.into(), window, cx))))
+            .map(|n| n.map_data(|data| data.map(|value| Draft::new(value, window, cx))))
             .collect(),
         edges: graph.edges,
     }
@@ -149,6 +149,7 @@ impl Example {
 
     pub(super) fn paste(
         &mut self,
+        world: Option<Vec2>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<&'static str, String> {
@@ -165,9 +166,21 @@ impl Example {
         if self.locked && !fragment.edges.is_empty() {
             return Err("Connections locked".into());
         }
-        let offset = 32. * (self.paste_count + 1) as f32 / self.state.zoom();
+        let offset = if let Some(at) = world {
+            let top_left = fragment
+                .nodes
+                .iter()
+                .filter(|n| n.parent.is_none())
+                .map(|n| n.position)
+                .reduce(|a, b| Vec2::new(a.x.min(b.x), a.y.min(b.y)))
+                .ok_or("No copied nodes")?;
+            at - top_left
+        } else {
+            let d = 32. * (self.paste_count + 1) as f32 / self.state.zoom();
+            Vec2::new(d, d)
+        };
         let (fragment, next) = fragment
-            .remap(self.next_id, Vec2::new(offset, offset))
+            .remap(self.next_id, offset)
             .map_err(|e| format!("Cannot paste: {e:?}"))?;
         let roots: Vec<_> = fragment
             .nodes
@@ -190,7 +203,7 @@ impl Example {
         self.status = if write { "Saving…" } else { "Loading…" }.into();
         let path = self.file.path.clone();
         let previous = self.file.previous.clone();
-        let base = (self.flow.revision(), self.text_revision);
+        let base = (self.flow.revision(), self.draft_revision);
         let snapshot = write.then(|| {
             let graph = Fragment {
                 nodes: self.flow.nodes().to_vec(),
@@ -222,9 +235,10 @@ impl Example {
                 editor.file.busy = false;
                 let outcome = result.and_then(|(text, loaded)| {
                     if let Some((graph, viewport)) = loaded {
-                        if base != (editor.flow.revision(), editor.text_revision)
+                        if base != (editor.flow.revision(), editor.draft_revision)
                             || editor.state.active()
                             || editor.picker.is_some()
+                            || editor.menu.is_some()
                         {
                             return Err("Load cancelled: editor changed".into());
                         }

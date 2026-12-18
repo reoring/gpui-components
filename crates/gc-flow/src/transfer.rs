@@ -366,6 +366,26 @@ mod tests {
     }
 
     #[test]
+    fn version_one_without_fold_state_opens_expanded_and_copies_folded_cards() {
+        let mut graph = selection();
+        let mut file: Value = serde_json::from_str(&graph.to_document_json(VIEW).unwrap()).unwrap();
+        for node in file["graph"]["nodes"].as_array_mut().unwrap() {
+            node.as_object_mut().unwrap().remove("collapsed");
+        }
+        let (legacy, _) = Graph::from_document_json(&file.to_string()).unwrap();
+        assert!(legacy.nodes.iter().all(|node| !node.collapsed));
+        graph.nodes[0].collapsed = true;
+        let clip = graph.to_clipboard_json().unwrap();
+        let (copy, _) = Graph::from_clipboard_json(&clip)
+            .unwrap()
+            .remap(60, Vec2::ZERO)
+            .unwrap();
+        assert!(copy.nodes[0].collapsed);
+        assert_eq!(copy.nodes[0].size, graph.nodes[0].size);
+        assert_eq!(copy.nodes[0].data, graph.nodes[0].data);
+    }
+
+    #[test]
     fn rejects_invalid_graphs_versions_and_views_in_both_directions() {
         let mut graph = selection();
         let mut clip: Value = serde_json::from_str(&graph.to_clipboard_json().unwrap()).unwrap();

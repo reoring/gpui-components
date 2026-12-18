@@ -1,9 +1,30 @@
 use super::*;
 use gc_flow::{HEADER_HEIGHT, NodeContent, NodeRenderer, NodeView};
-use gpui_kit::component::input::Input;
+use gpui_kit::component::{
+    IndexPath, Size as ControlSize,
+    input::Input,
+    select::{Select, SelectEvent, SelectState},
+    slider::{Slider, SliderEvent, SliderState},
+    switch::Switch,
+};
+use serde::{Deserialize, Serialize};
 
 pub const TEXT: Socket = Socket(1);
 pub const NUMBER: Socket = Socket(2);
+
+/// Highest value a Number source emits; the lowest is zero.
+const MAXIMUM: f32 = 100.;
+
+/// Texts a Choice source offers. A saved choice must be one of them.
+const PRESETS: [&str; 5] = [
+    "Deploy to staging",
+    "Run integration tests",
+    "Roll back last release",
+    "Page the on-call engineer",
+    "Rotate API keys",
+];
+
+type Presets = Vec<&'static str>;
 
 pub fn type_name(socket: Socket) -> &'static str {
     match socket {
@@ -13,36 +34,165 @@ pub fn type_name(socket: Socket) -> &'static str {
     }
 }
 
+/// The portable value of one card's editor. A bare string is a version 1 text, so older
+/// files keep reading; cards without an editor store `null`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum DraftValue {
+    Text(String),
+    Number { number: f32, enabled: bool },
+    Choice { choice: String },
+}
+
 /// Cloned by history on deletion. Editors survive undo without sharing state across nodes.
 #[derive(Clone)]
-pub struct Draft {
-    input: Entity<InputState>,
-    value: Entity<SharedString>,
+pub struct Draft(Editor);
+
+#[derive(Clone)]
+enum Editor {
+    Text {
+        input: Entity<InputState>,
+        value: Entity<SharedString>,
+    },
+    Number {
+        slider: Entity<SliderState>,
+        enabled: Entity<bool>,
+    },
+    Choice {
+        select: Entity<SelectState<Presets>>,
+        chosen: Entity<&'static str>,
+    },
 }
 
 impl Draft {
-    pub(super) fn new(
-        initial: SharedString,
-        window: &mut Window,
-        cx: &mut Context<Example>,
-    ) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(initial.clone()));
-        let value = cx.new(|_| initial);
-        let line = value.clone();
-        cx.subscribe(&input, move |host, input, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                host.text_revision += 1;
-                let text = input.read(cx).value();
-                line.update(cx, |value, _| *value = text);
-                cx.notify();
+    /// Builds fresh editor entities for one node. Callers validate `value` with
+    /// [`Spec::accepts`] first. Every value change bumps `draft_revision`, which cancels a
+    /// pending load, and repaints the host so downstream readouts follow at once.
+    pub fn new(value: DraftValue, window: &mut Window, cx: &mut Context<Example>) -> Self {
+        Self(match value {
+            DraftValue::Text(text) => {
+                let initial = SharedString::from(text);
+                let input = cx.new(|cx| InputState::new(window, cx).default_value(initial.clone()));
+                let value = cx.new(|_| initial);
+                let line = value.clone();
+                cx.subscribe(&input, move |host, input, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        host.draft_revision += 1;
+                        let text = input.read(cx).value();
+                        line.update(cx, |value, _| *value = text);
+                        cx.notify();
+                    }
+                })
+                .detach();
+                Editor::Text { input, value }
+            }
+            DraftValue::Number { number, enabled } => {
+                let slider = cx.new(|_| {
+                    SliderState::new()
+                        .min(0.)
+                        .max(MAXIMUM)
+                        .step(1.)
+                        .default_value(number)
+                });
+                cx.subscribe(&slider, |host, _, event: &SliderEvent, cx| {
+                    if matches!(event, SliderEvent::Change(_)) {
+                        host.draft_revision += 1;
+                        cx.notify();
+                    }
+                })
+                .detach();
+                Editor::Number {
+                    slider,
+                    enabled: cx.new(|_| enabled),
+                }
+            }
+            DraftValue::Choice { choice } => {
+                let ix = PRESETS
+                    .iter()
+                    .position(|&preset| preset == choice)
+                    .expect("Spec::accepts admits presets only");
+                let chosen = cx.new(|_| PRESETS[ix]);
+                let select = cx.new(|cx| {
+                    SelectState::new(PRESETS.to_vec(), Some(IndexPath::new(ix)), window, cx)
+                });
+                let line = chosen.clone();
+                cx.subscribe(&select, move |host, _, event: &SelectEvent<Presets>, cx| {
+                    if let SelectEvent::Confirm(Some(preset)) = event {
+                        if *line.read(cx) != *preset {
+                            let preset = *preset;
+                            line.update(cx, |chosen, _| *chosen = preset);
+                            host.draft_revision += 1;
+                            cx.notify();
+                        }
+                    }
+                })
+                .detach();
+                Editor::Choice { select, chosen }
             }
         })
-        .detach();
-        Self { input, value }
     }
 
-    pub(super) fn text(&self, cx: &App) -> String {
-        self.value.read(cx).to_string()
+    pub fn save(&self, cx: &App) -> DraftValue {
+        match &self.0 {
+            Editor::Text { value, .. } => DraftValue::Text(value.read(cx).to_string()),
+            Editor::Number { slider, enabled } => DraftValue::Number {
+                number: slider.read(cx).value().end(),
+                enabled: *enabled.read(cx),
+            },
+            Editor::Choice { chosen, .. } => DraftValue::Choice {
+                choice: (*chosen.read(cx)).to_owned(),
+            },
+        }
+    }
+
+    /// The text this editor sends out of a Text socket.
+    fn text(&self, cx: &App) -> Option<SharedString> {
+        match &self.0 {
+            Editor::Text { value, .. } => Some(value.read(cx).clone()),
+            Editor::Choice { chosen, .. } => Some((*chosen.read(cx)).into()),
+            Editor::Number { .. } => None,
+        }
+    }
+
+    /// The number this editor sends out of a Number socket: zero while switched off.
+    fn number(&self, cx: &App) -> Option<f32> {
+        match &self.0 {
+            Editor::Number { slider, enabled } => Some(if *enabled.read(cx) {
+                slider.read(cx).value().end()
+            } else {
+                0.
+            }),
+            Editor::Text { .. } | Editor::Choice { .. } => None,
+        }
+    }
+
+    fn switched_off(&self, cx: &App) -> bool {
+        matches!(&self.0, Editor::Number { enabled, .. } if !*enabled.read(cx))
+    }
+}
+
+/// What a card stores, and the value a new card starts with.
+#[derive(Clone, Copy)]
+enum Payload {
+    Empty,
+    Text(&'static str),
+    Number(f32),
+    Choice,
+}
+
+impl Payload {
+    fn initial(self) -> Option<DraftValue> {
+        match self {
+            Payload::Empty => None,
+            Payload::Text(text) => Some(DraftValue::Text(text.into())),
+            Payload::Number(number) => Some(DraftValue::Number {
+                number,
+                enabled: true,
+            }),
+            Payload::Choice => Some(DraftValue::Choice {
+                choice: PRESETS[0].into(),
+            }),
+        }
     }
 }
 
@@ -53,7 +203,7 @@ pub struct Spec {
     pub render: NodeRenderer<Example>,
     pub size: Vec2,
     pub(super) min: Vec2,
-    pub(super) editor: bool,
+    payload: Payload,
 }
 
 const fn input(socket: Socket) -> Handle {
@@ -82,7 +232,7 @@ pub const BRANCH: Spec = Spec {
     render: Example::branch,
     size: Vec2::new(232., 170.),
     min: Vec2::new(172., 168.),
-    editor: true,
+    payload: Payload::Text("branch == main"),
 };
 pub const LOG: Spec = Spec {
     name: "Log",
@@ -91,30 +241,45 @@ pub const LOG: Spec = Spec {
     render: Example::log,
     size: Vec2::new(232., 170.),
     min: Vec2::new(140., 128.),
-    editor: false,
+    payload: Payload::Empty,
 };
-pub const CATALOG: &[&Spec] = &[
-    &BRANCH,
-    &LOG,
-    &Spec {
-        name: "Length",
-        ports: &[input(TEXT), output(NUMBER, 0, 0.7)],
-        labels: &["Text", "Number"],
-        render: Example::length,
-        size: Vec2::new(200., 144.),
-        min: Vec2::new(160., 120.),
-        editor: false,
-    },
-    &Spec {
-        name: "Meter",
-        ports: &[input(NUMBER)],
-        labels: &["Number"],
-        render: Example::meter,
-        size: Vec2::new(180., 132.),
-        min: Vec2::new(148., 120.),
-        editor: false,
-    },
-];
+const LENGTH: Spec = Spec {
+    name: "Length",
+    ports: &[input(TEXT), output(NUMBER, 0, 0.7)],
+    labels: &["Text", "Number"],
+    render: Example::length,
+    size: Vec2::new(200., 144.),
+    min: Vec2::new(160., 120.),
+    payload: Payload::Empty,
+};
+const METER: Spec = Spec {
+    name: "Meter",
+    ports: &[input(NUMBER)],
+    labels: &["Number"],
+    render: Example::meter,
+    size: Vec2::new(180., 132.),
+    min: Vec2::new(148., 120.),
+    payload: Payload::Empty,
+};
+const NUMBER_SOURCE: Spec = Spec {
+    name: "Number",
+    ports: &[output(NUMBER, 0, 0.62)],
+    labels: &["Number"],
+    render: Example::number_source,
+    size: Vec2::new(220., 150.),
+    min: Vec2::new(168., 132.),
+    payload: Payload::Number(40.),
+};
+const CHOICE: Spec = Spec {
+    name: "Choice",
+    ports: &[output(TEXT, 0, 0.66)],
+    labels: &["Text"],
+    render: Example::choice_source,
+    size: Vec2::new(232., 120.),
+    min: Vec2::new(176., 108.),
+    payload: Payload::Choice,
+};
+pub const CATALOG: &[&Spec] = &[&BRANCH, &LOG, &LENGTH, &METER, &NUMBER_SOURCE, &CHOICE];
 
 impl Spec {
     pub fn create(
@@ -135,10 +300,42 @@ impl Spec {
             min_size: self.min,
             handles: self.ports.to_vec(),
             data: self
-                .editor
-                .then(|| Draft::new("branch == main".into(), window, cx)),
+                .payload
+                .initial()
+                .map(|value| Draft::new(value, window, cx)),
         }
     }
+
+    /// Whether `data` is a value this card's editor can be built from.
+    pub fn accepts(&self, data: Option<&DraftValue>) -> bool {
+        match (self.payload, data) {
+            (Payload::Empty, None) => true,
+            (Payload::Text(_), Some(DraftValue::Text(_))) => true,
+            (Payload::Number(_), Some(DraftValue::Number { number, .. })) => {
+                // The slider steps by one; NaN fails the range check.
+                (0. ..=MAXIMUM).contains(number) && number.fract() == 0.
+            }
+            (Payload::Choice, Some(DraftValue::Choice { choice })) => {
+                PRESETS.contains(&choice.as_str())
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Kit controls have fixed pixel sizes; pick the one nearest the zoomed card.
+fn control_size(zoom: f32) -> ControlSize {
+    if zoom < 0.9 {
+        ControlSize::XSmall
+    } else if zoom > 1.4 {
+        ControlSize::Large
+    } else {
+        ControlSize::Medium
+    }
+}
+
+fn body_font(zoom: f32) -> Pixels {
+    px((14. * zoom).clamp(10., 22.))
 }
 
 impl Example {
@@ -150,22 +347,20 @@ impl Example {
     ) -> NodeContent {
         let zoom = view.zoom;
         let inset = px(14. * zoom);
-        let font = px((14. * zoom).clamp(10., 22.));
-        let draft = view.node.data.as_ref().expect("branch owns a text editor");
-        let input = Input::new(&draft.input).aria_label("Condition");
-        let input = if zoom < 0.9 {
-            input.xsmall()
-        } else if zoom > 1.4 {
-            input.large()
-        } else {
-            input
+        let font = body_font(zoom);
+        let Some(Draft(Editor::Text { input, .. })) = view.node.data.as_ref() else {
+            unreachable!("branch owns a text editor");
         };
+        let input = Input::new(input)
+            .aria_label("Condition")
+            .with_size(control_size(zoom));
         let mut body = div().relative().size_full().text_size(font).child(
             div()
                 .absolute()
                 .top(px(10. * zoom))
                 .left(inset)
                 .right(inset)
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .child(input),
         );
         for (handle, &label) in view.node.handles.iter().zip(BRANCH.labels) {
@@ -180,6 +375,109 @@ impl Example {
         }
         NodeContent {
             title: "Branch".into(),
+            body: body.into_any_element(),
+        }
+    }
+
+    /// A slider from 0 to 100 behind an output switch. Switched off, the card disables the
+    /// slider, mutes its reading and sends zero.
+    fn number_source(
+        &self,
+        view: NodeView<'_, Option<Draft>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> NodeContent {
+        let zoom = view.zoom;
+        let Some(Draft(Editor::Number { slider, enabled })) = view.node.data.as_ref() else {
+            unreachable!("a Number source owns a slider");
+        };
+        let on = *enabled.read(cx);
+        let value = slider.read(cx).value().end();
+        let muted = cx.theme().muted_foreground;
+        let gate = enabled.clone();
+        // Below 0.9 a minimum-width row has about 70 px: only the bare track and a short
+        // reading fit beside each other.
+        let roomy = zoom >= 0.9;
+        let switch = Switch::new(("gc-flow-number-output", view.node.id.0))
+            .with_size(control_size(zoom))
+            .accessibility_label("Send number");
+        let switch = if roomy {
+            switch.label("Output")
+        } else {
+            switch
+        };
+        let switch = switch
+            .checked(on)
+            .on_click(cx.listener(move |host, on: &bool, _, cx| {
+                gate.update(cx, |enabled, _| *enabled = *on);
+                host.draft_revision += 1;
+                cx.notify();
+            }));
+        let reading: SharedString = if on {
+            format!("{value:.0}").into()
+        } else if roomy {
+            "0 · off".into()
+        } else {
+            "0".into()
+        };
+        let reading = div()
+            .flex_none()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(if on { cx.theme().foreground } else { muted })
+            .child(reading);
+        let body = v_flex()
+            .size_full()
+            .justify_center()
+            .px(px(14. * zoom))
+            .gap(px(8. * zoom))
+            .text_size(body_font(zoom))
+            .child(
+                h_flex()
+                    .justify_between()
+                    .gap(px(8. * zoom))
+                    .child(switch)
+                    .child(reading),
+            )
+            .child(
+                Slider::new(slider)
+                    .flex_none()
+                    .h(px(24.))
+                    .accessibility_label("Number")
+                    .disabled(!on),
+            );
+        NodeContent {
+            title: "Number".into(),
+            body: body.into_any_element(),
+        }
+    }
+
+    /// A select of preset texts.
+    fn choice_source(
+        &self,
+        view: NodeView<'_, Option<Draft>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> NodeContent {
+        let zoom = view.zoom;
+        let Some(Draft(Editor::Choice { select, .. })) = view.node.data.as_ref() else {
+            unreachable!("a Choice source owns a preset select");
+        };
+        let body = v_flex()
+            .size_full()
+            .justify_center()
+            .px(px(14. * zoom))
+            .text_size(body_font(zoom))
+            .child(
+                div().w_full().child(
+                    Select::new(select)
+                        .with_size(control_size(zoom))
+                        .accessibility_label("Preset")
+                        // The menu stays readable when the card is zoomed out.
+                        .menu_width(px(240.)),
+                ),
+            );
+        NodeContent {
+            title: "Choice".into(),
             body: body.into_any_element(),
         }
     }
@@ -204,9 +502,21 @@ impl Example {
         None
     }
 
-    fn text(&self, from: Endpoint, cx: &App) -> Option<SharedString> {
+    fn text_at(&self, from: Endpoint, cx: &App) -> Option<SharedString> {
+        self.flow.node(from.node)?.data.as_ref()?.text(cx)
+    }
+
+    /// A Number source sends its gated value; a Length sends the length of its input text.
+    fn number_at(&self, from: Endpoint, cx: &App) -> Option<f32> {
         let node = self.flow.node(from.node)?;
-        Some(node.data.as_ref()?.value.read(cx).clone())
+        match &node.data {
+            Some(draft) => draft.number(cx),
+            None if node.kind == LENGTH.name => {
+                let text = self.text_at(self.source(node.id)?, cx)?;
+                Some(text.chars().count() as f32)
+            }
+            None => None,
+        }
     }
 
     fn log(
@@ -216,12 +526,19 @@ impl Example {
         cx: &mut Context<Self>,
     ) -> NodeContent {
         let source = self.source(view.node.id);
-        let caption = match source {
-            Some(ep) if ep.key == 0 => "On yes",
-            Some(_) => "On no",
-            None => "Text",
+        let producer = source.and_then(|ep| Some((ep.key, self.flow.node(ep.node)?)));
+        let caption = match producer {
+            Some((0, node)) if node.kind == BRANCH.name => "On yes",
+            Some((_, node)) if node.kind == BRANCH.name => "On no",
+            Some((_, node)) if node.kind == CHOICE.name => "Preset",
+            _ => "Text",
         };
-        readout(view, caption, source.and_then(|ep| self.text(ep, cx)), cx)
+        readout(
+            view,
+            caption,
+            source.and_then(|ep| self.text_at(ep, cx)),
+            cx,
+        )
     }
 
     fn length(
@@ -230,7 +547,9 @@ impl Example {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> NodeContent {
-        let text = self.source(view.node.id).and_then(|ep| self.text(ep, cx));
+        let text = self
+            .source(view.node.id)
+            .and_then(|ep| self.text_at(ep, cx));
         readout(
             view,
             "Text → Number",
@@ -248,14 +567,20 @@ impl Example {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> NodeContent {
-        let text = self
-            .source(view.node.id)
-            .and_then(|ep| self.source(ep.node))
-            .and_then(|ep| self.text(ep, cx));
+        let source = self.source(view.node.id);
+        let off = source
+            .and_then(|ep| self.flow.node(ep.node)?.data.as_ref())
+            .is_some_and(|draft| draft.switched_off(cx));
         readout(
             view,
-            "Number",
-            text.map(|s| s.chars().count().to_string().into()),
+            if off {
+                "Number · switched off"
+            } else {
+                "Number"
+            },
+            source
+                .and_then(|ep| self.number_at(ep, cx))
+                .map(|n| format!("{n:.0}").into()),
             cx,
         )
     }
@@ -273,7 +598,7 @@ fn readout(
         .justify_center()
         .px(px(14. * zoom))
         .gap(px(6. * zoom))
-        .text_size(px((14. * zoom).clamp(10., 22.)))
+        .text_size(body_font(zoom))
         .child(div().text_color(cx.theme().muted_foreground).child(caption))
         .child(
             div()
@@ -284,5 +609,75 @@ fn readout(
     NodeContent {
         title: view.node.kind.clone().into(),
         body: body.into_any_element(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: the GPUI glob exports a `test` attribute that shadows `#[test]`.
+    use super::{CATALOG, DraftValue, PRESETS, Spec};
+
+    fn spec(name: &str) -> &'static Spec {
+        CATALOG.iter().copied().find(|s| s.name == name).unwrap()
+    }
+
+    fn parse(json: &str) -> Option<DraftValue> {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn version_one_payloads_still_read() {
+        let text = parse(r#""branch == main""#);
+        assert_eq!(text, Some(DraftValue::Text("branch == main".into())));
+        assert!(spec("Branch").accepts(text.as_ref()));
+        assert!(!spec("Branch").accepts(None));
+        for name in ["Log", "Length", "Meter"] {
+            assert!(spec(name).accepts(parse("null").as_ref()));
+            assert!(!spec(name).accepts(text.as_ref()));
+        }
+    }
+
+    #[test]
+    fn numbers_round_trip_within_the_slider_range() {
+        let off = DraftValue::Number {
+            number: 40.,
+            enabled: false,
+        };
+        let json = serde_json::to_string(&off).unwrap();
+        assert_eq!(parse(&json), Some(off.clone()));
+        let number = spec("Number");
+        assert!(number.accepts(Some(&off)));
+        assert!(number.accepts(parse(r#"{"number":100,"enabled":true}"#).as_ref()));
+        for bad in [
+            r#"{"number":101,"enabled":true}"#,
+            r#"{"number":-1,"enabled":true}"#,
+            r#"{"number":40.5,"enabled":true}"#,
+            r#""40""#,
+            "null",
+        ] {
+            assert!(!number.accepts(parse(bad).as_ref()), "{bad}");
+        }
+        assert!(serde_json::from_str::<Option<DraftValue>>(r#"{"number":4}"#).is_err());
+        assert!(
+            serde_json::from_str::<Option<DraftValue>>(
+                r#"{"number":4,"enabled":true,"choice":"x"}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn choices_accept_presets_only() {
+        let choice = spec("Choice");
+        let preset = DraftValue::Choice {
+            choice: PRESETS[1].into(),
+        };
+        let json = serde_json::to_string(&preset).unwrap();
+        assert_eq!(parse(&json), Some(preset.clone()));
+        assert!(choice.accepts(Some(&preset)));
+        assert!(!choice.accepts(parse(r#"{"choice":"Format disk"}"#).as_ref()));
+        assert!(!choice.accepts(Some(&DraftValue::Text(PRESETS[1].into()))));
+        assert!(!spec("Number").accepts(Some(&preset)));
+        assert!(!spec("Branch").accepts(Some(&preset)));
     }
 }

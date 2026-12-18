@@ -209,7 +209,9 @@ impl Example {
             None => point.x,
         };
         let x = left.clamp(0., (pane.x - width).max(0.));
-        let y = point.y.clamp(0., (pane.y - 250.).max(0.));
+        // Reserve the unfiltered height so the field stays put while typing.
+        let height = 88. + 36. * CATALOG.len() as f32;
+        let y = point.y.clamp(0., (pane.y - height).max(0.));
         let heading = if let Some(fixed) = picker.wire.and_then(|w| self.flow.handle(w.fixed)) {
             format!(
                 "{} · {}",

@@ -5,6 +5,8 @@
 
 #[path = "flow/catalog.rs"]
 mod catalog;
+#[path = "flow/menu.rs"]
+mod menu;
 #[path = "flow/operations.rs"]
 mod operations;
 #[path = "flow/picker.rs"]
@@ -15,8 +17,8 @@ mod storage;
 use catalog::{BRANCH, CATALOG, Draft, LOG, NUMBER, TEXT};
 use gc_flow::{
     Attachment, Change, Connection, Edge, EdgeId, EdgeRouter, Edit, EditRequest, Endpoint, Flow,
-    FlowHost, FlowState, Fragment, Handle, History, Node, NodeId, NodeRegistry, NodeShape,
-    Revision, Role, Route, Socket, Vec2, Viewport, Wire, flow_element,
+    FlowHost, FlowState, Fragment, Handle, History, MenuTarget, Node, NodeId, NodeRegistry,
+    NodeShape, Press, Revision, Role, Route, Socket, Vec2, Viewport, Wire, flow_element,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
@@ -59,10 +61,11 @@ struct Example {
     registry: NodeRegistry<Self>,
     history: History<Option<Draft>, ()>,
     file: storage::FileSlot,
-    text_revision: u64,
+    draft_revision: u64,
     paste_count: u32,
     next_id: u64,
     picker: Option<Picker>,
+    menu: Option<menu::OpenMenu>,
     route: Route,
     state: FlowState,
     focus: FocusHandle,
@@ -92,6 +95,15 @@ impl FlowHost for Example {
     fn reroute(&mut self, edge: EdgeId, world: Vec2, _: &mut Window, cx: &mut Context<Self>) {
         self.status = message(self.split(edge, world));
         cx.notify();
+    }
+    fn context_menu(
+        &mut self,
+        target: MenuTarget,
+        world: Vec2,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_menu(target, world, window, cx);
     }
     fn pending_wire(&self) -> Option<(Wire, Vec2)> {
         self.picker.as_ref()?.pending_wire(self.flow.revision())
@@ -131,6 +143,15 @@ impl FlowHost for Example {
                     format!("Moved {} nodes", moves.len()).into()
                 },
             ),
+            Edit::Collapse { collapsed, .. } => (
+                None,
+                if *collapsed {
+                    "Card collapsed"
+                } else {
+                    "Card expanded"
+                }
+                .into(),
+            ),
             Edit::Resize { size, .. } => (
                 None,
                 format!("Resized to {:.0} × {:.0}", size.x, size.y).into(),
@@ -166,6 +187,8 @@ fn pane_size(window: &Window) -> Vec2 {
 #[derive(Clone, Copy)]
 enum Action {
     Add,
+    Fold(NodeId),
+    Layout,
     Remove,
     Reroute,
     Group,
@@ -185,12 +208,45 @@ enum Action {
 
 impl Example {
     fn run(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_at(action, None, window, cx);
+    }
+
+    fn run_at(
+        &mut self,
+        action: Action,
+        world: Option<Vec2>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu = None;
         self.close_picker(window, cx);
         self.state.cancel();
+        if self.disabled(action) {
+            return;
+        }
         match action {
+            Action::Fold(node) => {
+                if let Some(card) = self.flow.node(node) {
+                    let edit = Edit::Collapse {
+                        node,
+                        collapsed: !card.collapsed,
+                    };
+                    self.request(
+                        EditRequest {
+                            base: self.flow.revision(),
+                            edit,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            }
+            Action::Layout => {
+                self.status = message(self.arrange(window));
+            }
             Action::Add => self.open_picker(
                 self.flow.revision(),
-                self.state.world(pane_size(window) * 0.5),
+                world.unwrap_or_else(|| self.state.world(pane_size(window) * 0.5)),
                 None,
                 window,
                 cx,
@@ -200,11 +256,16 @@ impl Example {
                     self.request(edit, window, cx)
                 }
             }
-            Action::Reroute => self.status = message(self.split_selected()),
+            Action::Reroute => {
+                self.status = message(match (self.state.selected_edge(), world) {
+                    (Some(edge), Some(at)) => self.split(edge, at),
+                    _ => self.split_selected(),
+                });
+            }
             Action::Group => self.status = message(self.group()),
             Action::Ungroup => self.status = message(self.ungroup()),
             Action::Copy => self.status = message(self.copy(cx)),
-            Action::Paste => self.status = message(self.paste(window, cx)),
+            Action::Paste => self.status = message(self.paste(world, window, cx)),
             Action::Save | Action::Load => {
                 self.file_action(matches!(action, Action::Save), window, cx)
             }
@@ -250,6 +311,9 @@ impl Example {
         if self.picker.is_some() {
             return self.picker_key(key, window, cx);
         }
+        if self.menu.is_some() {
+            return;
+        }
         if key == "escape" && self.state.active() {
             self.state.cancel();
             self.status = "Cancelled".into();
@@ -282,6 +346,7 @@ impl Example {
             "s" if mods.control || mods.platform => Action::Save,
             "o" if mods.control || mods.platform => Action::Load,
             "a" if mods.shift => Action::Add,
+            "l" if !mods.modified() => Action::Layout,
             "escape" => {
                 self.state.clear_selection();
                 cx.stop_propagation();
@@ -296,22 +361,37 @@ impl Example {
 }
 
 impl Example {
+    fn disabled(&self, action: Action) -> bool {
+        match action {
+            Action::Undo => !self.history.can_undo(),
+            Action::Redo => !self.history.can_redo(),
+            Action::Remove => {
+                if self.state.selected_edge().is_some() {
+                    self.locked
+                } else {
+                    self.state.selection().is_empty()
+                }
+            }
+            Action::Copy => self.state.selection().is_empty(),
+            Action::Group => self.state.selection().len() < 2,
+            Action::Ungroup => self.selected_group().is_none(),
+            Action::Reroute => self.locked || self.state.selected_edge().is_none(),
+            Action::Save | Action::Load => self.file.busy,
+            Action::Layout => self
+                .flow
+                .nodes()
+                .iter()
+                .filter(|n| n.parent.is_none())
+                .nth(1)
+                .is_none(),
+            _ => false,
+        }
+    }
+
     fn tools(&self, items: &[(&'static str, Action)], cx: &mut Context<Self>) -> Div {
-        let has_selection =
-            self.state.selected_edge().is_some() || !self.state.selection().is_empty();
         let mut row = h_flex().gap_1().flex_shrink_0();
         for &(label, action) in items {
-            let disabled = match action {
-                Action::Undo => !self.history.can_undo(),
-                Action::Redo => !self.history.can_redo(),
-                Action::Remove => !has_selection,
-                Action::Copy => self.state.selection().is_empty(),
-                Action::Group => self.state.selection().len() < 2,
-                Action::Ungroup => self.selected_group().is_none(),
-                Action::Reroute => self.locked || self.state.selected_edge().is_none(),
-                Action::Save | Action::Load => self.file.busy,
-                _ => false,
-            };
+            let disabled = self.disabled(action);
             let selected = matches!(action,Action::Route(r) if r==self.route)
                 || matches!(action, Action::Lock) && self.locked;
             row = row.child(
@@ -342,6 +422,7 @@ impl Render for Example {
                 ("Group", Action::Group),
                 ("Ungroup", Action::Ungroup),
                 ("Reroute", Action::Reroute),
+                ("Auto layout", Action::Layout),
             ],
             cx,
         );
@@ -394,7 +475,7 @@ impl Render for Example {
         } else if self.state.selection().len() >= 2 {
             "Ctrl+G to group"
         } else {
-            "Shift-drag to select"
+            "Right-click for actions  ·  L to arrange"
         };
         let nodes = self.flow.nodes().len();
         let wires = self.flow.edges().len();
@@ -421,6 +502,7 @@ impl Render for Example {
                     }
                 }),
             )
+            .children(self.menu.as_ref().map(|menu| menu.overlay(window)))
             .child(tools)
             .child(
                 div()
@@ -459,7 +541,8 @@ impl Render for Example {
 }
 
 fn main() {
-    application().run(|cx| {
+    let app = application().with_assets(gpui_kit::assets::AllAssets);
+    app.run(|cx| {
         gpui_kit::init(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {
@@ -479,6 +562,7 @@ fn main() {
                     if !window.is_window_active() {
                         this.state.cancel();
                         this.picker = None;
+                        this.menu = None;
                         cx.notify();
                     }
                 })
@@ -498,10 +582,11 @@ fn main() {
                             .map(Into::into)
                             .unwrap_or_else(|| "flow.json".into()),
                     ),
-                    text_revision: 0,
+                    draft_revision: 0,
                     paste_count: 0,
                     next_id: 3,
                     picker: None,
+                    menu: None,
                     state: FlowState::default(),
                     focus,
                     locked: false,

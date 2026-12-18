@@ -1,6 +1,22 @@
 use super::*;
 
 impl Example {
+    pub(super) fn arrange(&mut self, window: &Window) -> Result<&'static str, String> {
+        let Some(request) = self
+            .flow
+            .auto_layout()
+            .map_err(|err| format!("Cannot arrange: {err:?}"))?
+        else {
+            return Ok("Already arranged");
+        };
+        self.history
+            .apply(&mut self.flow, request, None)
+            .map_err(|err| format!("Cannot arrange: {err:?}"))?;
+        self.state.reconcile(&self.flow);
+        self.state.fit_view(&self.flow, pane_size(window), 40.);
+        Ok("Arranged left to right")
+    }
+
     pub(super) fn selected_group(&self) -> Option<NodeId> {
         let selection = self.state.selection();
         if selection.len() != 1 {

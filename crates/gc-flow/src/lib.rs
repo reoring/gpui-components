@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 mod core;
 mod geometry;
 mod history;
+mod layout;
 mod structure;
 mod transfer;
 pub use geometry::fit_transform;
@@ -169,7 +170,10 @@ pub struct Revision(u64);
 pub enum Edit {
     /// Final parent-relative positions, one per selected root.
     Move(Vec<(NodeId, Vec2)>),
-    Collapse { node: NodeId, collapsed: bool },
+    Collapse {
+        node: NodeId,
+        collapsed: bool,
+    },
     Resize {
         node: NodeId,
         size: Vec2,

@@ -1571,7 +1571,7 @@ keys inside the terminal, and a binding the Kit adds later would take a key from
 Goal: an application can put a real Kit input inside a node, connect one of its outputs to
 another node, and accept or refuse that edit. Moving or zooming the view must not change what
 the graph means. The reference is [xyflow/system at a50bf03](https://github.com/xyflow/xyflow/tree/a50bf035631cc993177a5d93745363433bba71ab/packages/system/src)
-(`@xyflow/system` 1.0.2), not a browser running React Flow. Verified increments: §26.7, §26.9, §26.11 and §26.13.
+(`@xyflow/system` 1.0.2), not a browser running React Flow. Verified increments: §26.7, §26.9, §26.11, §26.13 and §26.15.
 
 ### 26.1 Domain and ownership
 
@@ -1936,3 +1936,26 @@ Branch text, geometry, IDs, hierarchy, connections, route, zoom and pan, not sel
   inverse, `layout.rs` for placement, `ui.rs` for hits and rendering. The example owns
   the menu, catalog and storage. Verify with v1 data, a native window at multiple zooms,
   clipboard and file round trips, disabled commands, cyclic layouts and undo/redo.
+
+### 26.15 As built: folding, menus, widgets and layout
+
+- Click a card's chevron or choose **Collapse** or **Expand** from its context menu.
+  Folding leaves the expanded size and draft intact. The remaining sockets are distributed
+  by role in handle order. Groups and reroutes do not fold. Old v1 cards open expanded.
+- Right-click a node, wire or the grid to act on that target. Right-clicking one member
+  of a selection preserves the others. **Paste here** places the selection's root bounds
+  at the pointer. A native text input keeps its editing menu. The overview has no graph menu.
+- Add **Number** and connect it to Meter. The slider sends integers from 0 to 100; switching
+  off sends zero without losing the setting. **Choice** sends the selected example text to
+  Log or Length; choosing a preset executes no action. These values survive graph edits,
+  clipboard transfer and JSON restore. Widget changes are not graph history steps.
+- **Auto layout** or `L` while the canvas has focus arranges roots and fits the view.
+  `layout.rs` ranks strongly connected components, then orders each column by upstream
+  heights to reduce crossings. A group moves as one unit, not a request to tidy its contents.
+  Undo restores the positions, not the viewport. A repeat on the same layout adds no edit.
+- `scripts/cargo.sh test -p gc-flow` with and without default features: 60 tests each.
+  `scripts/cargo.sh test -p gc-flow --example flow`: four tests. Native build and rustfmt
+  check passed. Linux/Xvfb: exercised folding, wiring, moving, switching, slider and choice at
+  50/100/200%, contextual actions and disabled wire commands, prior v1 import, clipboard
+  independence, invalid preset rejection, JSON restore, typed downstream values through
+  a relay and layout undo/redo. No claim of minimum crossings, native Wayland or macOS proof.

@@ -2,6 +2,8 @@
 //! frames, typed relay pills, selection, resize grips, typed sockets, routed and pickable
 //! wires, a selection rectangle, an overview map and a dot grid, clipped to a pane that fills
 //! its parent. Group frames paint behind wires; only their header band and grip take presses.
+//! A card folds to its title row with a disclosure chevron; a folded card builds no body or
+//! grip and its whole face drags. A secondary press reports its frontmost owner to the host.
 //!
 //! Every frame registers fresh listeners. They read the host's state and the pane bounds
 //! captured in this frame's prepaint at event time, so no listener keeps a stale document,
@@ -9,19 +11,20 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, BorderStyle, Bounds, BoxShadow, ContentMask, Corners, CursorStyle, DispatchPhase, Div,
-    Entity, FocusHandle, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PathBuilder, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Window,
-    canvas, div, fill, hsla, point, px, quad, size,
+    App, BorderStyle, Bounds, BoxShadow, ClickEvent, ContentMask, Corners, CursorStyle,
+    DispatchPhase, Div, Entity, FocusHandle, FontWeight, Hsla, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, ScrollDelta, ScrollEvent,
+    SharedString, Window, canvas, div, fill, hsla, point, px, quad, size,
 };
 
 use crate::{
     Connection, Edge, EdgeId, EdgePath, EdgeRouter, Edit, EditRequest, Endpoint, Flow, FlowState,
-    HANDLE_RADIUS, HEADER_HEIGHT, MiniMap, Node, NodeId, NodeRegistry, NodeShape, Press, Preview,
-    Rect, Role, Segment, Socket, Vec2,
+    HANDLE_RADIUS, HEADER_HEIGHT, MenuTarget, MiniMap, Node, NodeId, NodeRegistry, NodeShape,
+    Press, Preview, Rect, Role, Segment, Socket, Vec2,
 };
 
 /// Grid pitch in world units, doubled until dots are at least `MIN_GAP` logical px apart.
@@ -63,6 +66,16 @@ pub trait FlowHost: Sized + 'static {
     /// A double-click on a wire at a world point, instead of selecting it. Split it with a
     /// relay or ignore it.
     fn reroute(&mut self, edge: EdgeId, world: Vec2, window: &mut Window, cx: &mut Context<Self>);
+    /// A secondary press on the frontmost owner at a world point: a card's header or folded
+    /// face, grip or socket, a group's header or grip, a relay, a wire, or the bare pane.
+    /// Card bodies keep their own menus; the overview and a running gesture report nothing.
+    fn context_menu(
+        &mut self,
+        target: MenuTarget,
+        world: Vec2,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    );
     /// Pin a loose end in world coordinates while the host offers compatible nodes.
     fn pending_wire(&self) -> Option<(crate::Wire, Vec2)> {
         None
@@ -218,6 +231,10 @@ fn grip<H: FlowHost>(
                 Some(Press::Resize(id))
             })),
         )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(on_menu(pane, node_menu::<H>(id))),
+        )
         .child(
             div()
                 .absolute()
@@ -246,6 +263,55 @@ fn header_press<H: FlowHost>(
             Press::Header(id)
         })
     }
+}
+
+/// The menu target of a node's header, face, grip, pill or socket.
+fn node_menu<H: FlowHost>(id: NodeId) -> impl Fn(&H, Vec2) -> MenuTarget + 'static {
+    move |_: &H, _: Vec2| MenuTarget::Node(id)
+}
+
+/// Report a secondary press to the host with its owner and the world point under it. The
+/// owner always consumes the press, so nothing beneath or around the pane acts on it too;
+/// during a gesture it is ignored so the gesture still ends with its own release.
+fn on_menu<H: FlowHost, F>(
+    pane: &Pane,
+    owner: F,
+) -> impl Fn(&mut H, &MouseDownEvent, &mut Window, &mut Context<H>) + use<H, F>
+where
+    F: Fn(&H, Vec2) -> MenuTarget + 'static,
+{
+    let pane = pane.clone();
+    move |host: &mut H, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<H>| {
+        cx.stop_propagation();
+        let at = local(pane.get().origin, e.position);
+        let (_, state) = host.flow();
+        if state.active() {
+            return;
+        }
+        let world = state.world(at);
+        let target = owner(&*host, at);
+        window.focus(host.focus_handle(), cx);
+        host.context_menu(target, world, window, cx);
+        cx.notify();
+    }
+}
+
+/// Ask the host to fold or unfold a card from its current document state.
+fn toggle_fold<H: FlowHost>(host: &mut H, id: NodeId, window: &mut Window, cx: &mut Context<H>) {
+    window.focus(host.focus_handle(), cx);
+    let (flow, _) = host.flow();
+    let Some(node) = flow.node(id) else {
+        return;
+    };
+    let request = EditRequest {
+        base: flow.revision(),
+        edit: Edit::Collapse {
+            node: id,
+            collapsed: !node.collapsed,
+        },
+    };
+    host.request(request, window, cx);
+    cx.notify();
 }
 
 /// The overview's pane-local frame for a pane of `size`.
@@ -466,6 +532,13 @@ pub fn flow_element<H: FlowHost>(
                 }
             }),
         )
+        // Only presses no element consumed arrive here: the topmost wire, else the pane.
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(on_menu(&pane, |host: &H, at: Vec2| {
+                pick(host, at).map_or(MenuTarget::Pane, MenuTarget::Edge)
+            })),
+        )
         .on_mouse_move(cx.listener({
             let (pane, hover) = (pane.clone(), hover.clone());
             move |host: &mut H, e: &MouseMoveEvent, _, cx| {
@@ -587,6 +660,10 @@ pub fn flow_element<H: FlowHost>(
                         MouseButton::Left,
                         cx.listener(on_press(&pane, header_press::<H>(id))),
                     )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(on_menu(&pane, node_menu::<H>(id))),
+                    )
                     .child(
                         div()
                             .min_w_0()
@@ -659,6 +736,10 @@ pub fn flow_element<H: FlowHost>(
                         MouseButton::Left,
                         cx.listener(on_press(&pane, header_press::<H>(id))),
                     )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(on_menu(&pane, node_menu::<H>(id))),
+                    )
                     .child(if selected {
                         pill.border_2()
                     } else {
@@ -666,23 +747,51 @@ pub fn flow_element<H: FlowHost>(
                     }),
             );
         } else {
-            let content = host.registry().render(host, node, zoom, frame, window, cx);
+            // A folded card shows its kind and never builds the registered body.
+            let folded = node.collapsed;
+            let (title, body) = if folded {
+                (SharedString::from(node.kind.clone()), None)
+            } else {
+                let content = host.registry().render(host, node, zoom, frame, window, cx);
+                (content.title, Some(content.body))
+            };
+            let band = HEADER_HEIGHT * zoom;
+            let tint = if selected { look.chosen } else { look.header };
+            // The disclosure target stays usable at 50% and does not crowd the title at 200%.
+            let knob = (22. * zoom).clamp(16., 40.).min(band);
+            let verb = if folded { "Expand" } else { "Collapse" };
+            let chevron = Button::new(("gc-flow-fold", id.0))
+                .ghost()
+                .with_size(px(knob))
+                .icon(if folded {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronDown
+                })
+                .accessibility_label(SharedString::from(format!("{verb} {title}")))
+                .aria_expanded(!folded)
+                .tooltip(verb)
+                .flex_none()
+                .cursor_pointer()
+                .text_color(look.ink.opacity(0.72))
+                // The chevron folds on click; its press must not select or drag the card.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(
+                    cx.listener(move |host: &mut H, _: &ClickEvent, window, cx| {
+                        toggle_fold(host, id, window, cx)
+                    }),
+                );
             let header = div()
                 .flex_none()
-                .h(px(HEADER_HEIGHT * zoom))
+                .h(px(band))
                 .flex()
                 .items_center()
-                .gap(px((8. * zoom).max(5.)))
-                .px(px((12. * zoom).max(7.)))
-                .rounded_t(px(10. * zoom - 1.))
-                .bg(if selected { look.chosen } else { look.header })
-                .border_b_1()
-                .border_color(look.border)
-                .cursor_grab()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(on_press(&pane, header_press::<H>(id))),
-                )
+                .gap(px((6. * zoom).max(4.)))
+                // Target sockets on the left edge are painted above the card and reach
+                // `SOCKET_HIT` inward; the chevron starts beyond them at every zoom.
+                .pl(px((6. * zoom).max(SOCKET_HIT)))
+                .pr(px((12. * zoom).max(7.)))
+                .child(chevron)
                 .child(
                     div()
                         .flex_none()
@@ -697,14 +806,8 @@ pub fn flow_element<H: FlowHost>(
                         .text_size(px(font))
                         .line_height(px(font * 1.25))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(content.title),
+                        .child(title),
                 );
-            let hit = (18. * zoom).clamp(12., 28.);
-            let grip = grip(&pane, id, selected, zoom, look, cx)
-                .absolute()
-                .right_0()
-                .bottom_0()
-                .size(px(hit));
             let mut shadows = vec![
                 BoxShadow::new(px(0.), px(zoom), hsla(0., 0., 0., look.shade))
                     .blur_radius(px(2. * zoom)),
@@ -716,37 +819,73 @@ pub fn flow_element<H: FlowHost>(
                     BoxShadow::new(px(0.), px(0.), look.accent.opacity(0.3)).spread_radius(px(3.)),
                 );
             }
-            root = root.child(
-                div()
-                    .id(("gc-flow-node", id.0))
-                    .occlude()
-                    .absolute()
-                    .left(px(at.x))
-                    .top(px(at.y))
-                    .w(px(frame.x))
-                    .h(px(frame.y))
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .rounded(px(10. * zoom))
-                    .border_1()
-                    .border_color(if selected { look.accent } else { look.border })
-                    .bg(look.card)
-                    .text_color(look.ink)
-                    .shadow(shadows)
-                    // The body keeps its own input and focus; a bare press on the card never pans.
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(header)
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_hidden()
-                            .child(content.body),
+            let card = div()
+                .id(("gc-flow-node", id.0))
+                .occlude()
+                .absolute()
+                .left(px(at.x))
+                .top(px(at.y))
+                .w(px(frame.x))
+                .h(px(frame.y))
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .rounded(px(10. * zoom))
+                .border_1()
+                .border_color(if selected { look.accent } else { look.border })
+                .text_color(look.ink)
+                .shadow(shadows);
+            root = root.child(match body {
+                // The whole folded face selects, drags and offers the card's menu.
+                None => card
+                    .bg(tint)
+                    .cursor_grab()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(on_press(&pane, header_press::<H>(id))),
                     )
-                    .child(grip),
-            );
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(on_menu(&pane, node_menu::<H>(id))),
+                    )
+                    .child(header),
+                Some(body) => {
+                    let hit = (18. * zoom).clamp(12., 28.);
+                    let grip = grip(&pane, id, selected, zoom, look, cx)
+                        .absolute()
+                        .right_0()
+                        .bottom_0()
+                        .size(px(hit));
+                    card.bg(look.card)
+                        // A child with its own menu consumes the secondary press first.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(on_menu(&pane, node_menu::<H>(id))),
+                        )
+                        .child(
+                            header
+                                .rounded_t(px(10. * zoom - 1.))
+                                .bg(tint)
+                                .border_b_1()
+                                .border_color(look.border)
+                                .cursor_grab()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(on_press(&pane, header_press::<H>(id))),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_hidden()
+                                .child(body),
+                        )
+                        .child(grip)
+                }
+            });
         }
         for handle in &node.handles {
             let ep = Endpoint {
@@ -832,6 +971,10 @@ pub fn flow_element<H: FlowHost>(
                             })
                         })),
                     )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(on_menu(&pane, node_menu::<H>(id))),
+                    )
                     .child(
                         div()
                             .absolute()
@@ -882,6 +1025,8 @@ pub fn flow_element<H: FlowHost>(
                     overview(host, bounds).map(Press::Minimap)
                 })),
             )
+            // The overview has no menu, and the pane beneath must not open one either.
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             // The overview owns its wheel too: it must not zoom the canvas under it.
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(

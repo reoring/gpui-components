@@ -761,6 +761,31 @@ mod tests {
     }
 
     #[test]
+    fn folding_preserves_the_resized_frame_and_wire_across_replay() {
+        let mut flow = graph();
+        let mut history = History::new(3);
+        let id = NodeId(1);
+        let size = Vec2::new(202., 155.);
+        apply(&mut history, &mut flow, Edit::Resize { node: id, size });
+        apply(
+            &mut history,
+            &mut flow,
+            Edit::Collapse {
+                node: id,
+                collapsed: true,
+            },
+        );
+        assert!(flow.node(id).unwrap().collapsed);
+        assert!(history.undo(&mut flow));
+        assert!(!flow.node(id).unwrap().collapsed);
+        assert_eq!(flow.node(id).unwrap().size, size);
+        assert!(history.redo(&mut flow));
+        assert!(flow.node(id).unwrap().collapsed);
+        assert_eq!(flow.node(id).unwrap().size, size);
+        assert_eq!(wires(&flow), [(EdgeId(7), wire(1, 2), 207)]);
+    }
+
+    #[test]
     fn move_and_resize_replay_local_frames_with_fresh_revisions() {
         let mut child = node(1);
         child.parent = Some(NodeId(2));
