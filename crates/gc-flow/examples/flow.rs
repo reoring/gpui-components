@@ -12,6 +12,8 @@ mod condition;
 mod execution;
 #[path = "flow/inspector.rs"]
 mod inspector;
+#[path = "flow/jobs.rs"]
+mod jobs;
 #[path = "flow/library.rs"]
 mod library;
 #[path = "flow/menu.rs"]

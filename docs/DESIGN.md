@@ -2075,3 +2075,34 @@ The local engine supports the existing single-input catalog, not arbitrary scrip
   log scrolling and navigation, group/selection inspection, undo/load invalidation and
   sidebar drops at 50/100/200%. The previous graph re-saved byte-for-byte without run state.
   No native Wayland, HiDPI or macOS verification.
+
+### 26.20 Asynchronous evaluation and debugging
+
+The example runs pure node operations on GPUI's background executor. Snapshot only
+owned values; never send a GPUI entity, window or mutable document to a worker.
+One run owns the ready order, outstanding work, results, retries and log. No worker
+writes the view. Retiring a run cancels its tasks and isolates late results. Keep
+the generic `ExecutionEngine` port independent of the example and the executor.
+
+- Dispatch up to four ready operations at once. Commit a batch in stable graph order,
+  independent of completion order. Do not start dependents until a successful result
+  has traversed the selected wire. Compute, transfer, pause and finish are different
+  phases. The existing 800 ms is transfer presentation, never a sleep in evaluation.
+  Keep earlier custom engines usable with their host-paced `advance` contract.
+- A breakpoint belongs to a node ID in this editor, not to its payload. At a ready
+  boundary, stop **before** dispatching the marked node. A skipped branch never breaks.
+  Step at idle executes one ready node; Step at a pause executes the indicated node
+  once and pauses before the next. Continue bypasses only that stop. Pause in flight
+  drains the current batch before another dispatch; Stop aborts even when paused.
+  Edits and load invalidate pending work. Do not persist debugger state or copy marks.
+- Retry only explicitly transient outcomes. Retries must be reproducible
+  without external services: **Signal** is a local text source gated by a per-run latch.
+  Until the user sends the signal it reports a retryable wait; once sent it emits the
+  snapshotted branch text. Allow three total attempts (1 s then 2 s backoff); show
+  attempts, exhaustion, recovery and cancellation in the trace. No artificial errors
+  keyed by node ID. Invalid predicates, cycles and missing inputs are permanent.
+- Owners: `examples/flow/execution.rs` schedules, `jobs.rs` computes, the example host
+  and controls project the debugger, and `src/session.rs` guards the public lifecycle.
+  Prove overlap with a deterministic barrier or executor, not a stopwatch. Exercise
+  single stepping, breakpoints before work, both retries, a permanent failure, stale
+  result isolation, and stop while computing, waiting, paused and transferring.

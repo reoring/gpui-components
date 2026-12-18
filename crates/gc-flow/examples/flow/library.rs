@@ -91,7 +91,7 @@ impl Example {
         let sections: [(&str, &[Operation]); 3] = [
             (
                 "Sources",
-                &[Operation::Branch, Operation::Text, Operation::Number],
+                &[Operation::Branch, Operation::Text, Operation::Number, Operation::Signal],
             ),
             ("Transform", &[Operation::Length, Operation::Relay]),
             ("Outputs", &[Operation::Log, Operation::Meter]),
@@ -176,6 +176,7 @@ impl Example {
     ) -> impl IntoElement + use<> {
         let hint = match spec.operation {
             Operation::Branch => "Route to Yes or No",
+            Operation::Signal => "Wait for a signal",
             Operation::Text => "Choose preset text",
             Operation::Number => "Set a number",
             Operation::Length => "Text → Number",

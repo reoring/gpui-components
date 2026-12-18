@@ -200,6 +200,7 @@ impl Payload {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
     Branch,
+    Signal,
     Text,
     Number,
     Log,

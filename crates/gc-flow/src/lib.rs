@@ -42,6 +42,8 @@ pub enum NodeStatus {
     #[default]
     Idle,
     Queued,
+    Paused,
+    Retrying,
     Running,
     Succeeded,
     Skipped,
@@ -63,9 +65,40 @@ pub trait ExecutionEngine<N, E, I: ?Sized = ()> {
     fn start(&self, flow: &Flow<N, E>, input: &I) -> Box<dyn ExecutionRun>;
 }
 
+/// The host drives computation without blocking, then paces visible value transfer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunPhase {
+    Computing,
+    Transferring,
+    Paused,
+    Finished,
+}
+
+/// Interactive controls supported by a debugger-capable run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DebugCommand {
+    Pause,
+    Continue,
+    Step,
+    Breakpoint(NodeId, bool),
+    Signal,
+}
+
 /// A single run. Hosts drive `advance` at their own cadence, never from the model.
 /// Terminal runs keep their log and must report no active transfers.
 pub trait ExecutionRun {
+    /// Synchronous engines are host-paced unless they expose a compute phase.
+    fn phase(&self) -> RunPhase {
+        if self.active() { RunPhase::Transferring } else { RunPhase::Finished }
+    }
+    /// Return false for an unsupported command or an invalid transition.
+    fn control(&mut self, _: DebugCommand) -> bool {
+        false
+    }
+    /// True only while the runner can accept a local signal.
+    fn awaiting_signal(&self) -> bool {
+        false
+    }
     fn advance(&mut self);
     fn active(&self) -> bool;
     fn stop(&mut self);

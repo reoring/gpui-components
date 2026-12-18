@@ -77,6 +77,10 @@ pub trait FlowHost: Sized + 'static {
         window: &mut Window,
         cx: &mut Context<Self>,
     );
+    /// Host-owned debug state, independent of selection and the saved graph.
+    fn has_breakpoint(&self, _: NodeId) -> bool {
+        false
+    }
     /// Status supplied by a host that evaluates its graph.
     fn node_status(&self, _: NodeId) -> NodeStatus {
         NodeStatus::Idle
@@ -143,6 +147,8 @@ fn status_mark(status: NodeStatus, zoom: f32, cx: &App) -> Option<(&'static str,
     let (label, color, glyph) = match status {
         NodeStatus::Idle => return None,
         NodeStatus::Queued => ("Queued", cx.theme().muted_foreground, IconName::Clock),
+        NodeStatus::Paused => ("Paused", cx.theme().warning, IconName::Pause),
+        NodeStatus::Retrying => ("Retrying", cx.theme().warning, IconName::Clock),
         NodeStatus::Running => ("Running", cx.theme().info, IconName::Play),
         NodeStatus::Succeeded => ("Success", cx.theme().success, IconName::CircleCheck),
         NodeStatus::Skipped => ("Skipped", cx.theme().muted_foreground, IconName::Minus),
