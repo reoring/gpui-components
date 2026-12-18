@@ -1,0 +1,15 @@
+[package]
+name = "gc-flow"
+description = "Directed node editor with a native GPUI Kit surface."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["ui"]
+ui = ["dep:gpui-kit"]
+
+[dependencies]
+gc-diagram-model.workspace = true
+gpui-kit = { workspace = true, optional = true }

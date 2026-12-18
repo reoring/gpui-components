@@ -2471,6 +2471,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gc-flow"
+version = "0.1.0"
+dependencies = [
+ "gc-diagram-model",
+ "gpui-kit",
+]
+
+[[package]]
 name = "gc-gallery"
 version = "0.1.0"
 dependencies = [

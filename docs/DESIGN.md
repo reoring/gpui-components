@@ -1565,3 +1565,158 @@ keys inside the terminal, and a binding the Kit adds later would take a key from
 - What a consumer changes: drop `init`, the `NoAction` bindings in `Terminal`, and pass the
   keys it keeps to `leave_to_host`, resolved for the host OS.
 - Not verified: no real keyboard was used; the pure `claim` has the tests.
+
+## 26. Flow: a native node editor for GPUI Kit (proposal, 2026-12-18)
+
+Goal: an application can put a real Kit input inside a node, connect one of its outputs to
+another node, and accept or refuse that edit. Moving or zooming the view must not change what
+the graph means. The reference is [xyflow/system at a50bf03](https://github.com/xyflow/xyflow/tree/a50bf035631cc993177a5d93745363433bba71ab/packages/system/src)
+(`@xyflow/system` 1.0.2), not a browser running React Flow. Nothing here is built yet.
+
+### 26.1 Domain and ownership
+
+| Value | Single writer | Contract |
+|---|---|---|
+| `Flow<N, E>` | Host, through validated edits | One accepted document: ordered nodes and directed edges, indexed by stable `NodeId` and `EdgeId`, and a revision. `N` and `E` are application data, not JSON or GPUI elements. |
+| `Node<N>` | Document | ID, kind, position, size, handles, data and interaction flags. Position is the top left in world units, relative to the parent for a subflow. Dimensions are finite and positive. |
+| `Handle` | Its node | A source or target, a key local to that role on that node, side, anchor and permissions to start/end a connection. One unnamed default per role at most. Moving a handle never renames it. |
+| `Edge<E>` | Document | ID, kind, source and target endpoints, data and flags. An endpoint identifies a node, role and handle key, **not** a point or a list index. Reconnecting preserves the edge ID and data. |
+| `FlowState` | One view | Viewport, selection, focus, hover and at most one gesture. Two views of the same document can have different selections and zoom levels. |
+| `Scene` | Derived by the core | Resolved world rectangles, handle bounds, routed paths, label anchors and stacking order for the accepted revision plus any preview. Not a second editable document. |
+
+Resolve all IDs before admitting a document. Reject duplicate IDs, missing endpoints, ambiguous
+defaults, non-finite geometry and missing or cyclic parents. Parentage is explicit, never inferred
+from overlap. A cycle of **edges** is legal; a host can require a DAG. Removing nodes removes
+their descendants and incident edges once in the same edit. Refuse the whole edit if it would
+break a deletion constraint or strand an edge, including when a node loses a handle.
+
+### 26.2 Where it belongs
+
+Add `crates/gc-flow` as a **linked library**, following `gc-graph/Cargo.toml`: default `ui`
+enables the workspace's `gpui-kit`; `--no-default-features` uses `gc-diagram-model::Vec2`
+without `scenes` or `markdown` and has no window, clock, DOM or JS dependency. No new `gpui`
+pin. Keep the shared types in a leaf module. Neither the gallery nor a template owns this editor.
+
+- `gc-graph/src/lib.rs` describes undirected graphs with a force layout. Flow preserves authored
+  positions and directed, named endpoints. Automatic layout, if wanted, supplies a move batch.
+- `gc-canvas/src/lib.rs` (`Board`, `Request`) and `src/view.rs` (`Board::render`) give us the
+  preview/accept pattern, clipped layers and visible-only child construction. Do not adapt its
+  JSON Canvas items, integer frames, document indices or single selection into a second format.
+  Its `Camera` is centre-based and tied to scene bounds; Flow uses xyflow's translation contract.
+- The host owns node creation, payload changes, edge ID allocation, persistence, history and
+  execution. The library does not run workflows, open files or require a particular host.
+
+### 26.3 Public surface and edit protocol
+
+Keep the simple case small. A host entity stores `Flow<N, E>` and `FlowState`, implements
+`FlowHost` and returns `FlowElement::new(cx.entity(), view_id)` in a sized slot. The element
+borrows the document and view together for a frame. The host exposes mutable view state and a
+`request(EditRequest, window, cx)` callback, not mutable document access to the element.
+
+- `Flow::try_new(nodes, edges)` validates and indexes once. `Flow::apply(base, batch, policy)`
+  validates the **result** before writing, returns the new revision and affected IDs, or a typed
+  error with no partial writes. A fresh document identity invalidates the old base even if both
+  revision counters are zero. Save accepted nodes/edges and optionally a separate viewport;
+  never save gesture, transient measurements, selection or cached paths.
+- `FlowState` offers `fit_view`, `zoom_at`, `screen_to_flow`, `flow_to_screen`, `select` and
+  `cancel`. Pointer, keyboard and accessibility actions use the same input reducer. It changes
+  only view state and can return an edit request. Deliver it **after** releasing the view borrow.
+- A request carries its document identity and base revision. Move/resize propose final geometry
+  by ID; connect proposes endpoints, not an invented `E`; reconnect names the edge and new
+  endpoints; delete names the selection. The host can reject, or supply data and submit one
+  batch. A simple editor accepts synchronously. A delayed decision still goes through `apply`;
+  stale means reject, never rebase silently. One accepted drag is one undo unit, not one per frame.
+- On release discard the preview, even for a deferred request. On replacement or revision change
+  cancel a stale gesture, discard stale layout results and reconcile selection/focus by surviving
+  IDs (clear on replacement). Never keep indices across a callback.
+
+**Example.** `Branch` has outputs `yes` and `no`. Drag from `Log.in` back to `Branch.no`.
+Strict mode normalizes this to `Branch.no → Log.in`. The host supplies an ID and edge data.
+A second edge from `no` to that input is rejected by default even with a new ID; `yes → Log.in`
+is distinct. A host that permits only one incoming edge can refuse it without changing the scene.
+
+### 26.4 Geometry, rendering and extension points
+
+1. Use pane-local logical pixels: `local = world * zoom + translation`. Subtract the pane's
+   window origin once on input; add it once for window painting. Device scale belongs to GPUI.
+   Clamp zoom to a positive range **before** solving translation to keep the world point under
+   the pointer fixed. Fit non-hidden bounds with padding; empty diagrams preserve the viewport,
+   zero-sized panes defer fit. Snap the grabbed origin in world space, then apply one delta to
+   selected movable roots. A selected child of a moving parent must not move twice.
+2. Start with declared node sizes and side-relative handle anchors. Derive handle rectangles
+   before culling, including for offscreen nodes. Use their centres for proximity and the
+   outward side midpoints for routing. For content-sized nodes, use a declared initial size
+   and measure at unit zoom; accept only changed measurements for the same node, revision and
+   layout inputs. Never feed a zoomed or compact presentation back into world dimensions.
+3. A registered `EdgeRouter` takes resolved endpoints and returns world path segments, a label
+   anchor and conservative bounds. Straight, cubic Bézier, step and smooth step use this same
+   contract. Paint, preview, selection and hit testing consume the same path. Flatten curves
+   to a screen-error tolerance for picking; hit width is independent of stroke width. Cull by
+   path bounds expanded for interaction and decoration, not by visibility of the endpoint nodes.
+4. Clip to the pane. Paint world-aligned background and edges, place labels and node elements,
+   then handles, drag feedback and screen-space controls. Pick in reverse paint order, breaking
+   ties by stable document order. The minimap projects the same world bounds and viewport;
+   navigating it changes the main viewport, never a second camera model.
+5. Register node bodies and edge presentations by kind on the host. Supply default input,
+   output and two-sided nodes. A node renderer borrows `N`, selection and a projected frame
+   with zoom, and returns a native GPUI body. The shell owns its drag grip and handles; the
+   renderer owns input, scrolling and focus inside the body. Keep editor entities keyed by node
+   ID outside disposable elements. Unknown kinds retain geometry and connections with a visible
+   diagnostic. Adding a new kind must not edit the reducer, hit tester or stock renderers.
+
+**GPUI constraint to prove first.** `vendor/gpui-pre/src/window.rs` provides element offsets,
+rem overrides, masks and `paint_path`; an offset or a rem override is not a CSS scale of a
+subtree. Project the frame explicitly, let the renderer lay out inside it and offer a compact
+face when controls no longer fit. Never shrink just the painted pixels over full-size hitboxes.
+Keep a focused editor mounted while visible; before hiding it, return focus to the flow and
+retain its draft. Resolve colours from the current Kit theme. No screenshot of a control stands
+in for that control.
+
+Index incident edges on document changes. During drag keep only changed frames and reroute
+affected edges, including descendants' edges. Pan/zoom projects cached world geometry; it does
+not rebuild topology. Construct bodies only for visible nodes. Measure scans, body calls and
+route calls before choosing a spatial index.
+
+### 26.5 Interaction contract
+
+- A press gets one owner. Controls and embedded editors consume their own events. A handle starts
+  connection, a resize grip resizes, a title grip selects then moves after a pixel threshold.
+  A path selects its edge. Empty space pans; Shift-drag there selects a rectangle. Support full
+  enclosure and partial overlap, excluding hidden and non-selectable nodes. Wheel/pinch zoom at
+  the pointer unless a child owns the event. Auto-pan during a drag recomputes the pointer's
+  world position from the current viewport and the original grab offset.
+- Prefer the handle under the pointer, then the closest within a logical-pixel radius. Check
+  start/end permissions, normalize direction, check roles and duplicate endpoints, then ask the
+  host's pure connection policy. Apply the same rules on drop and commit, excluding the old
+  edge when reconnecting. Strict requires opposite roles; an opt-in loose policy allows like
+  roles on distinct handles. Invalid targets show a reason, never a committed line.
+- A drag ends once. Release outside the pane, Escape, lost capture or window deactivation
+  cancels a document gesture without a request. Reconnect previews leave the old edge intact.
+  Read-only allows navigation and inspection, not edits.
+- Scope keys to flow focus. Arrows move selected nodes, Delete requests removal, Escape cancels
+  before clearing selection. Enter on a handle starts or completes a connection without a mouse.
+  Tab reaches controls and leaves the flow. Do not steal text edits or application shortcuts.
+  Namespace stable accessibility IDs by view, item type and ID, including role/key for handles;
+  expose names, selected state and endpoint descriptions. Stale actions must not retarget.
+
+### 26.6 Port boundary and proof order
+
+Use `types/{nodes,edges,handles}.ts`, `utils/general.ts`, `utils/edges/{positions,general,
+bezier-edge,smoothstep-edge}.ts`, `xydrag/utils.ts` and `xyhandle/XYHandle.ts` at the pinned
+revision as behavioural references. Record input/output vectors and their source revision;
+compare coordinates with a stated tolerance, not SVG strings. Preserve the upstream
+[MIT notice](https://github.com/xyflow/xyflow/blob/a50bf035631cc993177a5d93745363433bba71ab/LICENSE)
+with translated code or copied fixtures. No React hooks, DOM selectors, exact JSON interchange
+or Pro examples in the contract. Deliberate differences: reject ambiguous missing handle IDs
+rather than picking the first, preserve IDs on reconnect, and batch document changes on release.
+
+| Order and owner | Deliverable | Evidence required to advance |
+|---|---|---|
+| 1. Primary: shared contract; native proof in `examples/flow.rs` | Standalone `Branch → Log`, two outputs, a Kit input, one Bézier edge and a draggable header in an inset pane. | At 0.5×, 1× and 2×, click and type without moving the node; drag only the header; connect the second output; reject and cancel without a ghost edge. Check endpoints after pan and zoom. If native hits disagree with paint, fix projection before expanding the API. |
+| 2. Core: `model.rs`, `geometry.rs`, `interaction.rs` | Validated batches, viewport, routes and gesture reducer independent of GPUI. | `scripts/cargo.sh test -p gc-flow --no-default-features`: reverse start, duplicate vs distinct handles, stale release, atomic delete, invalid parents, nested movement, negative coordinates, zoom limits, fit and crossing edges with both nodes offscreen. |
+| 3. Native adapter: `ui/` | Renderers, multi-selection, resize, reconnect, subflows, content measurement, keyboard, accessibility and read-only mode. | `scripts/cargo.sh test -p gc-flow` and a real window: focus survives redraw, child wheel and Delete stay local, losing capture cancels, changing handles invalidates old routes. Compare repeated pan vs single-node drag route counts. |
+| 4. Gallery: `gc-gallery` | Background variants, controls, minimap and a custom-node showcase using the public API. | Render light and dark with `gpc-render`; use §19 drive actions to verify selection, keyboard connection, deletion and minimap navigation through observable host state. Keep headless and windowed builds separate (§7). |
+
+The primary owns manifests, lock entry, `lib.rs` and the shared vocabulary before independent
+files are assigned. The first proof uses the actual core contracts, not a parallel demo model.
+Only mark a behaviour supported after its evidence is recorded here.

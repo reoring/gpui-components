@@ -22,6 +22,7 @@ gc-gallery = { path = "crates/gc-gallery" }
 gc-templates = { path = "crates/gc-templates" }
 gc-terminal = { path = "crates/gc-terminal" }
 gc-diagram-model = { path = "crates/gc-diagram-model", default-features = false }
+gc-flow = { path = "crates/gc-flow", default-features = false }
 gc-diagram = { path = "crates/gc-diagram", default-features = false }
 gc-syntax = { path = "crates/gc-syntax" }
 gc-render = { path = "crates/gc-render" }
