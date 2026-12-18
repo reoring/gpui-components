@@ -13,3 +13,7 @@ ui = ["dep:gpui-kit"]
 [dependencies]
 gc-diagram-model.workspace = true
 gpui-kit = { workspace = true, optional = true }
+
+[[example]]
+name = "flow"
+required-features = ["ui"]

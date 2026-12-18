@@ -1571,7 +1571,7 @@ keys inside the terminal, and a binding the Kit adds later would take a key from
 Goal: an application can put a real Kit input inside a node, connect one of its outputs to
 another node, and accept or refuse that edit. Moving or zooming the view must not change what
 the graph means. The reference is [xyflow/system at a50bf03](https://github.com/xyflow/xyflow/tree/a50bf035631cc993177a5d93745363433bba71ab/packages/system/src)
-(`@xyflow/system` 1.0.2), not a browser running React Flow. Nothing here is built yet.
+(`@xyflow/system` 1.0.2), not a browser running React Flow. Only the first proof is built (§26.7).
 
 ### 26.1 Domain and ownership
 
@@ -1720,3 +1720,26 @@ rather than picking the first, preserve IDs on reconnect, and batch document cha
 The primary owns manifests, lock entry, `lib.rs` and the shared vocabulary before independent
 files are assigned. The first proof uses the actual core contracts, not a parallel demo model.
 Only mark a behaviour supported after its evidence is recorded here.
+
+### 26.7 As built: the two-node proof (2026-12-18)
+
+Run `cargo run --locked -p gc-flow --example flow`. Edit the Branch condition; Log echoes
+the text, it does not evaluate the expression. Drag No to Log's input or start at Log and
+drag back to No. **Lock connections** makes the host decline the request. **Reset layout**
+restores the original positions and single edge without clearing the text.
+
+The native body works without a subtree transform. The shell projects the frame and header;
+the example picks a Kit input size for the available space. The same `InputState` survives
+zoom changes. Handles remain 12 logical pixels across. The proof uses `flow_element` and
+`FlowHost`, fixed sizes, left inputs and right outputs, one edit per request, and a single
+Bézier route. It does not yet provide the generic router, batch operations or subflows above.
+
+- `scripts/cargo.sh test -p gc-flow --no-default-features`: three tests passed, including
+  stale document replacement, rejected moves, reverse connections and duplicate prevention.
+  `scripts/cargo.sh build -p gc-flow --example flow` built the windowed example.
+- Linux X11, Xvfb and software Vulkan, 1280 × 704 window: at 50%, 100% and 200%, pointer
+  clicks and typing updated Log without moving the wire. An 18 × 24 pixel header drag moved
+  Branch by (36, 48), (18, 24) and (9, 12) world units respectively. After panning, Escape
+  and host refusal each restored the original wire pixels; accepting connected both outputs.
+  Also exercised wheel zoom at a handle, body drag, release outside the pane and reverse drop.
+  No physical input device, HiDPI display, Wayland or macOS run was part of this proof.

@@ -4,6 +4,14 @@
 
 pub use gc_diagram_model::Vec2;
 
+mod core;
+pub use core::{Flow, FlowError, FlowState};
+
+#[cfg(feature = "ui")]
+mod ui;
+#[cfg(feature = "ui")]
+pub use ui::{FlowHost, HEADER_HEIGHT, flow_element};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NodeId(pub u64);
 
