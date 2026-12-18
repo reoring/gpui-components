@@ -2271,3 +2271,35 @@ or an execution engine.
   replacement, fan-out, picker creation and rewiring at 50/100/200%. Checked two levels
   of navigation, hidden-node reveal during pause, scoped execution, independent presets,
   scoped drop, paste and repeated layout with a nonzero group origin. No macOS or HiDPI run.
+
+### 26.26 Plug-in nodes, explicit conversion and automatic checks
+
+The extension boundary is trusted Rust registration, not loading executable code from
+a graph. A versioned unary `NodePlugin` declares its own configuration, validation,
+input and output socket types, and pure evaluation. `PluginRegistry<W>` binds those
+declarations to a host-specific widget. Registration must reject duplicates, invalid
+defaults and ambiguous automatic conversions. The host has one registration point;
+neither the scheduler, library, picker, storage nor inspector switches on plug-in names.
+Only a stable kind, version and portable configuration travel with a document.
+
+- The example registers **Scale**, with a native segmented multiplier widget, plus
+  **Format** (finite number to text) and **Parse** (trimmed text to finite number).
+  Widget state is owned by the individual card. Graph undo retains it; paste and presets
+  instantiate a fresh copy. Live preview and background jobs share the same operations.
+  Earlier v1 data stays readable. A missing plug-in, wrong version or rejected configuration
+  cannot partially replace the document.
+- Direct graph edges stay strictly typed. A host opts into a directed conversion pair.
+  A mismatched drop is a proposal for a visible converter and two valid wires, never an
+  implicit cast. Translate compact endpoints to leaves and preserve an existing wire's
+  ID on replacement. Validate the final batch and commit it once. Prefer a direct match
+  on body drops. Never steal an occupied input on a body drop. Locked, invalid or stale
+  proposals leave the graph intact.
+- Workflow diagnostics complement document validation. Recompute on graph or draft
+  changes, not every animation frame. Flag disconnected required inputs, actual cycle
+  members, invalid conditions and invalid plug-in values when known. Report by stable
+  node ID, provide a way to reveal a hidden cause, and drop stale diagnostics. Keep the
+  debugger's partial execution semantics: errors on one path do not prevent valid work
+  elsewhere. No background execution triggered by diagnostics.
+- Prove an independent plug-in, widget editing and round trip, two-way conversion, invalid
+  and non-finite input, scoped and projected wiring, undo/redo and diagnostic recovery
+  using both pure tests and the actual example window.

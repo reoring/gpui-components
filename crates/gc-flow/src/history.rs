@@ -343,7 +343,7 @@ impl<N: Clone, E: Clone> Delta<N, E> {
                 }
             }
             Edit::Delete(ids) => Self::deletion(flow, ids),
-            Edit::InsertAt { .. } => return None,
+            Edit::InsertAt { .. } | Edit::Convert { .. } => return None,
         })
     }
 

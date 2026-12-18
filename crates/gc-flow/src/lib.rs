@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 mod catalog;
 mod core;
 mod projection;
+mod plugin;
+mod validation;
+pub use plugin::PluginRegistry;
 pub use catalog::NodeCatalog;
 pub use projection::Projection;
 mod geometry;
@@ -225,6 +228,36 @@ pub struct Edge<E> {
     pub data: E,
 }
 
+/// Values a unary extension can exchange with an execution engine.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PluginValue {
+    Text(std::sync::Arc<String>),
+    Number(f64),
+}
+
+/// Trusted Rust code, paired with a host-supplied editor when registered.
+/// The graph stores configuration and a version, never executable code.
+pub struct NodePlugin {
+    pub kind: &'static str,
+    pub version: u32,
+    pub description: &'static str,
+    pub input: Socket,
+    pub output: Socket,
+    pub converter: bool,
+    pub defaults: fn() -> serde_json::Value,
+    pub validate: fn(&serde_json::Value) -> Result<(), &'static str>,
+    pub evaluate: fn(&serde_json::Value, PluginValue) -> Result<PluginValue, &'static str>,
+}
+
+/// A document-bound finding. Only cycles and missing inputs are structural;
+/// the host supplies semantic checks for its own operations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkflowIssue {
+    pub node: NodeId,
+    pub port: Option<u32>,
+    pub message: String,
+}
+
 /// A visible socket on a compact group. Only the leaf endpoint belongs to the document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GroupPort {
@@ -306,6 +339,11 @@ pub enum Edit {
     },
     Delete(Vec<NodeId>),
     Connect(Connection),
+    /// An opt-in host proposal, never a legal untyped wire in the document.
+    Convert {
+        connection: Connection,
+        edge: Option<EdgeId>,
+    },
     Disconnect(EdgeId),
     Reconnect {
         edge: EdgeId,

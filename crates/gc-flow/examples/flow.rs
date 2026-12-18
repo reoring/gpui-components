@@ -10,6 +10,12 @@
 mod catalog;
 #[path = "flow/condition.rs"]
 mod condition;
+#[path = "flow/plugins.rs"]
+mod plugins;
+#[path = "flow/checks.rs"]
+mod checks;
+#[path = "flow/conversion.rs"]
+mod conversion;
 #[path = "flow/execution.rs"]
 mod execution;
 #[path = "flow/inspector.rs"]

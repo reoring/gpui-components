@@ -42,6 +42,7 @@ pub enum DraftValue {
     Text(String),
     Number { number: f32, enabled: bool },
     Choice { choice: String },
+    Plugin { plugin: String, version: u32, config: serde_json::Value },
 }
 
 /// Cloned by history on deletion. Editors survive undo without sharing state across nodes.
@@ -173,7 +174,8 @@ impl Draft {
 
 /// What a card stores, and the value a new card starts with.
 #[derive(Clone, Copy)]
-enum Payload {
+pub(super) enum Payload {
+    Plugin(&'static str),
     Empty,
     Text(&'static str),
     Number(f32),
@@ -200,6 +202,7 @@ impl Payload {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
     Branch,
+    Plugin(&'static str),
     Signal,
     Text,
     Number,
@@ -217,10 +220,10 @@ pub struct Spec {
     pub render: NodeRenderer<Example>,
     pub size: Vec2,
     pub(super) min: Vec2,
-    payload: Payload,
+    pub(super) payload: Payload,
 }
 
-const fn input(socket: Socket) -> Handle {
+pub(super) const fn input(socket: Socket) -> Handle {
     Handle {
         role: Role::Target,
         key: 0,
@@ -229,7 +232,7 @@ const fn input(socket: Socket) -> Handle {
         single: true,
     }
 }
-const fn output(socket: Socket, key: u32, offset: f32) -> Handle {
+pub(super) const fn output(socket: Socket, key: u32, offset: f32) -> Handle {
     Handle {
         role: Role::Source,
         key,
@@ -309,6 +312,15 @@ pub(super) const SIGNAL: Spec = Spec {
     min: Vec2::new(208., 136.),
     payload: Payload::Empty,
 };
+/// The single catalog read by discovery, storage and the local engine.
+pub(super) fn specs() -> impl Iterator<Item = &'static Spec> {
+    CATALOG.iter().copied().chain(plugins::specs())
+}
+
+pub(super) fn spec(kind: &str) -> Option<&'static Spec> {
+    specs().find(|spec| spec.name == kind)
+}
+
 pub const CATALOG: &[&Spec] = &[
     &BRANCH,
     &LOG,
