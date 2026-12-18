@@ -1793,3 +1793,32 @@ nodes and their wires only when the flow has focus. Reset layout restores the sa
   270 × 202 and 251 × 186 world units respectively. Also verified reverse marquee, input
   versus node deletion, four distinct painted paths, reverse drop, Fit and minimap click.
   Not verified on macOS, native Wayland or HiDPI; no large-graph timing claim.
+
+### 26.10 Wire editing and history
+
+References: ComfyUI's [slot interactions](https://github.com/Comfy-Org/ComfyUI_frontend/blob/04260659208b376e9bf3f661d90e59b864bb04d9/browser_tests/tests/vueNodes/interactions/links/linkInteraction.spec.ts)
+and [node search](https://github.com/Comfy-Org/ComfyUI_frontend/blob/04260659208b376e9bf3f661d90e59b864bb04d9/browser_tests/tests/nodeSearchBox.spec.ts).
+Adopt the gestures, not its implementation or execution engine.
+
+- A socket has a host-defined type and a target can accept one wire or many. Keep fan-out.
+  A single input reuses its incoming edge when dragged: its source stays fixed. Dragging an
+  output to an occupied single input replaces that input's source. A selected wire can also
+  be dragged at either end. Keep ID and payload on reconnect. Never evict an unrelated wire
+  while moving an existing one. An incompatible, duplicate or same-node drop does nothing.
+- Hit-test the actual route in logical pixels. Explicit socket beats body; dropping on a
+  node body can choose a compatible free socket. Show type colours, compatible targets and
+  a live wire. Clicking a wire selects only it; Delete must not delete either node.
+- Dropping on blank canvas opens a host picker at the world point, filtered by socket
+  direction and type. A pending choice has a base revision and never commits on its own.
+  Double-clicking empty space or Add opens an unfiltered picker. Escape, loss of activation,
+  a refused edit or stale revision leaves the graph intact. Node creation plus connection
+  is one operation. No mutation on a gesture preview, on a click without a drag, or outside.
+- Host-owned bounded history records only accepted graph edits, not viewport, selection,
+  cancelled gestures or text keystrokes. Restore stable IDs and document order but issue a
+  fresh revision on replay. A divergent accepted edit clears redo. Text undo belongs to
+  the focused Kit editor. Keep per-node drafts independent through removal and restoration.
+- Owners: document/gestures in `core.rs`, reversible edits in `history.rs`, path distance
+  in `geometry.rs`, paint and picking in `ui.rs`, palette, factories, shortcuts and
+  application state in `examples/flow.rs`. Prove on the real inset window and pure tests:
+  drop and rebind both ways, cancel, reject, delete only a wire, restore a deleted subtree,
+  add and auto-link in one step, redo invalidation, typed mismatch and zoom-independent hits.

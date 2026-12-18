@@ -42,15 +42,28 @@ pub struct Endpoint {
 }
 
 /// The proof uses right-hand outputs and left-hand inputs.
+/// Application-defined data type. Zero accepts all types.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Socket(pub u32);
+
+impl Socket {
+    pub fn accepts(self, other: Self) -> bool {
+        self.0 == 0 || other.0 == 0 || self == other
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Handle {
+    pub socket: Socket,
+    /// Restrict this target to one incoming wire. Sources always permit fan-out.
+    pub single: bool,
     pub role: Role,
     pub key: u32,
     /// Fraction of the node height, measured from the top.
     pub offset: f32,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Node<N> {
     pub id: NodeId,
     pub kind: String,
@@ -68,7 +81,7 @@ pub struct Connection {
     pub target: Endpoint,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Edge<E> {
     pub id: EdgeId,
     pub connection: Connection,
@@ -89,12 +102,30 @@ pub enum Edit {
     },
     Delete(Vec<NodeId>),
     Connect(Connection),
+    Disconnect(EdgeId),
+    Reconnect { edge: EdgeId, connection: Connection },
+    /// A request to the host picker, never applied directly.
+    InsertAt { position: Vec2, wire: Option<Wire> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditRequest {
     pub base: Revision,
     pub edit: Edit,
+}
+
+/// The endpoint retained while the pointer moves the other end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Wire {
+    pub fixed: Endpoint,
+    pub edge: Option<EdgeId>,
+}
+
+/// A node insertion can create a wire or move an existing end in the same edit.
+#[derive(Debug)]
+pub enum Attachment<E> {
+    New(Edge<E>),
+    Reconnect { edge: EdgeId, connection: Connection },
 }
 
 /// The native adapter identifies the press owner, never the destination of a drop.
@@ -107,11 +138,15 @@ pub enum Press {
     Resize(NodeId),
     Minimap(MiniMap),
     Handle(Endpoint),
+    Edge(EdgeId),
+    /// Start a new wire even at an occupied input.
+    Fresh(Endpoint),
 }
 
 /// Pane-local positions for an in-progress connection, ordered source to target.
 #[derive(Clone, Copy, Debug)]
 pub struct Preview {
+    pub wire: Wire,
     pub start: Vec2,
     pub end: Vec2,
     pub candidate: Option<Endpoint>,
