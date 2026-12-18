@@ -131,7 +131,6 @@ impl Render for Studio {
         self.tick(window, cx);
         let sheet = &self.sheets[self.active];
         self.routes.prepare(&sheet.flow, &sheet.state, self.route);
-        self.track_scrub(window, cx);
         let canvas = flow_element(self, window, cx);
         let pane = div()
             .relative()
@@ -149,6 +148,7 @@ impl Render for Studio {
             .relative()
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
+            .child(self.track_scrub(window, cx))
             .child(self.top_bar(cx))
             .child(
                 h_flex()
@@ -159,7 +159,9 @@ impl Render for Studio {
                     .child(pane)
                     .when(self.panel, |row| row.child(self.overview(cx))),
             )
-            .when(self.palette.is_some(), |root| root.child(self.palette_overlay(window, cx)))
+            .when(self.palette.is_some(), |root| {
+                root.child(self.palette_overlay(window, cx))
+            })
     }
 }
 

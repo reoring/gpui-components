@@ -2365,7 +2365,7 @@ sheets with independent cameras and drafts. The starter scene has 17 cards and 2
 typed wires. Press **F** to fit the whole scene. Search **Nodes** by name or `#8`
 to return to the prompt. Hover a field and select its star to pin it in
 **Parameters**. Click a choice to advance, Shift-click to go back. Drag a header
-to move the card; double-click an empty patch to add a LoRA card.
+to move the card; double-click an empty patch to choose a new node.
 
 **Run** checks inputs and cycles, then animates the graph in dependency order.
 It does not load models or generate video. Stop cancels the rehearsal. Closing
@@ -2406,3 +2406,29 @@ or the undo journal. Preserve the existing dark workspace at its opening zoom.
   on screen even near a corner.
 - Verify drags from both field mounts, cancelled edits, search and automatic wiring,
   sheet switching, selection, zoom, fit and wire picking in the sample window.
+
+### 26.31 As built: Studio interactions
+
+**Shift+A**, the rail's Add button or a double-click on the grid opens the same
+16-kind picker. Search for a name, category or port; use the arrow keys and Enter,
+or click a row. Drop a loose cable on the grid to list compatible ports only.
+Ctrl+Alt-drag from a connected input to choose a new producer. One Undo removes
+the new card and restores the previous wiring. Esc or a click outside cancels.
+
+Drag a numeric reading on a card or in Parameters. Every eight horizontal screen
+pixels adjust the value by one step. Both copies preview the change; release to
+commit, or press Esc to discard it. The +/- controls still work independently.
+
+The editable canvas gives way to value summaries below 65% zoom, titles and
+socket-color cues below 42%, and silhouettes below 23%. Pinned fields remain
+editable. Selection emphasizes incident cables. Studio plans Bézier detours in
+world space after graph edits, not during pan or zoom. Closely spaced outputs
+can share a corridor without sharing a turn. This is bounded avoidance: during a
+move or if no clear detour is found the ordinary Bézier remains available.
+
+Linux/Xvfb: verified scrub preview, Esc and window deactivation, pinned edits,
+hover and selection, link picking and undo, forward and reverse picker attachment,
+mouse and keyboard selection, compact placement and the 17-node rehearsal. The
+library passed 90 tests (one measurement ignored), `flow` 64 and `studio` 15.
+Both examples built, and the default host still loaded the v1 graph and navigated
+its map. No native Wayland, HiDPI or macOS verification.

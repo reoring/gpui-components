@@ -40,10 +40,7 @@ impl Tool {
         match self {
             Self::New => host.add_sheet(window, cx),
             Self::Sheet(i) => host.switch(i, window, cx),
-            Self::Add => {
-                let center = host.sheet().state.world(host.pane_size(window) * 0.5);
-                host.add_node(center, window, cx);
-            }
+            Self::Add => host.add_node(window, cx),
             Self::Undo(redo) => host.undo(redo, cx),
             Self::Fit => host.fit(window),
             Self::Zoom(scale) => host.zoom(scale, window),
@@ -146,7 +143,7 @@ fn commands(menu: PopupMenu, studio: &Studio, host: &WeakEntity<Studio>) -> Popu
     menu.item(Tool::New.item(host, "New workflow").icon(Glyph::FilePlus))
         .item(
             Tool::Add
-                .item(host, "Add LoRA     Shift+A")
+                .item(host, "Add node     Shift+A")
                 .icon(Glyph::SquarePlus),
         )
         .item(Tool::Fit.item(host, "Fit graph     F").icon(Glyph::Focus))
@@ -421,7 +418,7 @@ impl Studio {
             ))
             .child(tool(
                 "rail.add",
-                "Add LoRA (Shift+A)",
+                "Add node (Shift+A)",
                 Glyph::SquarePlus,
                 Tool::Add,
                 false,
@@ -528,7 +525,7 @@ impl Studio {
                         .scrollable(true)
                         .max_h(px(390.))
                         .item(Tool::Fit.item(host, "Fit graph").icon(Glyph::Focus))
-                        .item(Tool::Add.item(host, "Add LoRA").icon(Glyph::SquarePlus))
+                        .item(Tool::Add.item(host, "Add node").icon(Glyph::SquarePlus))
                         .separator();
                     studio.sheet().flow.nodes().iter().fold(menu, |m, node| {
                         m.item(

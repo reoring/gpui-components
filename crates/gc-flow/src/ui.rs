@@ -52,6 +52,11 @@ const MAX_GRIP: f32 = 28.;
 const NODE_MARGIN: f32 = MAX_GRIP.max(2. * SOCKET_HIT);
 /// Extra width of the selected wire's outermost stroke.
 const GLOW: f32 = 9.;
+/// Custom surfaces trade detail for readable labels, then for silhouettes. This only
+/// scales the paint; the projected shells, socket targets and picking tolerance stay put.
+const COMPACT: f32 = 0.65;
+const OVERVIEW: f32 = 0.42;
+const SILHOUETTE: f32 = 0.23;
 
 /// Implement on the view that owns one document and one view of it.
 pub trait FlowHost: Sized + 'static {
@@ -200,8 +205,13 @@ fn status_mark(status: NodeStatus, zoom: f32, cx: &App) -> Option<(&'static str,
     Some((label, color, icon))
 }
 
-/// Pane bounds in window coordinates, written in this frame's prepaint.
-type Pane = Rc<Cell<Bounds<Pixels>>>;
+/// Shared by this frame's listeners. The current bounds are written in prepaint.
+#[derive(Default)]
+struct PaneState {
+    bounds: Cell<Bounds<Pixels>>,
+    hover_pending: Cell<bool>,
+}
+type Pane = Rc<PaneState>;
 
 fn local(origin: Point<Pixels>, position: Point<Pixels>) -> Vec2 {
     let d = position - origin;
@@ -430,7 +440,7 @@ where
     let pane = pane.clone();
     move |host: &mut H, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<H>| {
         cx.stop_propagation();
-        let at = local(pane.get().origin, e.position);
+        let at = local(pane.bounds.get().origin, e.position);
         let (_, state) = host.flow();
         if state.active() {
             return;
@@ -593,7 +603,7 @@ where
 {
     let pane = pane.clone();
     move |host: &mut H, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<H>| {
-        let bounds = pane.get();
+        let bounds = pane.bounds.get();
         let press = owner(&*host, bounds, e);
         // Shift is already Press::Toggle. Sockets, grips and buttons own their
         // presses independently, including the second click of a double-click.
@@ -787,13 +797,20 @@ pub fn flow_element<H: FlowHost>(
     let style = &look.style;
     let minimap = style.minimap;
     let view = cx.entity();
-    let pane: Pane = Rc::new(Cell::new(Bounds::default()));
+    let pane = Pane::default();
+    let live = live(host);
+    let idle = look.custom
+        && live.is_none()
+        && !state.active()
+        && window.is_window_active()
+        && window.is_window_hovered();
     // A stationary pointer can change targets after a route, document or view change.
     // Retain its position, never a wire ID that might belong to the previous scene.
     let key = ("gc-flow-hover", view.entity_id());
     let hover = window.use_keyed_state(key, cx, |_, _| None::<Vec2>);
-    let hovered = (*hover.read(cx)).and_then(|at| hover_target(host, at));
-    let live = live(host);
+    let hovered = (*hover.read(cx))
+        .filter(|_| !look.custom || (idle && !window.last_input_was_keyboard()))
+        .and_then(|at| hover_target(host, at));
 
     let mut root = div()
         .id(("gc-flow", view.entity_id()))
@@ -808,7 +825,7 @@ pub fn flow_element<H: FlowHost>(
             cx.listener({
                 let pane = pane.clone();
                 move |host: &mut H, e: &MouseDownEvent, window, cx| {
-                    let bounds = pane.get();
+                    let bounds = pane.bounds.get();
                     let at = local(bounds.origin, e.position);
                     window.focus(host.focus_handle(), cx);
                     let shift = e.modifiers.shift;
@@ -861,12 +878,29 @@ pub fn flow_element<H: FlowHost>(
         )
         .on_mouse_move(cx.listener({
             let (pane, hover) = (pane.clone(), hover.clone());
-            move |host: &mut H, e: &MouseMoveEvent, _, cx| {
-                let bounds = pane.get();
+            move |host: &mut H, e: &MouseMoveEvent, window, cx| {
+                let bounds = pane.bounds.get();
                 let at = local(bounds.origin, e.position);
                 let pointer = (e.pressed_button.is_none()
+                    && (!look.custom || idle)
                     && !over_map(map_frame(extent(bounds), minimap), at))
                 .then_some(at);
+                if look.custom && pointer.is_some() {
+                    // A burst of moves needs one routed hit test, not one per pixel.
+                    // Store the latest point, and repaint only on an edge transition.
+                    hover.update(cx, |last, _| *last = pointer);
+                    if !pane.hover_pending.replace(true) {
+                        let (pane, hover) = (pane.clone(), hover.clone());
+                        cx.on_next_frame(window, move |host, _, cx| {
+                            pane.hover_pending.set(false);
+                            let target = (*hover.read(cx)).and_then(|p| hover_target(host, p));
+                            if target != hovered {
+                                cx.notify();
+                            }
+                        });
+                    }
+                    return;
+                }
                 let target = pointer.and_then(|p| hover_target(&*host, p));
                 hover.update(cx, |last, cx| {
                     *last = pointer;
@@ -901,7 +935,7 @@ pub fn flow_element<H: FlowHost>(
                     ScrollDelta::Pixels(delta) => f32::from(delta.y) / 48.,
                 };
                 let zoom = state.zoom() * (lines * 0.15).clamp(-1., 1.).exp();
-                state.zoom_at(local(pane.get().origin, e.position), zoom);
+                state.zoom_at(local(pane.bounds.get().origin, e.position), zoom);
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -910,7 +944,7 @@ pub fn flow_element<H: FlowHost>(
             canvas(
                 {
                     let pane = pane.clone();
-                    move |bounds, _, _| pane.set(bounds)
+                    move |bounds, _, _| pane.bounds.set(bounds)
                 },
                 {
                     let view = view.clone();
@@ -942,8 +976,17 @@ pub fn flow_element<H: FlowHost>(
         .and_then(|id| flow.edge(id))
         .map(|edge| edge.connection);
     let detached = live.and_then(|(_, _, home)| home);
+    let compact = look.custom && zoom < COMPACT;
+    let overview_scale = look.custom && zoom < OVERVIEW;
+    let silhouette = look.custom && zoom < SILHOUETTE;
+    let socket_scale = if compact { zoom / COMPACT } else { 1. };
     // Legible at 50%: text and insets stop shrinking before the header does.
-    let (font, weight) = if style.title_dot {
+    let (font, weight) = if compact {
+        (
+            (HEADER_HEIGHT * zoom - 1.).clamp(9., 10.),
+            FontWeight::MEDIUM,
+        )
+    } else if style.title_dot {
         ((13. * zoom).clamp(10., 22.), FontWeight::SEMIBOLD)
     } else {
         (15. * zoom, FontWeight::NORMAL)
@@ -995,7 +1038,9 @@ pub fn flow_element<H: FlowHost>(
                             .text_size(px(font))
                             .line_height(px(font * 1.25))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(SharedString::from(node.kind.clone())),
+                            .when(!silhouette, |title| {
+                                title.child(SharedString::from(node.kind.clone()))
+                            }),
                     )
                     .when(enterable, |header| {
                         header
@@ -1027,7 +1072,7 @@ pub fn flow_element<H: FlowHost>(
             RELAY_DOT.min(style.socket_radius)
         } else {
             style.socket_radius
-        };
+        } * socket_scale;
         if node.shape == NodeShape::Reroute {
             // A pill in its type's colour: no header, body or grip. The whole pill between
             // its sockets moves and selects it.
@@ -1059,8 +1104,12 @@ pub fn flow_element<H: FlowHost>(
                     pill.flex()
                         .items_center()
                         .justify_center()
-                        .bg(style.card.blend(accent.opacity(0.12)))
-                        .child(icon)
+                        .bg(style.card.blend(accent.opacity(if overview_scale {
+                            0.55
+                        } else {
+                            0.12
+                        })))
+                        .when(!overview_scale, |pill| pill.child(icon))
                 });
             root = root.child(
                 div()
@@ -1149,10 +1198,15 @@ pub fn flow_element<H: FlowHost>(
             let title = div()
                 .min_w_0()
                 .truncate()
+                .when(overview_scale, |row| row.text_ellipsis_middle())
                 .text_size(px(font))
-                .line_height(px(font * 1.25))
+                .line_height(px(if compact {
+                    (font * 1.25).min(band - 1.)
+                } else {
+                    font * 1.25
+                }))
                 .font_weight(weight)
-                .child(title);
+                .when(!silhouette, |row| row.child(title));
             let header = if composite {
                 let tint = if selected {
                     look.group_chosen
@@ -1175,12 +1229,22 @@ pub fn flow_element<H: FlowHost>(
                     })
             } else if let Some((label, accent, icon)) = mark {
                 let text = (11. * zoom).clamp(9., 18.);
-                // Keep room for the title, disclosure and sockets before adding the word.
+                // At overview scale a type-sized status dot leaves room for the title.
+                let status = div()
+                    .flex_none()
+                    .when(overview_scale, |dot| {
+                        dot.rounded_full().size(px((16. * zoom).max(3.))).bg(accent)
+                    })
+                    .when(!overview_scale, |mark| mark.child(icon));
                 header
-                    .pr(px((12. * zoom).max(SOCKET_HIT)))
-                    .child(div().flex_none().child(icon))
+                    .pr(px(if overview_scale && !folded {
+                        9. * zoom
+                    } else {
+                        (12. * zoom).max(SOCKET_HIT)
+                    }))
+                    .child(status)
                     .child(title.flex_1())
-                    .when(frame.x >= 14. * text, |header| {
+                    .when(!compact && frame.x >= 14. * text, |header| {
                         header.child(
                             div()
                                 .flex_none()
@@ -1217,7 +1281,16 @@ pub fn flow_element<H: FlowHost>(
                 BoxShadow::new(px(0.), px(6. * zoom), hsla(0., 0., 0., look.shade))
                     .blur_radius(px(16. * zoom)),
             ];
-            if selected {
+            if selected && look.custom {
+                // A second pixel outside the shell, not a thicker layout border. Neither
+                // hover nor selection may shift the header, the editor or its sockets.
+                shadows.push(
+                    BoxShadow::new(px(0.), px(0.), style.accent.opacity(0.35))
+                        .spread_radius(px(3. * socket_scale))
+                        .blur_radius(px((8. * socket_scale).max(3.))),
+                );
+                shadows.push(BoxShadow::new(px(0.), px(0.), style.accent).spread_radius(px(1.)));
+            } else if selected {
                 shadows.push(
                     BoxShadow::new(px(0.), px(0.), style.accent.opacity(0.3)).spread_radius(px(3.)),
                 );
@@ -1237,6 +1310,10 @@ pub fn flow_element<H: FlowHost>(
                 .rounded(px(10. * zoom))
                 .border_1()
                 .border_color(if selected { style.accent } else { style.border })
+                // Let GPUI track the frontmost shell and invalidate on transitions only.
+                .when(idle && !selected, |card| {
+                    card.hover(|s| s.border_color(style.border.blend(style.ink.opacity(0.4))))
+                })
                 .text_color(style.ink)
                 .shadow(shadows);
             root = root.child(match body {
@@ -1253,7 +1330,7 @@ pub fn flow_element<H: FlowHost>(
                         cx.listener(on_menu(&pane, node_menu::<H>(id))),
                     )
                     .child(header)
-                    .when(composite, |card| {
+                    .when(composite && !overview_scale, |card| {
                         card.child(port_labels(host, node, frame, zoom))
                     }),
                 Some(body) => {
@@ -1361,20 +1438,26 @@ pub fn flow_element<H: FlowHost>(
                 }
                 None => {}
             }
+            // The hit squares can overlap at overview scale. Keep the live candidate
+            // distinct instead of enlarging every socket under the pointer.
             let mut dot = div()
                 .size(px(2. * r))
                 .rounded_full()
-                .border_2()
+                .border(px(2. * socket_scale))
                 .border_color(ring)
                 .bg(inner)
-                .group_hover("gc-flow-socket", move |style| {
-                    style.size(px(2. * r + 3.)).shadow(vec![
-                        BoxShadow::new(px(0.), px(0.), color.opacity(0.35)).spread_radius(px(3.)),
-                    ])
+                .when(!overview_scale, |dot| {
+                    dot.group_hover("gc-flow-socket", move |style| {
+                        let grow = if look.custom { 2. } else { 3. };
+                        style.size(px(2. * r + grow * socket_scale)).shadow(vec![
+                            BoxShadow::new(px(0.), px(0.), color.opacity(0.35))
+                                .spread_radius(px(3. * socket_scale)),
+                        ])
+                    })
                 });
             if let Some((tint, spread)) = halo {
                 dot = dot.shadow(vec![
-                    BoxShadow::new(px(0.), px(0.), tint).spread_radius(px(spread)),
+                    BoxShadow::new(px(0.), px(0.), tint).spread_radius(px(spread * socket_scale)),
                 ]);
             }
             // The dot stays centred on its anchor even when the target is shifted outward.
@@ -1475,7 +1558,7 @@ pub fn flow_element<H: FlowHost>(
                 canvas(
                     |_, _, _| (),
                     move |bounds, (), window, cx| {
-                        paint_overview(&view, pane.get(), bounds, &look, window, cx)
+                        paint_overview(&view, pane.bounds.get(), bounds, &look, window, cx)
                     },
                 )
                 .size_full(),
@@ -1502,12 +1585,19 @@ fn paint<H: FlowHost>(
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
         grid(state, bounds, look, window);
         group_frames(host, bounds, look, window);
-        let width = style.wire_width * state.zoom();
+        let zoom = state.zoom();
+        let width = style.wire_width * zoom;
         let width = if look.custom {
-            width
+            width.max(1.)
         } else {
             width.clamp(1.25, 4.5)
         };
+        let detail = if look.custom {
+            (zoom / COMPACT).clamp(0.55, 1.)
+        } else {
+            1.
+        };
+        let midpoints = style.wire_midpoints && (!look.custom || zoom >= OVERVIEW);
         let area = query(state, Vec2::ZERO, extent(bounds), width + GLOW + 2.);
         let dot = |window: &mut Window, at: Vec2, radius: f32, color: Hsla| {
             let disk = Bounds::new(
@@ -1520,38 +1610,89 @@ fn paint<H: FlowHost>(
             if !stroke(window, bounds, state, path, width, color, false) {
                 return;
             }
-            if style.wire_midpoints {
-                dot(window, state.screen(path.point_at(0.5)), 5., color);
+            if midpoints {
+                let at = state.screen(path.point_at(0.5));
+                let radius = if look.custom { (5. * zoom).min(5.) } else { 5. };
+                if look.custom {
+                    dot(window, at, radius + detail, style.pane);
+                }
+                dot(window, at, radius, color);
             }
             if let Some(progress) = host.wire_progress(id) {
-                pulse(window, bounds, state, path, progress, color, style.pane);
+                pulse(
+                    window, bounds, state, path, progress, color, style.pane, detail,
+                );
             }
         };
         // The moving wire is drawn by its preview; the selected wire is drawn on top.
         let moving = live.and_then(|(p, ..)| p.wire.edge);
         let selected = state.selected_edge();
+        let focused = selected.is_some() || !state.selection().is_empty();
         for (edge, path) in wires(host, area, moving) {
             let c = edge.connection;
-            if Some(edge.id) == selected {
-                // A glow, a pane-coloured casing to part crossing wires, then the wire.
-                let color = wire_color(host, c, cx);
+            let color = wire_color(host, c, cx);
+            let hot = Some(edge.id) == hovered;
+            let chosen = Some(edge.id) == selected;
+            let incident = state.selected(c.source.node) || state.selected(c.target.node);
+            if look.custom {
+                // Keep document/pick order. Stroke each casing directly under its own
+                // centerline so even crossings between two wires of one type are legible.
+                let (extra, alpha) = if live.is_some() {
+                    (0., 0.4)
+                } else if hot {
+                    (2., 1.)
+                } else if chosen {
+                    (1.5, 1.)
+                } else if incident {
+                    (1., 1.)
+                } else if focused {
+                    (0., 0.36)
+                } else {
+                    (0., 1.)
+                };
+                let width = width + extra * detail;
+                if live.is_none() && (chosen || hot) {
+                    let glow = if chosen {
+                        style.accent.opacity(0.45)
+                    } else {
+                        color.opacity(0.26)
+                    };
+                    stroke(
+                        window,
+                        bounds,
+                        state,
+                        &path,
+                        width + 7. * detail,
+                        glow,
+                        false,
+                    );
+                }
+                let casing = if extra > 0. { 3. } else { 2. };
+                stroke(
+                    window,
+                    bounds,
+                    state,
+                    &path,
+                    width + casing * detail,
+                    style.pane,
+                    false,
+                );
+                committed(window, edge.id, &path, width, color.opacity(alpha));
+            } else if chosen {
                 let glow = style.accent.opacity(0.3);
                 stroke(window, bounds, state, &path, width + GLOW, glow, false);
                 stroke(window, bounds, state, &path, width + 4., style.pane, false);
                 committed(window, edge.id, &path, width + 1.5, color);
-                continue;
+            } else {
+                let lit = hot || incident;
+                let alpha = match (live.is_some(), lit) {
+                    (true, _) => 0.4,
+                    (false, true) => 1.,
+                    (false, false) => 0.8,
+                };
+                let width = if lit { width + 1. } else { width };
+                committed(window, edge.id, &path, width, color.opacity(alpha));
             }
-            let lit = Some(edge.id) == hovered
-                || state.selected(c.source.node)
-                || state.selected(c.target.node);
-            let alpha = match (live.is_some(), lit || look.custom) {
-                (true, _) => 0.4,
-                (false, true) => 1.,
-                (false, false) => 0.8,
-            };
-            let width = if lit { width + 1. } else { width };
-            let color = wire_color(host, c, cx).opacity(alpha);
-            committed(window, edge.id, &path, width, color);
         }
         if let Some((p, candidate, _)) = live {
             let color = flow
@@ -1565,13 +1706,24 @@ fn paint<H: FlowHost>(
             let path = host
                 .router(None)
                 .route(state.world(p.start), state.world(p.end));
-            stroke(window, bounds, state, &path, width + 1., color, dashed);
+            if look.custom {
+                stroke(
+                    window,
+                    bounds,
+                    state,
+                    &path,
+                    width + 4. * detail,
+                    style.pane,
+                    dashed,
+                );
+            }
+            stroke(window, bounds, state, &path, width + detail, color, dashed);
             if candidate.is_none() {
                 let loose = match p.wire.fixed.role {
                     Role::Source => p.end,
                     Role::Target => p.start,
                 };
-                dot(window, loose, 4., color);
+                dot(window, loose, 4. * detail, color);
             }
         }
     });
@@ -1886,8 +2038,8 @@ fn stroke(
     true
 }
 
-/// A transfer follows the same world path as the wire, but keeps a constant size in
-/// logical pixels. It paints beneath the sockets and has no hit target of its own.
+/// A transfer follows the same world path as the wire. It paints beneath the sockets
+/// and has no hit target of its own. Only custom overview markers shrink.
 fn pulse(
     window: &mut Window,
     bounds: Bounds<Pixels>,
@@ -1896,6 +2048,7 @@ fn pulse(
     progress: f32,
     color: Hsla,
     pane: Hsla,
+    detail: f32,
 ) {
     let world = path.point_at(progress);
     let local = state.screen(world);
@@ -1910,20 +2063,21 @@ fn pulse(
     if length == 0. {
         return;
     }
-    let forward = delta * (step.signum() / length);
+    let forward = delta * (step.signum() * detail / length);
     let side = Vec2::new(-forward.y, forward.x);
     let disk = |radius: f32| {
+        let radius = radius * detail;
         Bounds::new(
             center - point(px(radius), px(radius)),
             size(px(2. * radius), px(2. * radius)),
         )
     };
-    window.paint_quad(fill(disk(11.), color.opacity(0.25)).corner_radii(px(11.)));
+    window.paint_quad(fill(disk(11.), color.opacity(0.25)).corner_radii(px(11. * detail)));
     window.paint_quad(quad(
         disk(7.5),
-        px(7.5),
+        px(7.5 * detail),
         pane,
-        px(1.25),
+        px(1.25 * detail),
         color,
         BorderStyle::default(),
     ));

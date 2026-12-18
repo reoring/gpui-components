@@ -1,9 +1,13 @@
-use super::{Card, Editor, Field, MUTED, Studio, TEXT};
+use std::sync::{Arc, LazyLock};
+
+use super::{Card, Editor, Field, MUTED, Studio, TEXT, graph};
 use gc_flow::{
-    Edit, EditRequest, FlowHost as _, HEADER_HEIGHT, NodeContent, NodeId, NodeView, Role as Port,
+    Edit, EditRequest, FlowHost as _, HEADER_HEIGHT, Node, NodeContent, NodeId, NodeView,
+    Role as Port, Vec2,
 };
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, h_flex,
+    ActiveTheme as _, Icon, Sizable as _, h_flex,
     input::{Textarea, TextareaState},
     tooltip::Tooltip,
     v_flex,
@@ -13,25 +17,177 @@ use gpui_kit::{prelude::*, *};
 const LABEL: u32 = 0xb9bdbe;
 const INSET: u32 = 0x2f3234;
 const FIELD_GROUP: &str = "studio-field";
+const FULL: f32 = 0.65;
+const COMPACT: f32 = 0.42;
+static DIGITS: LazyLock<FontFeatures> =
+    LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
+
+#[derive(Clone, Copy)]
+struct Steps {
+    min: i32,
+    max: i32,
+    step: i32,
+}
+
+impl Steps {
+    fn offset(self, initial: i32, count: i32) -> i32 {
+        let value = i64::from(initial) + i64::from(count) * i64::from(self.step);
+        value.clamp(i64::from(self.min), i64::from(self.max)) as i32
+    }
+
+    fn dragged(self, initial: i32, distance: Pixels) -> i32 {
+        // Count complete steps in either direction. No rounding on sub-step jitter.
+        self.offset(initial, (f32::from(distance) / 8.) as i32)
+    }
+}
+
+pub(super) struct Scrub {
+    value: Entity<i32>,
+    steps: Steps,
+    press: Pixels,
+    initial: i32,
+    preview: i32,
+}
+
+impl Scrub {
+    fn at(&self, x: Pixels) -> i32 {
+        self.steps.dragged(self.initial, x - self.press)
+    }
+}
+
+fn capture<E: MouseEvent>(
+    window: &mut Window,
+    listener: impl Fn(&E, &mut Window, &mut App) + 'static,
+) {
+    window.on_mouse_event(move |event: &E, phase, window, cx| {
+        if phase == DispatchPhase::Capture {
+            listener(event, window, cx);
+        }
+    });
+}
+
+impl Studio {
+    pub(super) fn track_scrub(
+        &mut self,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let active = self.scrub.is_some();
+        let moved = cx.listener(|host, e: &MouseMoveEvent, _, cx| {
+            let Some(scrub) = &mut host.scrub else { return };
+            if !e.dragging() {
+                host.scrub = None;
+                cx.notify();
+                return;
+            }
+            cx.stop_propagation();
+            let next = scrub.at(e.position.x);
+            if next != scrub.preview {
+                scrub.preview = next;
+                cx.notify();
+            }
+        });
+        let released = cx.listener(|host, e: &MouseUpEvent, _, cx| {
+            if e.button != MouseButton::Left {
+                return;
+            }
+            let Some(scrub) = host.scrub.take() else {
+                return;
+            };
+            cx.stop_propagation();
+            // The final motion may have been coalesced into the release.
+            let next = scrub.at(e.position.x);
+            if next != scrub.initial {
+                scrub.value.update(cx, |value, _| *value = next);
+                host.changed(cx);
+            } else {
+                cx.notify();
+            }
+        });
+        let pressed = cx.listener(|host, _: &MouseDownEvent, _, cx| {
+            // A fresh press without an intervening release supersedes a lost drag.
+            if host.scrub.take().is_some() {
+                cx.notify();
+            }
+        });
+        // Register even on idle frames: the first move or release can precede a repaint.
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                capture(window, pressed);
+                capture(window, moved);
+                capture(window, released);
+                if active {
+                    window.set_window_cursor_style(CursorStyle::ResizeLeftRight);
+                    capture(window, |_: &ScrollEvent, _, cx| cx.stop_propagation());
+                }
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+
+    fn preview(&self, value: &Entity<i32>) -> Option<i32> {
+        self.scrub
+            .as_ref()
+            .filter(|s| &s.value == value)
+            .map(|s| s.preview)
+    }
+}
+
+// The first field follows the lowest actual socket, including a live resize.
+fn fields_y(node: &Node<Card>, height: f32, z: f32) -> f32 {
+    node.handles.iter().fold(54. * z, |top, handle| {
+        top.max(handle.offset * height + 25. * z)
+    })
+}
 
 pub(super) fn render(
     host: &Studio,
     view: NodeView<'_, Card>,
-    _: &mut Window,
+    window: &mut Window,
     cx: &mut Context<Studio>,
 ) -> NodeContent {
     let node = view.node;
     let z = view.zoom;
-    let inset = (15. * z).max(10.);
-    let line = 20. * z;
-    // The body starts inside the one-pixel shell. Follow the actual sockets during resize.
+    if z < FULL && node.data.fields.iter().any(|field| {
+        matches!(&field.editor, Editor::Prompt(state) if state.focus_handle(cx).is_focused(window))
+    }) {
+        // A zoomed-out prompt no longer mounts its editor.
+        window.focus(&host.focus, cx);
+    }
+    let title = node.kind.clone().into();
+    let mut body = div().relative().size_full();
     let origin = HEADER_HEIGHT * z + 1.;
-    let mut fields_y = 54. * z;
-    let mut body = div()
-        .relative()
-        .size_full()
+    if z < COMPACT {
+        // Short swatches echo the actual socket types, not miniature text or inputs.
+        if z >= 0.23 {
+            let thickness = (8. * z).max(2.);
+            for handle in &node.handles {
+                let y = handle.offset * view.frame.y - origin;
+                body = body.child(
+                    div()
+                        .absolute()
+                        .top(px(y - thickness * 0.5))
+                        .when(handle.role == Port::Target, |bar| bar.left(px(8.)))
+                        .when(handle.role == Port::Source, |bar| bar.right(px(8.)))
+                        .w(px((view.frame.x * 0.14).min(24.)))
+                        .h(px(thickness))
+                        .rounded_full()
+                        .bg(graph::color(handle.socket).opacity(0.55)),
+                );
+            }
+        }
+        return NodeContent {
+            title,
+            body: body.into_any_element(),
+        };
+    }
+    let inset = (15. * z).max(10.);
+    let line = (20. * z).max(10.);
+    body = body
         .text_color(rgb(LABEL))
-        .text_size(px(15. * z))
+        .text_size(px((15. * z).max(9.)))
         .line_height(px(line));
     for (side, labels) in [
         (Port::Target, &node.data.inputs),
@@ -40,11 +196,10 @@ pub(super) fn render(
         let handles = node.handles.iter().filter(|h| h.role == side);
         for (handle, &label) in handles.zip(labels) {
             let center = handle.offset * view.frame.y;
-            fields_y = fields_y.max(center + 25. * z);
             body = body.child(
                 div()
                     .absolute()
-                    .top(px(center - origin - line * 0.5))
+                    .top(px((center - origin - line * 0.5).max(0.)))
                     .w(px(view.frame.x * 0.5 - inset - 3. * z))
                     .h(px(line))
                     .when(side == Port::Target, |row| row.left(px(inset)))
@@ -56,25 +211,73 @@ pub(super) fn render(
             );
         }
     }
-    // At overview scale leave the port labels, not tiny editor hit targets.
-    if z >= 0.42 && !node.data.fields.is_empty() {
-        body = body.child(
-            v_flex()
-                .absolute()
-                .top(px(fields_y - origin))
-                .w_full()
+    if !node.data.fields.is_empty() {
+        let rows = v_flex()
+            .absolute()
+            .top(px(fields_y(node, view.frame.y, z) - origin))
+            .w_full();
+        body = body.child(if z >= FULL {
+            rows.children(
+                node.data
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .map(|(i, field)| field_row(host, node.id, i, field, z, false, cx)),
+            )
+        } else {
+            rows.px(px(inset))
+                .text_size(px((17. * z).max(10.)))
+                .line_height(px((22. * z).max(13.)))
                 .children(
                     node.data
                         .fields
                         .iter()
-                        .enumerate()
-                        .map(|(i, field)| field_row(host, node.id, i, field, z, false, cx)),
-                ),
-        );
+                        .map(|field| summary(host, field, z, cx)),
+                )
+        });
     }
     NodeContent {
-        title: node.kind.clone().into(),
+        title,
         body: body.into_any_element(),
+    }
+}
+
+fn summary(host: &Studio, field: &Field, zoom: f32, cx: &App) -> Div {
+    let label = div()
+        .min_w_0()
+        .truncate()
+        .text_color(rgb(MUTED))
+        .child(field.label);
+    let value = div().min_w_0().truncate().text_color(rgb(TEXT));
+    let row = h_flex().flex_none().h(px(35. * zoom)).gap(px(4.));
+    match &field.editor {
+        Editor::Number {
+            value: entity,
+            decimals,
+            ..
+        } => {
+            let current = host.preview(entity).unwrap_or_else(|| *entity.read(cx));
+            row.child(label.flex_1()).child(
+                value
+                    .flex_none()
+                    .font_features(DIGITS.clone())
+                    .child(reading(current, *decimals)),
+            )
+        }
+        Editor::Choice { selected, options } => {
+            row.child(label.flex_none().max_w(relative(0.42))).child(
+                value
+                    .flex_1()
+                    .text_right()
+                    .child(options[*selected.read(cx)]),
+            )
+        }
+        Editor::Prompt(state) => v_flex()
+            .flex_none()
+            .justify_center()
+            .h(px(86. * zoom))
+            .child(label)
+            .child(value.child(excerpt(state, cx))),
     }
 }
 
@@ -166,7 +369,19 @@ pub(super) fn field_row(
             max,
             step,
             decimals,
-        } => number(value, *min, *max, *step, *decimals, zoom, cx).into_any_element(),
+        } => number(
+            host,
+            value,
+            Steps {
+                min: *min,
+                max: *max,
+                step: *step,
+            },
+            *decimals,
+            zoom,
+            cx,
+        )
+        .into_any_element(),
         Editor::Choice { selected, options } => {
             let selected = selected.clone();
             let current = options[*selected.read(cx)];
@@ -233,17 +448,8 @@ fn inset(zoom: f32) -> Div {
         .font_weight(FontWeight::MEDIUM)
 }
 
-fn number(
-    value: &Entity<i32>,
-    min: i32,
-    max: i32,
-    step: i32,
-    decimals: u8,
-    zoom: f32,
-    cx: &Context<Studio>,
-) -> Div {
-    let current = *value.read(cx);
-    let reading = if decimals == 0 {
+fn reading(current: i32, decimals: u8) -> String {
+    if decimals == 0 {
         current.to_string()
     } else {
         format!(
@@ -251,8 +457,20 @@ fn number(
             decimals as usize,
             f64::from(current) / 10f64.powi(i32::from(decimals))
         )
-    };
-    let level = (current as f32 - min as f32) / (max as f32 - min as f32);
+    }
+}
+
+fn number(
+    host: &Studio,
+    value: &Entity<i32>,
+    steps: Steps,
+    decimals: u8,
+    zoom: f32,
+    cx: &Context<Studio>,
+) -> Div {
+    let preview = host.preview(value);
+    let current = preview.unwrap_or_else(|| *value.read(cx));
+    let level = (current as f32 - steps.min as f32) / (steps.max as f32 - steps.min as f32);
     let button = |icon: IconName, label: &'static str, delta: i32, enabled: bool| {
         h_flex()
             .id(label)
@@ -273,11 +491,54 @@ fn number(
                     .on_click(cx.listener(move |host, _, window, cx| {
                         cx.stop_propagation();
                         window.focus(&host.focus, cx);
-                        value.update(cx, |v, _| *v = v.saturating_add(delta).clamp(min, max));
+                        value.update(cx, |v, _| *v = steps.offset(*v, delta));
                         host.changed(cx);
                     }))
             })
     };
+    let readout = h_flex()
+        .id("scrub")
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .overflow_hidden()
+        .justify_between()
+        .cursor(CursorStyle::ResizeLeftRight)
+        .font_features(DIGITS.clone())
+        .hover(|s| s.bg(rgba(0xffffff0c)))
+        .when(preview.is_some(), |s| s.bg(rgba(0x47a7f53a)))
+        .when(preview.is_none(), |s| {
+            s.tooltip(|window, cx| {
+                Tooltip::new("Drag left or right to adjust · Esc to cancel").build(window, cx)
+            })
+        })
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener({
+                let value = value.clone();
+                move |host, e: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&host.focus, cx);
+                    host.sheet_mut().state.cancel();
+                    let initial = *value.read(cx);
+                    host.scrub = Some(Scrub {
+                        value: value.clone(),
+                        steps,
+                        press: e.position.x,
+                        initial,
+                        preview: initial,
+                    });
+                    cx.notify();
+                }
+            }),
+        )
+        .child(div().flex_none().child(reading(current, decimals)))
+        .child(
+            Icon::new(IconName::GripVertical)
+                .with_size(px(14. * zoom))
+                .text_color(rgb(MUTED))
+                .opacity(0.7),
+        );
     inset(zoom)
         .child(
             div()
@@ -288,9 +549,19 @@ fn number(
                 .w(relative(level))
                 .bg(rgba(0x47a7f52d)),
         )
-        .child(button(IconName::Minus, "Decrease", -step, current > min))
-        .child(div().flex_1().min_w_0().truncate().child(reading))
-        .child(button(IconName::Plus, "Increase", step, current < max))
+        .child(button(IconName::Minus, "Decrease", -1, current > steps.min))
+        .child(readout)
+        .child(button(IconName::Plus, "Increase", 1, current < steps.max))
+}
+
+fn excerpt(state: &Entity<TextareaState>, cx: &App) -> String {
+    state
+        .read(cx)
+        .text()
+        .chars()
+        .take(64)
+        .take_while(|&ch| ch != '\n')
+        .collect()
 }
 
 fn prompt(
@@ -311,13 +582,7 @@ fn prompt(
         .bg(rgb(INSET));
     // A textarea owns its caret layout and bounds. Only mount it on the graph.
     if panel {
-        let excerpt: String = state
-            .read(cx)
-            .text()
-            .chars()
-            .take(64)
-            .take_while(|&ch| ch != '\n')
-            .collect();
+        let excerpt = excerpt(state, cx);
         let state = state.clone();
         return frame
             .id("edit-prompt")
@@ -358,6 +623,24 @@ fn prompt(
                     );
                 }
                 host.reveal(id, window);
+                // Fitting an oversized card can still leave it in summary mode.
+                // Keep the start of the prompt in view when restoring the editor.
+                let sheet = host.sheet_mut();
+                if sheet.state.zoom() < FULL
+                    && let Some(node) = sheet.flow.node(id)
+                {
+                    let size = sheet.state.size(&sheet.flow, node);
+                    let mut y = fields_y(node, size.y, 1.);
+                    for field in &node.data.fields {
+                        match &field.editor {
+                            Editor::Prompt(input) if input == &state => break,
+                            Editor::Prompt(_) => y += 86.,
+                            _ => y += 35.,
+                        }
+                    }
+                    let at = sheet.state.position(&sheet.flow, node) + Vec2::new(150., y + 43.);
+                    sheet.state.zoom_at(sheet.state.screen(at), FULL);
+                }
                 state.update(cx, |editor, cx| editor.focus(window, cx));
                 cx.notify();
             }))
@@ -388,4 +671,41 @@ fn prompt(
                 .line_height(px(18. * zoom)),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Steps, reading};
+    use gpui_kit::px;
+
+    #[test]
+    fn scrub_counts_whole_screen_steps_from_the_press_in_both_directions() {
+        let strength = Steps {
+            min: -200,
+            max: 200,
+            step: 5,
+        };
+        let drag = |distance| strength.dragged(70, px(distance));
+        assert_eq!(drag(7.9), 70);
+        assert_eq!(drag(-7.9), 70);
+        assert_eq!(drag(8.), 75);
+        assert_eq!(drag(-8.), 65);
+        assert_eq!(reading(drag(32.), 2), "0.90");
+        assert_eq!(drag(-32.), 50);
+        assert_eq!(drag(0.), 70);
+    }
+
+    #[test]
+    fn scrub_clamps_without_losing_the_initial_value_or_overflowing() {
+        let width = Steps {
+            min: 64,
+            max: 4096,
+            step: 16,
+        };
+        let drag = |distance| width.dragged(576, px(distance));
+        assert_eq!(drag(2_000_000_000.), 4096);
+        assert_eq!(drag(-2_000_000_000.), 64);
+        assert_eq!(drag(-8.), 560);
+        assert_eq!(drag(16.), 608);
+    }
 }

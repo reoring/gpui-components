@@ -1,12 +1,12 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     time::{Duration, Instant},
 };
 
 use gc_flow::{
-    Attachment, Connection, Edge, EdgeId, EdgeRouter, Edit, EditRequest, Endpoint, FlowAppearance,
-    FlowError, FlowHost, FlowState, History, MenuTarget, NodeId, NodeRegistry, NodeStatus, Press,
-    Role, Route, Socket, Vec2, WorkflowIssue,
+    Connection, Edge, EdgeId, EdgeRouter, Edit, EditRequest, FlowAppearance, FlowError, FlowHost,
+    FlowState, History, MenuTarget, NodeId, NodeRegistry, NodeStatus, Press, Route, Socket, Vec2,
+    Wire, WorkflowIssue,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
@@ -21,6 +21,22 @@ const MAP_INSET: Vec2 = Vec2::new(12., 76.);
 fn map_size(pane: Vec2) -> Vec2 {
     // Leave space for the graph between the floating controls and the map caption.
     Vec2::new(314., 206.) * (pane.x / 1100.).min(pane.y / 960.).clamp(0.5, 1.)
+}
+
+pub(super) fn map_corner(pane: Vec2) -> Vec2 {
+    pane - MAP_INSET - map_size(pane) - Vec2::new(0., 42.)
+}
+
+#[derive(Debug)]
+pub(super) enum EditError {
+    Flow(FlowError),
+    Exhausted,
+}
+
+impl From<FlowError> for EditError {
+    fn from(error: FlowError) -> Self {
+        Self::Flow(error)
+    }
 }
 
 /// A local rehearsal schedules dependencies, not model inference. Each layer's
@@ -189,7 +205,7 @@ impl Sheet {
             .chain(flow.edges().iter().map(|e| e.id.0))
             .max()
             .unwrap_or(0)
-            + 1;
+            .saturating_add(1);
         let mut state = FlowState::default();
         state.set_min_zoom(0.125);
         state.zoom_at(
@@ -208,74 +224,21 @@ impl Sheet {
         }
     }
 
-    fn apply(
-        &mut self,
-        request: EditRequest,
-        pane: Vec2,
-        window: &mut Window,
-        cx: &mut Context<Studio>,
-    ) -> Result<(), FlowError> {
-        let Edit::InsertAt { position, wire } = request.edit else {
-            let edge =
-                matches!(request.edit, Edit::Connect(_)).then_some((EdgeId(self.next_id), ()));
-            self.history.apply(&mut self.flow, request, edge)?;
-            if edge.is_some() {
-                self.next_id += 1;
-            }
-            return Ok(());
-        };
-        if request.base != self.flow.revision() {
-            return Err(FlowError::StaleRevision);
-        }
-        let id = NodeId(self.next_id);
-        let mut node = graph::new_card(id, position, window, cx);
-        let mut origin = position - node.size * 0.5;
-        let mut attachment = None;
-        if let Some(wire) = wire {
-            let fixed = self
-                .flow
-                .handle(wire.fixed)
-                .ok_or(FlowError::MissingHandle(wire.fixed))?;
-            let port = node
-                .handles
-                .iter()
-                .find(|p| p.role != fixed.role && p.socket.accepts(fixed.socket))
-                .ok_or(FlowError::InvalidAttachment(id))?;
-            let endpoint = Endpoint {
-                node: id,
-                role: port.role,
-                key: port.key,
-            };
-            let (source, target, x) = match port.role {
-                Role::Source => (endpoint, wire.fixed, node.size.x),
-                Role::Target => (wire.fixed, endpoint, 0.),
-            };
-            origin = position - Vec2::new(x, port.offset * node.size.y);
-            let connection = Connection { source, target };
-            attachment = Some(match wire.edge {
-                Some(edge) => Attachment::Reconnect { edge, connection },
-                None => Attachment::New(Edge {
-                    id: EdgeId(self.next_id),
-                    connection,
-                    data: (),
-                }),
-            });
-        }
-        // A drop at the pane edge must leave the new header reachable.
-        let local = self.state.screen(origin);
-        let size = node.size * self.state.zoom();
-        node.position = self.state.world(Vec2::new(
-            local.x.clamp(8., (pane.x - size.x - 8.).max(8.)),
-            local.y.clamp(68., (pane.y - size.y - 8.).max(68.)),
-        ));
-        self.history
-            .insert(&mut self.flow, request.base, node, attachment)?;
-        self.next_id += 1;
-        self.state.select_nodes(&self.flow, [id]);
+    // Reserve nothing until the history operation succeeds. MAX marks exhaustion.
+    pub(super) fn next_after(&self, count: u64) -> Result<u64, EditError> {
+        self.next_id.checked_add(count).ok_or(EditError::Exhausted)
+    }
+
+    fn apply(&mut self, request: EditRequest) -> Result<(), EditError> {
+        let edge = matches!(request.edit, Edit::Connect(_)).then_some((EdgeId(self.next_id), ()));
+        let next = self.next_after(u64::from(edge.is_some()))?;
+        self.history.apply(&mut self.flow, request, edge)?;
+        self.next_id = next;
         Ok(())
     }
 
-    fn split(&mut self, edge: EdgeId, at: Vec2) -> Result<(), FlowError> {
+    fn split(&mut self, edge: EdgeId, at: Vec2) -> Result<(), EditError> {
+        let next = self.next_after(2)?;
         let id = NodeId(self.next_id);
         let relay = Card {
             inputs: vec!["in"],
@@ -284,9 +247,9 @@ impl Sheet {
         };
         let change = self
             .flow
-            .plan_reroute(edge, at, id, relay, EdgeId(self.next_id + 1), ())?;
+            .plan_reroute(edge, at, id, relay, EdgeId(next - 1), ())?;
         self.history.change(&mut self.flow, change)?;
-        self.next_id += 2;
+        self.next_id = next;
         self.state.select_nodes(&self.flow, [id]);
         Ok(())
     }
@@ -297,9 +260,10 @@ impl Studio {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         cx.observe_window_activation(window, |host, window, cx| {
-            if !window.is_window_active() && host.sheet().state.active() {
-                host.sheet_mut().state.cancel();
-                cx.notify();
+            if !window.is_window_active()
+                && (host.sheet().state.active() || host.palette.is_some() || host.scrub.is_some())
+            {
+                host.cancel_interaction(window, cx);
             }
         })
         .detach();
@@ -337,27 +301,27 @@ impl Studio {
             host.sheets
                 .push(Sheet::new(name.into(), flow, pane, index >= 3));
         }
-        let kinds: HashSet<_> = host
-            .sheets
-            .iter()
-            .flat_map(|s| s.flow.nodes())
-            .map(|n| n.kind.as_str())
-            .chain(["Load LoRA (Model and CLIP)", "Reroute"])
-            .collect();
-        for kind in kinds {
-            host.registry.register(kind, cards::render);
+        for spec in graph::SPECS {
+            host.registry.register(spec.name, cards::render);
         }
+        host.registry.register("Reroute", cards::render);
         host
     }
 
-    pub(super) fn switch(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn cancel_interaction(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sheet_mut().state.cancel();
+        self.scrub = None;
+        self.palette = None;
         window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn switch(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_interaction(window, cx);
         if index != self.active {
-            self.sheet_mut().state.cancel();
             self.active = index;
             self.trace = Trace::default();
             self.notice = SharedString::default();
-            cx.notify();
         }
     }
 
@@ -377,7 +341,7 @@ impl Studio {
     // In a small pane the map and its caption can cover the camera center.
     fn card_center(&self, pane: Vec2) -> Vec2 {
         let center = pane * 0.5;
-        let corner = pane - MAP_INSET - map_size(pane) - Vec2::new(0., 42.);
+        let corner = map_corner(pane);
         if !self.minimap || center.x + 160. < corner.x || center.y + 152. < corner.y {
             center
         } else if corner.x >= corner.y - 68. {
@@ -387,33 +351,16 @@ impl Studio {
         }
     }
 
-    pub(super) fn add_node(&mut self, world: Vec2, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
-        let pane = self.pane_size(window);
-        let state = &self.sheet().state;
-        let world = if world == state.world(pane * 0.5) {
-            state.world(self.card_center(pane))
-        } else {
-            world
-        };
-        self.request(
-            EditRequest {
-                base: self.sheet().flow.revision(),
-                edit: Edit::InsertAt {
-                    position: world,
-                    wire: None,
-                },
-            },
-            window,
-            cx,
-        );
+    pub(super) fn add_node(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let center = self.sheet().state.world(self.pane_size(window) * 0.5);
+        self.open_palette(self.sheet().flow.revision(), center, None, window, cx);
     }
 
-    fn reconcile(&mut self, result: Result<(), FlowError>, cx: &mut Context<Self>) {
+    pub(super) fn reconcile(&mut self, result: Result<(), EditError>, cx: &mut Context<Self>) {
         if let Err(error) = result {
             self.notice = match error {
-                FlowError::InvalidAttachment(_) => "No matching LoRA socket".into(),
-                _ => format!("Edit declined: {error:?}").into(),
+                EditError::Exhausted => "No free identifiers".into(),
+                EditError::Flow(error) => format!("Edit declined: {error:?}").into(),
             };
             cx.notify();
             return;
@@ -525,10 +472,21 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let key = event.keystroke.key.as_str();
+        if self.scrub.is_some() {
+            if key == "escape" {
+                self.scrub = None;
+                cx.notify();
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if self.palette.is_some() {
+            return self.palette_key(key, window, cx);
+        }
         if !self.focus.is_focused(window) || event.is_held {
             return;
         }
-        let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         let command = mods.control || mods.platform;
         match key {
@@ -549,10 +507,7 @@ impl Studio {
             "y" if command => self.undo(true, cx),
             "enter" if command => self.run(cx),
             "f" | "0" if !mods.modified() => self.fit(window),
-            "a" if mods.shift && !command && !mods.alt => {
-                let center = self.sheet().state.world(self.pane_size(window) * 0.5);
-                self.add_node(center, window, cx);
-            }
+            "a" if mods.shift && !command && !mods.alt => self.add_node(window, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -593,6 +548,12 @@ impl FlowHost for Studio {
         self.trace.transfer(&self.sheet().flow, id)
     }
 
+    fn pending_wire(&self) -> Option<(Wire, Vec2)> {
+        self.palette
+            .as_ref()?
+            .pending_wire(self.sheet().flow.revision())
+    }
+
     fn appearance(&self, window: &Window) -> Option<FlowAppearance> {
         Some(FlowAppearance {
             pane: rgb(0x191919).into(),
@@ -615,8 +576,10 @@ impl FlowHost for Studio {
     }
 
     fn request(&mut self, request: EditRequest, window: &mut Window, cx: &mut Context<Self>) {
-        let pane = self.pane_size(window);
-        let result = self.sheet_mut().apply(request, pane, window, cx);
+        if let Edit::InsertAt { position, wire } = request.edit {
+            return self.open_palette(request.base, position, wire, window, cx);
+        }
+        let result = self.sheet_mut().apply(request);
         self.reconcile(result, cx);
     }
 
@@ -636,7 +599,7 @@ impl FlowHost for Studio {
         self.notice = match target {
             MenuTarget::Pane => {
                 state.clear_selection();
-                "Double-click to add LoRA · Shift-drag to select".into()
+                "Double-click or Shift+A to add a node · Shift-drag to select".into()
             }
             MenuTarget::Node(id) => {
                 state.select_nodes(flow, [id]);
@@ -655,8 +618,8 @@ impl FlowHost for Studio {
 mod tests {
     use std::time::Instant;
 
-    use super::{LAYER_TIME, Trace};
-    use crate::{Card, Document};
+    use super::{EditError, LAYER_TIME, Trace};
+    use crate::{Card, Document, Sheet};
     use gc_flow::{
         Connection, Edge, EdgeId, Edit, EditRequest, Endpoint, Handle, Node, NodeId, NodeShape,
         NodeStatus, Role, Socket, Vec2,
@@ -719,6 +682,30 @@ mod tests {
             })
             .collect();
         Document::try_new(nodes, edges).unwrap()
+    }
+
+    #[test]
+    fn exhausted_ids_do_not_partially_split_a_wire_or_prevent_removal() {
+        let mut sheet = Sheet::new(
+            "Full".into(),
+            graph(&[(u64::MAX - 2, &[1]), (1, &[])]),
+            Vec2::new(594., 548.),
+            false,
+        );
+        let base = sheet.flow.revision();
+        assert!(matches!(
+            sheet.split(EdgeId(1), Vec2::ZERO),
+            Err(EditError::Exhausted)
+        ));
+        assert_eq!(sheet.flow.revision(), base);
+        assert!(!sheet.history.can_undo());
+        sheet
+            .apply(EditRequest {
+                base,
+                edit: Edit::Disconnect(EdgeId(1)),
+            })
+            .unwrap();
+        assert!(sheet.flow.edges().is_empty());
     }
 
     #[test]
