@@ -1,6 +1,10 @@
 use super::*;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 
+pub(super) fn group_fold_label(collapsed: bool) -> &'static str {
+    if collapsed { "Expand" } else { "Compact" }
+}
+
 pub(super) fn breakpoint_label(marked: bool) -> &'static str {
     if marked {
         "Remove breakpoint"
@@ -48,27 +52,36 @@ impl Example {
         if self.picker.is_some() || self.state.active() {
             return;
         }
+        let visible = self.projection.view(&self.flow);
+        let state = &mut self.state;
         match target {
-            MenuTarget::Pane => self.state.clear_selection(),
+            MenuTarget::Pane => state.clear_selection(),
             MenuTarget::Edge(edge) => {
-                self.state
-                    .press(&self.flow, Press::Edge(edge), self.state.screen(world))
+                if visible.edge(edge).is_none() {
+                    return;
+                }
+                state.press(visible, Press::Edge(edge), state.screen(world));
             }
-            MenuTarget::Node(id) if !self.state.selected(id) => {
-                self.state.select_nodes(&self.flow, [id])
+            MenuTarget::Node(id) => {
+                if visible.node(id).is_none() {
+                    return;
+                }
+                if !state.selected(id) {
+                    state.select_nodes(visible, [id]);
+                }
             }
-            MenuTarget::Node(_) => {}
         }
         let position = window.mouse_position();
         let view = cx.weak_entity();
-        let base = self.flow.revision();
+        // Navigation changes the meaning of a drop point without editing the document.
+        let base = visible.revision();
         let item = |label: &'static str, action: Action| {
             let view = view.clone();
             PopupMenuItem::new(label)
                 .disabled(self.disabled(action))
                 .on_click(move |_, window, cx| {
                     view.update(cx, |host, cx| {
-                        if host.flow.revision() == base {
+                        if host.visible().revision() == base {
                             host.run_at(action, Some(world), window, cx);
                         }
                     })
@@ -91,20 +104,25 @@ impl Example {
                     .item(item("Insert reroute", Action::Reroute))
                     .item(item("Disconnect", Action::Remove)),
                 MenuTarget::Node(id) => {
-                    let mut menu = menu;
-                    let node = self.flow.node(id);
-                    if node.is_some_and(|n| n.shape == NodeShape::Group) {
-                        menu = menu
+                    // A projected card still owns group commands, never a card preset.
+                    let node = self.flow.node(id).expect("visible node");
+                    let mut menu = match node.shape {
+                        NodeShape::Group => menu
+                            .item(item(group_fold_label(node.collapsed), Action::Fold(id)))
+                            .item(item("Open", Action::EnterGroup(id)))
+                            .separator()
                             .item(item("Run group", Action::RunGroup(id)))
                             .item(item("Save subflow", Action::SaveGroup(id)))
-                            .separator();
-                    }
-                    if let Some(node) = node.filter(|n| n.shape == NodeShape::Card) {
-                        menu = menu.item(item(
-                            if node.collapsed { "Expand" } else { "Collapse" },
-                            Action::Fold(id),
-                        ));
-                    }
+                            .separator(),
+                        NodeShape::Card => menu
+                            .item(item(
+                                if node.collapsed { "Expand" } else { "Collapse" },
+                                Action::Fold(id),
+                            ))
+                            .item(item("Save preset", Action::SavePreset(id)))
+                            .separator(),
+                        NodeShape::Reroute => menu,
+                    };
                     let multiple = self.state.selection().len() > 1;
                     if self.selected_group().is_some() {
                         menu = menu.item(item("Ungroup", Action::Ungroup));
@@ -125,7 +143,7 @@ impl Example {
                             },
                             Action::Remove,
                         ));
-                    if node.is_some_and(|n| n.shape != NodeShape::Group) {
+                    if node.shape != NodeShape::Group {
                         menu = menu.separator().item(item(
                             breakpoint_label(self.has_breakpoint(id)),
                             Action::Breakpoint(id),

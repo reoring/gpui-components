@@ -3,6 +3,7 @@
 //! Drag a socket onto the grid to create and wire a matching node in one edit.
 //! Drag a library card onto the grid, then Run or press Ctrl/Cmd+Enter to trace the flow.
 //! With canvas focus, F9 toggles the selected node's breakpoint and F10 steps one node.
+//! Double-click a group or press Enter to open it. Escape restores its parent view.
 #![forbid(unsafe_code)]
 
 #[path = "flow/catalog.rs"]
@@ -113,6 +114,9 @@ impl<K: Copy + PartialEq> CachedLabel<K> {
 
 struct Example {
     flow: Document,
+    projection: gc_flow::Projection<Option<Draft>, ()>,
+    navigation: navigation::Navigation,
+    activity: navigation::GroupActivity,
     registry: NodeRegistry<Self>,
     history: History<Option<Draft>, ()>,
     file: storage::FileSlot,
@@ -120,6 +124,7 @@ struct Example {
     branch: SharedString,
     branch_input: Entity<InputState>,
     library: library::Library,
+    presets: library::Presets,
     templates: subflows::Templates,
     inspector_cache: inspector::InspectorCache,
     scene: gc_flow::Scene,
@@ -146,10 +151,39 @@ impl FlowHost for Example {
     type E = ();
 
     fn flow(&self) -> (&Document, &FlowState) {
-        (&self.flow, &self.state)
+        (self.visible(), &self.state)
     }
     fn flow_mut(&mut self) -> (&Document, &mut FlowState) {
-        (&self.flow, &mut self.state)
+        (self.projection.view(&self.flow), &mut self.state)
+    }
+    fn composite(&self, id: NodeId) -> bool {
+        self.projection.is_composite(id)
+    }
+    fn can_enter(&self, id: NodeId) -> bool {
+        self.visible().node(id).is_some()
+            && self
+                .flow
+                .node(id)
+                .is_some_and(|n| n.shape == NodeShape::Group)
+    }
+    fn enter_group(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(Action::EnterGroup(id), window, cx);
+    }
+    fn port_label(&self, ep: Endpoint) -> Option<SharedString> {
+        let leaf = self.projection.resolve(ep);
+        let node = self.flow.node(leaf.node)?;
+        let key = leaf.key;
+        let label = match leaf.role {
+            Role::Source if node.kind == BRANCH.name => {
+                format!(
+                    "{} #{} · {}",
+                    node.kind, node.id.0, BRANCH.labels[key as usize]
+                )
+            }
+            Role::Source => format!("{} #{} · Out {key}", node.kind, node.id.0),
+            Role::Target => format!("{} #{} · In {key}", node.kind, node.id.0),
+        };
+        Some(label.into())
     }
     fn registry(&self) -> &NodeRegistry<Self> {
         &self.registry
@@ -158,8 +192,9 @@ impl FlowHost for Example {
         &self.route
     }
     fn scene(&self) -> Option<&gc_flow::Scene> {
-        (self.scene.matches(self.flow.revision(), self.route) && !self.state.geometry_preview())
-            .then_some(&self.scene)
+        (self.scene.matches(self.visible().revision(), self.route)
+            && !self.state.geometry_preview())
+        .then_some(&self.scene)
     }
     fn focus_handle(&self) -> &FocusHandle {
         &self.focus
@@ -181,7 +216,13 @@ impl FlowHost for Example {
         self.breakpoints.contains(&id)
     }
     fn node_status(&self, id: NodeId) -> NodeStatus {
-        self.trace().map_or(NodeStatus::Idle, |run| run.status(id))
+        self.trace().map_or(NodeStatus::Idle, |run| {
+            if self.composite(id) {
+                self.activity.status(id)
+            } else {
+                run.status(id)
+            }
+        })
     }
     fn wire_progress(&self, id: EdgeId) -> Option<f32> {
         let run = self.trace()?;
@@ -189,7 +230,9 @@ impl FlowHost for Example {
             .then_some(self.clock.progress)
     }
     fn pending_wire(&self) -> Option<(Wire, Vec2)> {
-        self.picker.as_ref()?.pending_wire(self.flow.revision())
+        let (mut wire, position) = self.picker.as_ref()?.pending_wire(self.flow.revision())?;
+        wire.fixed = self.projection.project_endpoint(wire.fixed)?;
+        Some((wire, position))
     }
     fn socket_color(&self, socket: Socket, cx: &App) -> Hsla {
         match socket {
@@ -200,6 +243,14 @@ impl FlowHost for Example {
     }
 
     fn request(&mut self, request: EditRequest, window: &mut Window, cx: &mut Context<Self>) {
+        let request = match self.projection.translate(&self.flow, request) {
+            Ok(request) => request,
+            Err(error) => {
+                self.status = format!("Declined: {error:?}").into();
+                cx.notify();
+                return;
+            }
+        };
         let (edge, status): (_, SharedString) = match &request.edit {
             Edit::InsertAt { position, wire } => {
                 self.open_picker(request.base, *position, *wire, window, cx);
@@ -226,15 +277,19 @@ impl FlowHost for Example {
                     format!("Moved {} nodes", moves.len()).into()
                 },
             ),
-            Edit::Collapse { collapsed, .. } => (
-                None,
-                if *collapsed {
-                    "Card collapsed"
-                } else {
-                    "Card expanded"
-                }
-                .into(),
-            ),
+            Edit::Collapse { node, collapsed } => {
+                let group = self
+                    .flow
+                    .node(*node)
+                    .is_some_and(|n| n.shape == NodeShape::Group);
+                let label = match (group, *collapsed) {
+                    (true, true) => "Group collapsed",
+                    (true, false) => "Group expanded",
+                    (false, true) => "Card collapsed",
+                    (false, false) => "Card expanded",
+                };
+                (None, label.into())
+            }
             Edit::Resize { size, .. } => (
                 None,
                 format!("Resized to {:.0} × {:.0}", size.x, size.y).into(),
@@ -318,21 +373,8 @@ enum Action {
 }
 
 impl Example {
-    fn reveal(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(node) = self.flow.node(id) else {
-            return;
-        };
-        self.state.select_nodes(&self.flow, [id]);
-        let center =
-            self.state.position(&self.flow, node) + self.state.size(&self.flow, node) * 0.5;
-        self.state
-            .pan_by(pane_size(window) * 0.5 - self.state.screen(center));
-        self.menu = None;
-        self.close_picker(window, cx);
-    }
-
     fn reconcile_edit(&mut self) {
-        self.state.reconcile(&self.flow);
+        self.refresh_projection();
         self.breakpoints.retain(|&id| self.flow.node(id).is_some());
         self.session
             .reconcile(self.flow.revision(), self.draft_revision);
@@ -344,6 +386,8 @@ impl Example {
         self.paste_count = 0;
         self.history = History::new(HISTORY_LIMIT);
         self.state = FlowState::default();
+        self.navigation = navigation::Navigation::default();
+        self.refresh_projection();
         self.breakpoints.clear();
         self.session
             .reconcile(self.flow.revision(), self.draft_revision);
@@ -414,7 +458,9 @@ impl Example {
             .session
             .current(self.flow.revision(), self.draft_revision);
         self.timeline.sync(run);
-        if run.is_none() {
+        if let Some(run) = run {
+            self.activity.sync(self.clock.serial, run);
+        } else {
             self.clock.group = None;
         }
         let summary = run.map(|run| run.summary());
@@ -469,6 +515,12 @@ impl Example {
         self.run_at(action, None, window, cx);
     }
 
+    fn dismiss_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.close_picker(window, cx);
+        self.state.cancel();
+    }
+
     fn run_at(
         &mut self,
         action: Action,
@@ -485,11 +537,13 @@ impl Example {
             }
             return;
         }
-        self.menu = None;
-        self.close_picker(window, cx);
-        self.state.cancel();
+        self.dismiss_overlays(window, cx);
         match action {
-            Action::Run => self.start_run(None, false, cx),
+            Action::EnterGroup(id) => self.open_group(id, window),
+            Action::Back => self.back(),
+            Action::SavePreset(id) => self.status = message(self.save_preset(id, cx)),
+            Action::InsertPreset(key) => self.status = message(self.insert_preset(key, window, cx)),
+            Action::Run => self.start_run(self.scope(), false, cx),
             Action::RunGroup(id) => self.start_run(Some(id), false, cx),
             Action::SaveGroup(id) => self.status = message(self.save_group(id, cx)),
             Action::InsertGroup(index) => {
@@ -509,7 +563,7 @@ impl Example {
             Action::Step if self.run_phase() == RunPhase::Paused => {
                 self.control(DebugCommand::Step)
             }
-            Action::Step => self.start_run(None, true, cx),
+            Action::Step => self.start_run(self.scope(), true, cx),
             Action::Signal => self.control(DebugCommand::Signal),
             Action::Breakpoint(id) => {
                 let enabled = !self.breakpoints.remove(&id);
@@ -545,7 +599,7 @@ impl Example {
                 cx,
             ),
             Action::Remove => {
-                if let Some(edit) = self.state.delete_selection(&self.flow) {
+                if let Some(edit) = self.state.delete_selection(self.visible()) {
                     self.request(edit, window, cx)
                 }
             }
@@ -574,7 +628,7 @@ impl Example {
                     self.status = if undo { "Undone" } else { "Redone" }.into();
                 }
             }
-            Action::Fit => self.state.fit_view(&self.flow, pane_size(window), 40.),
+            Action::Fit => self.fit(window),
             Action::Zoom(z) => self.state.zoom_at(pane_size(window) * 0.5, z),
             Action::Route(route) => self.route = route,
             Action::Lock => {
@@ -619,7 +673,7 @@ impl Example {
         }
         let mods = event.keystroke.modifiers;
         // Fn may be required to produce a function key on a laptop.
-        let debug_key =
+        let plain_key =
             !event.is_held && !(mods.control || mods.platform || mods.alt || mods.shift);
         let action = match key {
             "enter" if (mods.control || mods.platform) && !event.is_held => {
@@ -629,13 +683,20 @@ impl Example {
                     Action::Stop
                 }
             }
-            "f9" if debug_key => {
+            "enter" if plain_key => {
+                let Some(id) = self.selected_group() else {
+                    return;
+                };
+                Action::EnterGroup(id)
+            }
+            "escape" if plain_key && self.scope().is_some() => Action::Back,
+            "f9" if plain_key => {
                 let Some(id) = self.breakpoint_target() else {
                     return;
                 };
                 Action::Breakpoint(id)
             }
-            "f10" if debug_key => Action::Step,
+            "f10" if plain_key => Action::Step,
             "delete" | "backspace" => Action::Remove,
             "z" if mods.control || mods.platform => {
                 if mods.shift {
@@ -657,7 +718,7 @@ impl Example {
             "o" if mods.control || mods.platform => Action::Load,
             "a" if mods.shift => Action::Add,
             "l" if !mods.modified() => Action::Layout,
-            "escape" => {
+            "escape" if plain_key => {
                 self.state.clear_selection();
                 cx.stop_propagation();
                 cx.notify();
@@ -673,7 +734,17 @@ impl Example {
 impl Example {
     fn disabled(&self, action: Action) -> bool {
         match action {
-            Action::Run => self.run_phase() != RunPhase::Finished,
+            Action::EnterGroup(id) => !self.can_enter(id),
+            Action::Back => self.scope().is_none(),
+            Action::SavePreset(id) => {
+                self.visible().node(id).is_none()
+                    || self
+                        .flow
+                        .node(id)
+                        .is_none_or(|n| n.shape != NodeShape::Card)
+            }
+            Action::InsertPreset(key) => !self.presets.contains(key),
+            Action::Run => self.run_phase() != RunPhase::Finished || self.activity.empty_scope(),
             Action::RunGroup(id) => {
                 self.run_phase() != RunPhase::Finished
                     || !self.inspector_cache.runnable(&self.flow, id)
@@ -681,10 +752,11 @@ impl Example {
             Action::SaveGroup(id) => !self.inspector_cache.runnable(&self.flow, id),
             Action::InsertGroup(index) => index >= self.templates.len(),
             Action::Restart => self.run_phase() != RunPhase::Paused,
-            Action::Step => matches!(
-                self.run_phase(),
-                RunPhase::Computing | RunPhase::Transferring
-            ),
+            Action::Step => match self.run_phase() {
+                RunPhase::Paused => false,
+                RunPhase::Finished => self.activity.empty_scope(),
+                RunPhase::Computing | RunPhase::Transferring => true,
+            },
             Action::Stop => self.run_phase() == RunPhase::Finished,
             Action::Pause => {
                 self.clock.pausing
@@ -714,7 +786,7 @@ impl Example {
             Action::Reroute => self.locked || self.state.selected_edge().is_none(),
             Action::Save | Action::Load => self.file.busy,
             Action::Layout => self
-                .flow
+                .visible()
                 .nodes()
                 .iter()
                 .filter(|n| n.parent.is_none())
@@ -725,13 +797,23 @@ impl Example {
     }
 
     fn debug_button(&self, label: &'static str, action: Action, cx: &mut Context<Self>) -> Button {
-        let base = (self.flow.revision(), self.draft_revision, self.clock.serial);
+        let base = (
+            self.visible().revision(),
+            self.draft_revision,
+            self.clock.serial,
+        );
         Button::new(label)
             .small()
             .label(label)
             .disabled(self.disabled(action))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                if base == (this.flow.revision(), this.draft_revision, this.clock.serial) {
+                if base
+                    == (
+                        this.visible().revision(),
+                        this.draft_revision,
+                        this.clock.serial,
+                    )
+                {
                     this.run(action, window, cx);
                 }
             }))
@@ -757,13 +839,17 @@ impl Example {
             self.debug_button(label, Action::Pause, cx)
                 .tooltip("Pause after the current batch")
         };
+        let run_tip = if phase != RunPhase::Finished {
+            "Stop the current run (Ctrl/Cmd+Enter)"
+        } else if self.scope().is_some() {
+            "Run this group and its upstream inputs (Ctrl/Cmd+Enter)"
+        } else {
+            "Run the flow (Ctrl/Cmd+Enter)"
+        };
         h_flex()
             .flex_shrink_0()
             .gap_1()
-            .child(
-                run.w(px(60.))
-                    .tooltip("Run or stop the flow (Ctrl/Cmd+Enter)"),
-            )
+            .child(run.w(px(60.)).tooltip(run_tip))
             .child(pause.w(px(94.)))
             .child(
                 self.debug_button("Step  F10", Action::Step, cx)
@@ -786,6 +872,7 @@ impl Example {
     }
 
     fn tools(&self, items: &[(&'static str, Action)], cx: &mut Context<Self>) -> Div {
+        let base = self.visible().revision();
         let mut row = h_flex().gap_1().flex_shrink_0();
         for &(label, action) in items {
             let disabled = self.disabled(action);
@@ -798,7 +885,9 @@ impl Example {
                     .disabled(disabled)
                     .selected(selected)
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.run(action, window, cx)
+                        if this.visible().revision() == base {
+                            this.run(action, window, cx);
+                        }
                     })),
             );
         }
@@ -808,11 +897,12 @@ impl Example {
 
 impl Render for Example {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.scene.prepare(&self.flow, self.route);
+        self.scene
+            .prepare(self.projection.view(&self.flow), self.route);
         let phase = self.update_run(window);
         let run_controls = self.run_controls(phase, cx);
         let target = self.breakpoint_target();
-        let revision = self.flow.revision();
+        let revision = self.visible().revision();
         let breakpoint = Button::new("toggle-breakpoint")
             .small()
             .label("Breakpoint  F9")
@@ -821,7 +911,7 @@ impl Render for Example {
             .selected(target.is_some_and(|id| self.has_breakpoint(id)))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if let Some(id) = target
-                    && revision == this.flow.revision()
+                    && revision == this.visible().revision()
                     && target == this.breakpoint_target()
                 {
                     this.run(Action::Breakpoint(id), window, cx);
@@ -873,7 +963,16 @@ impl Render for Example {
             .h(px(64.))
             .gap_3()
             .flex_shrink_0()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Flow"))
+            .child(if self.scope().is_some() {
+                self.debug_button("Back", Action::Back, cx)
+                    .tooltip("Restore the parent view (Esc)")
+                    .into_any_element()
+            } else {
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Flow")
+                    .into_any_element()
+            })
             .child(
                 div()
                     .text_sm()
@@ -885,7 +984,7 @@ impl Render for Example {
             )
             .child(actions)
             .child(breakpoint)
-            .child(div().flex_1())
+            .child(self.breadcrumbs(cx))
             .child(files);
         let pane = flow_element(self, window, cx);
         let pane = self.drop_zone(pane.into_any_element(), cx);
@@ -910,22 +1009,22 @@ impl Render for Example {
         let hint = if self.state.selected_edge().is_some() {
             "Double-click wire to reroute"
         } else if self.selected_group().is_some() {
-            "Ctrl+Shift+G to ungroup"
+            "Double-click or Enter to open  ·  Ctrl+Shift+G to ungroup"
         } else if self.state.selection().len() >= 2 {
             "Ctrl+G to group"
+        } else if self.scope().is_some() {
+            "Run this group and its inputs  ·  Esc to go back"
         } else {
             "Right-click for actions  ·  L to arrange"
         };
-        let summary = self.counts_label.get(
-            (self.flow.nodes().len(), self.flow.edges().len()),
-            |(nodes, wires)| {
-                format!(
-                    "{nodes} node{}  /  {wires} wire{}",
-                    if nodes == 1 { "" } else { "s" },
-                    if wires == 1 { "" } else { "s" }
-                )
-            },
-        );
+        let counts = (self.visible().nodes().len(), self.visible().edges().len());
+        let summary = self.counts_label.get(counts, |(nodes, wires)| {
+            format!(
+                "{nodes} node{}  /  {wires} wire{}",
+                if nodes == 1 { "" } else { "s" },
+                if wires == 1 { "" } else { "s" }
+            )
+        });
         v_flex()
             .size_full()
             .px(px(24.))
@@ -1046,8 +1145,12 @@ fn main() {
                     }
                 })
                 .detach();
-                Example {
+                let mut editor = Example {
                     registry,
+                    projection: Default::default(),
+                    navigation: Default::default(),
+                    activity: Default::default(),
+                    presets: Default::default(),
                     route: Route::Bezier,
                     clock: RunClock::default(),
                     breakpoints: HashSet::new(),
@@ -1079,7 +1182,9 @@ fn main() {
                     focus,
                     locked: false,
                     status: "Ready".into(),
-                }
+                };
+                editor.refresh_projection();
+                editor
             })
         })
         .expect("open flow");

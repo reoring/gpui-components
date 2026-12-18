@@ -1571,7 +1571,7 @@ keys inside the terminal, and a binding the Kit adds later would take a key from
 Goal: an application can put a real Kit input inside a node, connect one of its outputs to
 another node, and accept or refuse that edit. Moving or zooming the view must not change what
 the graph means. The reference is [xyflow/system at a50bf03](https://github.com/xyflow/xyflow/tree/a50bf035631cc993177a5d93745363433bba71ab/packages/system/src)
-(`@xyflow/system` 1.0.2), not a browser running React Flow. For verified behaviour see the “As built” subsections through §26.23.
+(`@xyflow/system` 1.0.2), not a browser running React Flow. See each “As built” subsection for verified behaviour.
 
 ### 26.1 Domain and ownership
 
@@ -2238,3 +2238,36 @@ and undo record handle a card and a group. A reroute cannot fold.
 - Prove no synthetic data leaks into JSON or the scheduler, including reconnect, undo,
   nested entry, hidden selection, input replacement, unrelated branches, template
   insertion, scene invalidation and a runtime kind supplied by an external consumer.
+
+### 26.25 As built: composite editing and runtime presets
+
+Select a group and choose **Compact**. **Expand** restores its original frame. The
+compact card exposes outputs, free inputs and crossing connections; one output can
+feed multiple wires. Its ports resolve to the original node, direction and key. The
+inspector shows the internal owner, type and last measured value. The canvas counts
+visible items; Run counts the real operations, not the compact cards.
+
+**Open**, double-click on the header or Enter on a selected group opens its contents.
+Use **Back**, Esc on the canvas, or an ancestor breadcrumb to return. Entering does not
+unfold the group. A new Run or Step there uses the group's dependency closure. Opening
+a paused node from the log reveals its enclosing groups without replacing the run.
+Auto layout inside a group places its content relative to the group inset, not the
+root origin. It does not resize the enclosing frame. Saving from inside a group writes
+the root camera and the canonical graph, never the current projection.
+
+Use **Save preset** on a configured card. The library keeps eight session-local presets;
+search by name or value and place a fresh copy with **+**, drag or the connection picker.
+`NodeCatalog<D>` accepts host-defined runtime cards independent of GPUI. `register` stores
+a portable definition; `instantiate` supplies a new identity, parent and coordinates;
+`insert` records the card and optional wire together. `remove` unregisters a definition
+without invalidating placed nodes. See `crates/gc-flow/tests/dynamic_nodes.rs` for an
+external audio node with typed ports. Adding a definition does not supply a renderer
+or an execution engine.
+
+- `scripts/cargo.sh test -p gc-flow` with and without default features: 80 library,
+  5 engine and 3 dynamic-node tests per configuration; the ignored scene measurement
+  passed separately. The native example's 43 tests, build and rustfmt check passed.
+- Linux/Xvfb: tested compact, expand, undo/redo, v1 round trip, typed mismatch,
+  replacement, fan-out, picker creation and rewiring at 50/100/200%. Checked two levels
+  of navigation, hidden-node reveal during pause, scoped execution, independent presets,
+  scoped drop, paste and repeated layout with a nonzero group origin. No macOS or HiDPI run.

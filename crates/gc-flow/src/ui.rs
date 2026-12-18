@@ -3,7 +3,8 @@
 //! wires, a selection rectangle, an overview map and a dot grid, clipped to a pane that fills
 //! its parent. Group frames paint behind wires; only their header band and grip take presses.
 //! A card folds to its title row with a disclosure chevron; a folded card builds no body or
-//! grip and its whole face drags. A secondary press reports its frontmost owner to the host.
+//! grip and its whole face drags. A compact group instead keeps its projected port rows
+//! and opens without unfolding. A secondary press reports the frontmost owner to the host.
 //!
 //! Every frame registers fresh listeners. They read the host's state and the pane bounds
 //! captured in this frame's prepaint at event time, so no listener keeps a stale document,
@@ -13,7 +14,7 @@ use std::{borrow::Cow, cell::Cell, rc::Rc};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, tooltip::Tooltip};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, BorderStyle, Bounds, BoxShadow, ClickEvent, ContentMask, Corners, CursorStyle,
@@ -425,7 +426,8 @@ where
     }
 }
 
-/// Ask the host to fold or unfold a card from its current document state.
+/// A compact group is drawn as a full-height card with `collapsed` clear, so its
+/// disclosure always expands the group rather than folding the projected card.
 fn toggle_fold<H: FlowHost>(host: &mut H, id: NodeId, window: &mut Window, cx: &mut Context<H>) {
     window.focus(host.focus_handle(), cx);
     let (flow, _) = host.flow();
@@ -436,11 +438,112 @@ fn toggle_fold<H: FlowHost>(host: &mut H, id: NodeId, window: &mut Window, cx: &
         base: flow.revision(),
         edit: Edit::Collapse {
             node: id,
-            collapsed: !node.collapsed,
+            collapsed: !node.collapsed && !host.composite(id),
         },
     };
     host.request(request, window, cx);
     cx.notify();
+}
+
+fn open_group<H: FlowHost>(host: &mut H, id: NodeId, window: &mut Window, cx: &mut Context<H>) {
+    window.focus(host.focus_handle(), cx);
+    host.flow_mut().1.cancel();
+    host.enter_group(id, window, cx);
+    cx.notify();
+}
+
+/// The trailing action in a group header. A small expanded frame can still be
+/// folded with the same disclosure glyph used by ordinary cards.
+fn group_action<H: FlowHost>(
+    id: NodeId,
+    compact: bool,
+    width: f32,
+    zoom: f32,
+    cx: &mut Context<H>,
+) -> Button {
+    let (label, tip) = if compact {
+        ("Open", "Open subflow without expanding it")
+    } else {
+        ("Compact", "Show as a single subflow card")
+    };
+    let button = Button::new(("gc-flow-group-action", id.0))
+        .accessibility_label(format!("{label} subflow #{}", id.0))
+        .tooltip(tip)
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(
+            cx.listener(move |host: &mut H, _: &ClickEvent, window, cx| {
+                if !host.can_enter(id) {
+                    return;
+                }
+                if compact {
+                    open_group(host, id, window, cx);
+                } else {
+                    toggle_fold(host, id, window, cx);
+                }
+            }),
+        );
+    let text = (12. * zoom).clamp(10., 20.);
+    if !compact && width < 12. * text {
+        return button
+            .ghost()
+            .with_size(px((22. * zoom).clamp(16., 40.)))
+            .icon(IconName::ChevronDown)
+            .aria_expanded(true);
+    }
+    button
+        .outline()
+        .w(px(text * if compact { 3.6 } else { 5.8 }))
+        .h(px((24. * zoom).clamp(16., 40.)))
+        .px_0()
+        .child(
+            div()
+                .text_size(px(text))
+                .line_height(px(text * 1.25))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(label),
+        )
+}
+
+/// Projected cards never use folded-card offsets. Centre each label on its own
+/// handle, not on a row inferred from the order or number of opposite-side ports.
+fn port_labels<H: FlowHost>(host: &H, node: &Node<H::N>, frame: Vec2, zoom: f32) -> Div {
+    let text = (12. * zoom).clamp(10., 20.);
+    let line = 1.4 * text;
+    let inset = (16. * zoom).max(SOCKET_HIT + 2.);
+    let width = frame.x * 0.5 - inset - 5. * zoom;
+    // Absolute children start inside the card's one-pixel border.
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .children(node.handles.iter().filter_map(|handle| {
+            let label = host.port_label(Endpoint {
+                node: node.id,
+                role: handle.role,
+                key: handle.key,
+            })?;
+            let (side, left) = match handle.role {
+                Role::Target => ("input", inset),
+                Role::Source => ("output", frame.x - inset - width),
+            };
+            Some(
+                div()
+                    .id((side, handle.key))
+                    .absolute()
+                    .left(px(left - 1.))
+                    .top(px(handle.offset * frame.y - 1. - line * 0.5))
+                    .w(px(width))
+                    .h(px(line))
+                    .text_size(px(text))
+                    .line_height(px(line))
+                    .when(handle.role == Role::Source, |row| row.text_right())
+                    .truncate()
+                    .child(label.clone())
+                    .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx)),
+            )
+        }))
 }
 
 /// The overview's pane-local frame for a pane of `size`.
@@ -466,8 +569,18 @@ where
     let pane = pane.clone();
     move |host: &mut H, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<H>| {
         let bounds = pane.get();
-        window.focus(host.focus_handle(), cx);
         let press = owner(&*host, bounds, e);
+        // Shift is already Press::Toggle. Sockets, grips and buttons own their
+        // presses independently, including the second click of a double-click.
+        if let Some(Press::Header(id)) = press
+            && e.click_count == 2
+            && host.can_enter(id)
+        {
+            cx.stop_propagation();
+            open_group(host, id, window, cx);
+            return;
+        }
+        window.focus(host.focus_handle(), cx);
         if let Some(press) = press {
             let (flow, state) = host.flow_mut();
             state.press(flow, press, local(bounds.origin, e.position));
@@ -808,6 +921,7 @@ pub fn flow_element<H: FlowHost>(
         let band = group_header(at, frame, zoom);
         let grab = corner_grip(at, frame, zoom);
         let font = (12. * zoom).clamp(10., 20.);
+        let enterable = host.can_enter(id);
         root = root
             .child(
                 div()
@@ -837,13 +951,19 @@ pub fn flow_element<H: FlowHost>(
                     )
                     .child(
                         div()
+                            .flex_1()
                             .min_w_0()
                             .truncate()
                             .text_size(px(font))
                             .line_height(px(font * 1.25))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(SharedString::from(node.kind.clone())),
-                    ),
+                    )
+                    .when(enterable, |header| {
+                        header
+                            .gap(px(6. * zoom))
+                            .child(group_action(id, false, frame.x, zoom, cx))
+                    }),
             )
             .child(
                 grip(&pane, id, selected, zoom, look, cx)
@@ -929,9 +1049,12 @@ pub fn flow_element<H: FlowHost>(
                     }),
             );
         } else {
-            // A folded card shows its kind and never builds the registered body.
-            let folded = node.collapsed;
-            let (title, body) = if folded {
+            // A group has no registered editor, even if its kind matches a leaf kind.
+            let composite = host.composite(id);
+            let folded = node.collapsed || composite;
+            let (title, body) = if composite {
+                (SharedString::from(format!("Subflow #{}", id.0)), None)
+            } else if folded {
                 (SharedString::from(node.kind.clone()), None)
             } else {
                 let content = host.registry().render(host, node, zoom, frame, window, cx);
@@ -968,10 +1091,12 @@ pub fn flow_element<H: FlowHost>(
                 .h(px(band))
                 .flex()
                 .items_center()
-                .gap(px((6. * zoom).max(4.)))
-                // Target sockets on the left edge are painted above the card and reach
-                // `SOCKET_HIT` inward; the chevron starts beyond them at every zoom.
-                .pl(px((6. * zoom).max(SOCKET_HIT)))
+                .when(!composite, |header| {
+                    // Leaf sockets can share the title row. Start beyond their hit boxes.
+                    header
+                        .gap(px((6. * zoom).max(4.)))
+                        .pl(px((6. * zoom).max(SOCKET_HIT)))
+                })
                 .child(chevron);
             let title = div()
                 .min_w_0()
@@ -980,7 +1105,27 @@ pub fn flow_element<H: FlowHost>(
                 .line_height(px(font * 1.25))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title);
-            let header = if let Some((label, accent, icon)) = mark {
+            let header = if composite {
+                let tint = if selected {
+                    look.group_chosen
+                } else {
+                    look.group_header
+                };
+                header
+                    .rounded_t(px(10. * zoom - 1.))
+                    .bg(look.card.blend(tint))
+                    .border_b_1()
+                    .border_color(look.group_border)
+                    .px(px(8. * zoom))
+                    .gap(px(4. * zoom))
+                    .when_some(mark, |header, (_, _, icon)| {
+                        header.child(div().flex_none().child(icon))
+                    })
+                    .child(title.flex_1())
+                    .when(host.can_enter(id), |header| {
+                        header.child(group_action(id, true, frame.x, zoom, cx))
+                    })
+            } else if let Some((label, accent, icon)) = mark {
                 let text = (11. * zoom).clamp(9., 18.);
                 // Keep room for the title, disclosure and sockets before adding the word.
                 header
@@ -1041,9 +1186,9 @@ pub fn flow_element<H: FlowHost>(
                 .text_color(look.ink)
                 .shadow(shadows);
             root = root.child(match body {
-                // The whole folded face selects, drags and offers the card's menu.
+                // Folded and composite faces select and drag as a unit, with no grip.
                 None => card
-                    .bg(tint)
+                    .bg(if composite { look.card } else { tint })
                     .cursor_grab()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1053,7 +1198,10 @@ pub fn flow_element<H: FlowHost>(
                         MouseButton::Right,
                         cx.listener(on_menu(&pane, node_menu::<H>(id))),
                     )
-                    .child(header),
+                    .child(header)
+                    .when(composite, |card| {
+                        card.child(port_labels(host, node, frame, zoom))
+                    }),
                 Some(body) => {
                     let hit = (18. * zoom).clamp(12., MAX_GRIP);
                     let grip = grip(&pane, id, selected, zoom, look, cx)

@@ -1,19 +1,49 @@
 use super::*;
 
+/// Detached additions are in world space. Children and relays with a shared
+/// parent already have local coordinates, even when they precede their parent.
+pub(super) fn attach_roots<N>(
+    nodes: &mut [Node<N>],
+    scope: NodeId,
+    local_position: impl Fn(Vec2) -> Vec2,
+) {
+    for node in nodes.iter_mut().filter(|n| n.parent.is_none()) {
+        node.position = local_position(node.position);
+        node.parent = Some(scope);
+    }
+}
+
 impl Example {
     pub(super) fn arrange(&mut self, window: &Window) -> Result<&'static str, String> {
+        let scope = self.scope();
+        let origin = scope.map_or(Vec2::ZERO, |group| {
+            self.flow.world_position(group).expect("live scope") + Document::GROUP_INSET
+        });
         let Some(request) = self
-            .flow
-            .auto_layout()
+            .visible()
+            .auto_layout_at(origin)
             .map_err(|err| format!("Cannot arrange: {err:?}"))?
         else {
             return Ok("Already arranged");
         };
+        let mut request = self
+            .projection
+            .translate(&self.flow, request)
+            .map_err(|err| format!("Cannot arrange: {err:?}"))?;
+        if scope.is_some()
+            && let Edit::Move(moves) = &mut request.edit
+        {
+            // A world-space difference can round away in the group's local coordinates.
+            moves.retain(|&(id, at)| self.flow.node(id).unwrap().position != at);
+            if moves.is_empty() {
+                return Ok("Already arranged");
+            }
+        }
         self.history
             .apply(&mut self.flow, request, None)
             .map_err(|err| format!("Cannot arrange: {err:?}"))?;
-        self.state.reconcile(&self.flow);
-        self.state.fit_view(&self.flow, pane_size(window), 40.);
+        self.reconcile_edit();
+        self.fit(window);
         Ok("Arranged left to right")
     }
 
@@ -28,15 +58,22 @@ impl Example {
 
     pub(super) fn change(
         &mut self,
-        change: Change<Option<Draft>, ()>,
+        mut change: Change<Option<Draft>, ()>,
         next: u64,
         selection: impl IntoIterator<Item = NodeId>,
     ) -> Result<(), String> {
+        if let Some(scope) = self.scope() {
+            attach_roots(&mut change.add.nodes, scope, |world| {
+                self.local_position(world)
+            });
+        }
         self.history
             .change(&mut self.flow, change)
             .map_err(|err| format!("Change declined: {err:?}"))?;
         self.next_id = next;
-        self.state.select_nodes(&self.flow, selection);
+        self.reconcile_edit();
+        self.state
+            .select_nodes(self.projection.view(&self.flow), selection);
         Ok(())
     }
 
@@ -69,6 +106,8 @@ impl Example {
         if self.locked {
             return Err("Connections locked".into());
         }
+        // Only visible wires may be split, but their real endpoints belong to the document.
+        self.visible().edge(edge).ok_or("Select a wire")?;
         let id = NodeId(self.next_id);
         let next = self.next_id.checked_add(2).ok_or("No free identifiers")?;
         let plan = self
@@ -80,14 +119,15 @@ impl Example {
     }
 
     pub(super) fn split_selected(&mut self) -> Result<&'static str, String> {
+        let view = self.visible();
         let edge = self
             .state
             .selected_edge()
-            .and_then(|id| self.flow.edge(id))
+            .and_then(|id| view.edge(id))
             .ok_or("Select a wire")?;
         let at = |ep| {
             self.state
-                .world_anchor(&self.flow, ep)
+                .world_anchor(view, ep)
                 .expect("validated endpoint")
         };
         let path = self

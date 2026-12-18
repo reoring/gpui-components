@@ -4,7 +4,7 @@ use std::{
 };
 
 use super::*;
-use gc_flow::{Rect, RunEvent, Sample};
+use gc_flow::{GroupPort, Rect, RunEvent, Sample};
 use gpui_kit::component::{IconName, button::ButtonVariants as _, input::Input, tooltip::Tooltip};
 
 #[derive(Default)]
@@ -164,17 +164,16 @@ fn badge(status: NodeStatus, cx: &App) -> Div {
         .child(format!("{status:?}"))
 }
 
-fn jump(slot: &'static str, node: &Node<Option<Draft>>, cx: &mut Context<Example>) -> Button {
-    let id = node.id;
-    Button::new((slot, id.0))
-        .ghost()
-        .xsmall()
-        .icon(IconName::ChevronRight)
-        .label(format!("{} #{}", node.kind, id.0))
-        .tooltip("Select and center on canvas")
-        .on_click(cx.listener(move |host, _: &ClickEvent, window, cx| {
-            host.reveal(id, window, cx);
-        }))
+fn wire_count(degree: usize, cx: &App) -> Div {
+    let count: SharedString = match degree {
+        0 => "Open".into(),
+        1 => "1 wire".into(),
+        n => format!("{n} wires").into(),
+    };
+    div()
+        .flex_none()
+        .text_color(cx.theme().muted_foreground)
+        .child(count)
 }
 
 fn port(node: &Node<Option<Draft>>, ep: Endpoint, socket: Socket) -> String {
@@ -190,6 +189,30 @@ fn port(node: &Node<Option<Draft>>, ep: Endpoint, socket: Socket) -> String {
 }
 
 impl Example {
+    fn jump_to(&self, slot: &'static str, id: NodeId, cx: &mut Context<Self>) -> Button {
+        let base = self.visible().revision();
+        Button::new((slot, id.0))
+            .ghost()
+            .xsmall()
+            .icon(IconName::ChevronRight)
+            .tooltip("Select and center on canvas")
+            .on_click(cx.listener(move |host, _: &ClickEvent, window, cx| {
+                if host.visible().revision() == base {
+                    host.reveal(id, window, cx);
+                }
+            }))
+    }
+
+    fn jump(
+        &self,
+        slot: &'static str,
+        node: &Node<Option<Draft>>,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        self.jump_to(slot, node.id, cx)
+            .label(format!("{} #{}", node.kind, node.id.0))
+    }
+
     pub(super) fn inspector(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let selected = self.state.selection();
@@ -277,8 +300,14 @@ impl Example {
     }
 
     fn inspector_frame(&self, node: &Node<Option<Draft>>) -> Rect {
-        let at = self.state.position(&self.flow, node);
-        Rect::new(at, at + self.state.size(&self.flow, node))
+        // Visible frames follow the gesture. Hidden members have only document geometry.
+        let visible = self.visible();
+        let (flow, node) = match visible.node(node.id) {
+            Some(display) => (visible, display),
+            None => (&self.flow, node),
+        };
+        let at = self.state.position(flow, node);
+        Rect::new(at, at + self.state.size(flow, node))
     }
 
     fn inspect_many(&self, cx: &App) -> Div {
@@ -308,9 +337,24 @@ impl Example {
 
     fn inspect_group(&self, node: &Node<Option<Draft>>, cx: &mut Context<Self>) -> Div {
         let id = node.id;
-        let revision = self.flow.revision();
+        let revision = self.visible().revision();
         let rows = self.inspector_cache.group(&self.flow, id);
-        let count = rows.outputs.len() + rows.inputs.len() + rows.children.len();
+        let ports = self.projection.ports(id).len();
+        let wires = rows.outputs.len() + rows.inputs.len();
+        let count = ports + wires + rows.children.len();
+        let counts = if node.collapsed {
+            format!(
+                "Ports {ports}  ·  Wires {wires}  ·  Children {}",
+                rows.children.len()
+            )
+        } else {
+            format!(
+                "Inputs {}  ·  Outputs {}  ·  Children {}",
+                rows.inputs.len(),
+                rows.outputs.len(),
+                rows.children.len()
+            )
+        };
         let mut title = h_flex()
             .gap_1()
             .justify_between()
@@ -319,11 +363,29 @@ impl Example {
             let parent = self.flow.node(parent).expect("validated parent");
             title = title
                 .child("Parent")
-                .child(jump("inspect-parent", parent, cx));
+                .child(self.jump("inspect-parent", parent, cx));
         }
         let mut panel = v_flex()
             .gap_1()
             .child(title)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        self.debug_button(
+                            menu::group_fold_label(node.collapsed),
+                            Action::Fold(id),
+                            cx,
+                        )
+                        .xsmall()
+                        .tooltip("Switch between the frame and a single card"),
+                    )
+                    .child(
+                        self.debug_button("Open", Action::EnterGroup(id), cx)
+                            .xsmall()
+                            .tooltip("Work inside this group without changing its frame"),
+                    ),
+            )
             .child(
                 h_flex()
                     .gap_2()
@@ -338,18 +400,7 @@ impl Example {
                     ),
             )
             .child(frame(self.inspector_frame(node), cx))
-            .child(
-                h_flex().child(clipped(
-                    "group-counts",
-                    format!(
-                        "Inputs {}  ·  Outputs {}  ·  Children {}",
-                        rows.inputs.len(),
-                        rows.outputs.len(),
-                        rows.children.len()
-                    )
-                    .into(),
-                )),
-            );
+            .child(h_flex().child(clipped("group-counts", counts.into())));
         if !rows.runnable {
             panel = panel.child(
                 div()
@@ -358,15 +409,21 @@ impl Example {
             );
         }
         if count != 0 {
+            let slot = if node.collapsed {
+                "inspect-compact-rows"
+            } else {
+                "inspect-group-rows"
+            };
             let list = uniform_list(
-                ("inspect-group-rows", id.0),
+                (slot, id.0),
                 count,
                 cx.processor(move |this, range: Range<usize>, _, cx| {
-                    if this.flow.revision() != revision {
+                    if this.visible().revision() != revision {
                         return Vec::new();
                     }
                     let rows = this.inspector_cache.group(&this.flow, id);
-                    range.map(|i| this.group_row(&rows, i, cx)).collect()
+                    let ports = this.projection.ports(id);
+                    range.map(|i| this.group_row(&rows, ports, i, cx)).collect()
                 }),
             )
             .size_full();
@@ -375,15 +432,52 @@ impl Example {
         panel
     }
 
-    fn group_row(&self, rows: &GroupRows, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn group_row(
+        &self,
+        rows: &GroupRows,
+        ports: &[GroupPort],
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let row = v_flex()
             .w_full()
             .h(px(48.))
             .justify_center()
             .border_t_1()
             .border_color(cx.theme().border);
-        // Exports come first: the consumer can be outside the current run. Measure
-        // the internal port, not the other endpoint or a hypothetical draft value.
+        // One socket can have zero or many crossing wires. The visible connection
+        // count belongs to the proxy; samples and navigation belong to its leaf.
+        if let Some(&GroupPort {
+            proxy,
+            leaf,
+            socket,
+        }) = ports.get(index)
+        {
+            let direction = match leaf.role {
+                Role::Target => "In",
+                Role::Source => "Out",
+            };
+            let name = self.port_label(proxy).expect("compact port caption");
+            return row
+                .id(("inspect-port", index))
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(self.socket_dot(socket, cx))
+                        .child(clipped("port-name", name))
+                        .child(format!("{direction} · {}", catalog::type_name(socket))),
+                )
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(wire_count(self.visible().degree(proxy), cx))
+                        .child(clipped("port-value", self.observed(leaf)))
+                        .child(self.jump_to("inspect-leaf", leaf.node, cx).label("Reveal")),
+                )
+                .into_any_element();
+        }
+        let index = index - ports.len();
+        // Measure the internal port, even if the consumer is outside the run.
         let (wire, output) = if let Some(&wire) = rows.outputs.get(index) {
             (wire, true)
         } else if let Some(&wire) = rows.inputs.get(index - rows.outputs.len()) {
@@ -396,7 +490,7 @@ impl Example {
                 .child(
                     h_flex()
                         .justify_between()
-                        .child(jump("inspect-child", node, cx))
+                        .child(self.jump("inspect-child", node, cx))
                         .when(node.shape != NodeShape::Group, |row| {
                             row.child(badge(self.node_status(id), cx))
                         }),
@@ -413,12 +507,12 @@ impl Example {
             .child(
                 h_flex()
                     .gap_1()
-                    .child(jump("inspect-from", from, cx))
+                    .child(self.jump("inspect-from", from, cx))
                     .when(!output && from.kind == BRANCH.name, |row| {
                         row.child(BRANCH.labels[source.key as usize])
                     })
                     .child("→")
-                    .child(jump("inspect-to", to, cx)),
+                    .child(self.jump("inspect-to", to, cx)),
             )
             .child(
                 h_flex()
@@ -432,6 +526,14 @@ impl Example {
                     .child(clipped("boundary-value", self.observed(ep))),
             )
             .into_any_element()
+    }
+
+    fn socket_dot(&self, socket: Socket, cx: &App) -> Div {
+        div()
+            .flex_none()
+            .size(px(7.))
+            .rounded_full()
+            .bg(self.socket_color(socket, cx))
     }
 
     fn observed(&self, ep: Endpoint) -> SharedString {
@@ -471,26 +573,35 @@ impl Example {
         let id = node.id;
         let status = self.node_status(id);
         let marked = self.has_breakpoint(id);
-        let mut details = v_flex()
-            .gap_1()
-            .child(
-                h_flex()
-                    .gap_1()
-                    .justify_between()
-                    .child(heading(format!("{} #{}", node.kind, id.0)))
-                    .when(node.collapsed, |row| row.child("Collapsed"))
-                    .child(badge(status, cx)),
-            )
-            .child(
-                Button::new(("inspect-breakpoint", id.0))
-                    .xsmall()
-                    .selected(marked)
-                    .label(menu::breakpoint_label(marked))
-                    .disabled(self.menu.is_some() || self.picker.is_some())
-                    .on_click(cx.listener(move |host, _: &ClickEvent, window, cx| {
-                        host.run(Action::Breakpoint(id), window, cx);
-                    })),
-            );
+        let breakpoint = Button::new(("inspect-breakpoint", id.0))
+            .xsmall()
+            .selected(marked)
+            .label(menu::breakpoint_label(marked))
+            .disabled(self.menu.is_some() || self.picker.is_some())
+            .on_click(cx.listener(move |host, _: &ClickEvent, window, cx| {
+                host.run(Action::Breakpoint(id), window, cx);
+            }));
+        let mut details =
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .justify_between()
+                        .child(heading(format!("{} #{}", node.kind, id.0)))
+                        .when(node.collapsed, |row| row.child("Collapsed"))
+                        .child(badge(status, cx)),
+                )
+                .child(h_flex().gap_1().child(breakpoint).when(
+                    node.shape == NodeShape::Card,
+                    |row| {
+                        row.child(
+                            self.debug_button("Save preset", Action::SavePreset(id), cx)
+                                .xsmall()
+                                .tooltip("Add this card and its settings to the library"),
+                        )
+                    },
+                ));
         for handle in &node.handles {
             let ep = Endpoint {
                 node: id,
@@ -499,26 +610,16 @@ impl Example {
             };
             let mut row = h_flex()
                 .gap_2()
-                .child(
-                    div()
-                        .size(px(7.))
-                        .rounded_full()
-                        .bg(self.socket_color(handle.socket, cx)),
-                )
+                .child(self.socket_dot(handle.socket, cx))
                 .child(div().flex_1().child(port(node, ep, handle.socket)));
             if let Some(edge) = self.flow.incoming_single(ep) {
                 let source = self
                     .flow
                     .node(edge.connection.source.node)
                     .expect("validated source");
-                row = row.child(jump("inspect-upstream", source, cx));
+                row = row.child(self.jump("inspect-upstream", source, cx));
             } else {
-                let count: SharedString = match self.flow.degree(ep) {
-                    0 => "Open".into(),
-                    1 => "1 wire".into(),
-                    n => format!("{n} wires").into(),
-                };
-                row = row.child(div().text_color(cx.theme().muted_foreground).child(count));
+                row = row.child(wire_count(self.flow.degree(ep), cx));
             }
             let (slot, label) = match ep.role {
                 Role::Target => ("inspect-input", "Received"),
@@ -566,7 +667,7 @@ impl Example {
         }
         if let Some(parent) = node.parent {
             let parent = self.flow.node(parent).expect("validated parent");
-            details = details.child(h_flex().justify_between().child("Parent").child(jump(
+            details = details.child(h_flex().justify_between().child("Parent").child(self.jump(
                 "inspect-parent",
                 parent,
                 cx,
@@ -611,25 +712,37 @@ impl Example {
             .when(self.trace().is_none(), |details| {
                 details.child(field("Preview", self.input_preview(target.node, cx), cx))
             });
-        for (label, slot, ep) in [
-            ("From", "inspect-from", source),
-            ("To", "inspect-to", target),
+        // A crossing wire is still inspected and evaluated at its real endpoints.
+        // Only its displayed anchors move onto the compact card.
+        let visible = self.visible();
+        let anchors = visible.edge(edge.id).expect("visible wire").connection;
+        for (label, slot, ep, anchor) in [
+            ("From", "inspect-from", source, anchors.source),
+            ("To", "inspect-to", target, anchors.target),
         ] {
             let node = self.flow.node(ep.node).expect("validated endpoint");
             let handle = self.flow.handle(ep).expect("validated handle");
             let at = self
                 .state
-                .world_anchor(&self.flow, ep)
+                .world_anchor(visible, anchor)
                 .expect("validated anchor");
             details = details
                 .child(
                     h_flex()
                         .gap_1()
                         .child(label)
-                        .child(jump(slot, node, cx))
+                        .child(self.jump(slot, node, cx))
                         .child(div().flex_1())
                         .child(badge(self.node_status(ep.node), cx)),
                 )
+                .when(anchor != ep, |details| {
+                    let group = self.flow.node(anchor.node).expect("compact group");
+                    details.child(h_flex().gap_1().child("Via").child(self.jump(
+                        "inspect-via",
+                        group,
+                        cx,
+                    )))
+                })
                 .child(
                     div()
                         .truncate()

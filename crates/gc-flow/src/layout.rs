@@ -15,6 +15,15 @@ impl<N, E> Flow<N, E> {
     /// Propose a single left-to-right layout of the document's roots. Each root
     /// moves with its entire subtree, reserving space for all expanded frames.
     pub fn auto_layout(&self) -> Result<Option<EditRequest>, FlowError> {
+        self.auto_layout_at(Vec2::ZERO)
+    }
+
+    /// Lay out the roots with the top left of the combined content bounds at
+    /// `origin` in world space. Descendants may extend above or left of their root.
+    pub fn auto_layout_at(&self, origin: Vec2) -> Result<Option<EditRequest>, FlowError> {
+        if !finite(origin) {
+            return Err(FlowError::InvalidStructure);
+        }
         let roots = self.nodes().iter().filter(|n| n.parent.is_none()).count();
         if roots < 2 {
             return Ok(None);
@@ -99,11 +108,14 @@ impl<N, E> Flow<N, E> {
             let cursor = &mut columns[rank - 1];
             for &i in layer.iter() {
                 let unit = &units[i];
-                let position = *cursor - unit.bounds.min;
+                // Keep row ordering and spacing independent of the world origin.
                 let end = *cursor + unit.bounds.size();
-                if !finite(end) || end.x <= cursor.x || end.y <= cursor.y {
+                let min = origin + *cursor;
+                let max = origin + end;
+                if !finite(max) || max.x <= min.x || max.y <= min.y {
                     return Err(FlowError::InvalidGeometry(unit.root));
                 }
+                let position = min - unit.bounds.min;
                 if self.world_position(unit.root) != Some(position) {
                     moves.push((unit.root, position));
                 }
@@ -280,6 +292,64 @@ mod tests {
         assert!(bounds(&flow, 1).max.x < bounds(&flow, 2).min.x);
         assert!(bounds(&flow, 3).max.x < bounds(&flow, 4).min.x);
         assert_eq!(flow.auto_layout(), Ok(None));
+    }
+
+    #[test]
+    fn drilled_layout_anchors_content_and_keeps_document_order_on_repeat() {
+        let mut scope = card(7);
+        scope.shape = NodeShape::Group;
+        scope.handles.clear();
+        scope.position = Vec2::new(545., 165.);
+        scope.size = Vec2::new(800., 640.);
+        let mut frame = scope.clone();
+        frame.id = NodeId(9);
+        frame.parent = Some(scope.id);
+        frame.size = Vec2::new(210., 150.);
+        let mut child = card(1);
+        child.parent = Some(frame.id);
+        child.position = Vec2::new(-33., -18.);
+        let mut second = card(6);
+        second.parent = Some(scope.id);
+        let mut third = card(2);
+        third.parent = Some(scope.id);
+        let outside = card(8);
+        let mut flow = graph(
+            vec![scope.clone(), frame, child, second, third, outside.clone()],
+            &[],
+        );
+        let mut projection = crate::Projection::default();
+        projection.prepare(&flow, Some(scope.id)).unwrap();
+        let origin = flow.world_position(scope.id).unwrap() + Flow::<(), ()>::GROUP_INSET;
+        let plan = projection
+            .view(&flow)
+            .auto_layout_at(origin)
+            .unwrap()
+            .unwrap();
+        let request = projection.translate(&flow, plan).unwrap();
+        flow.apply(request, None).unwrap();
+
+        assert_eq!(bounds(&flow, 1).min, Vec2::new(569., 229.));
+        assert!(bounds(&flow, 9).max.y < bounds(&flow, 6).min.y);
+        assert!(bounds(&flow, 6).max.y < bounds(&flow, 2).min.y);
+        assert_eq!(flow.world_position(outside.id), Some(outside.position));
+        assert_eq!(flow.world_position(scope.id), Some(scope.position));
+        assert_eq!(flow.node(scope.id).unwrap().size, scope.size);
+        projection.prepare(&flow, Some(scope.id)).unwrap();
+        assert_eq!(projection.view(&flow).auto_layout_at(origin), Ok(None));
+    }
+
+    #[test]
+    fn layout_rejects_nonfinite_origins_and_unrepresentable_world_bounds() {
+        let empty = graph(vec![], &[]);
+        assert_eq!(
+            empty.auto_layout_at(Vec2::new(0., f32::NAN)),
+            Err(FlowError::InvalidStructure)
+        );
+        let flow = graph(vec![card(1), card(2)], &[]);
+        assert_eq!(
+            flow.auto_layout_at(Vec2::new(f32::MAX, 0.)),
+            Err(FlowError::InvalidGeometry(NodeId(1)))
+        );
     }
 
     #[test]

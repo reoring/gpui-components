@@ -5,7 +5,12 @@ use crate::{
     NodeId, NodeShape, Rect, Role, Socket, Vec2,
 };
 
+const GROUP_MARGIN: Vec2 = Vec2::new(24., 24.);
+
 impl<N, E> Flow<N, E> {
+    /// Offset from a group's top left to its content, below the header and padding.
+    pub const GROUP_INSET: Vec2 = Vec2::new(GROUP_MARGIN.x, GROUP_MARGIN.y + HEADER_HEIGHT);
+
     /// Frame selected sibling roots in their common parent's coordinate space.
     pub fn plan_group(
         &self,
@@ -42,9 +47,7 @@ impl<N, E> Flow<N, E> {
             return Err(FlowError::InvalidStructure);
         }
         let bounds = bounds.unwrap();
-        let margin = Vec2::new(24., 24.);
-        let inset = margin + Vec2::new(0., HEADER_HEIGHT);
-        let position = bounds.min - inset;
+        let position = bounds.min - Self::GROUP_INSET;
         for (_, _, local) in &mut change.reparent {
             *local -= position;
         }
@@ -54,9 +57,9 @@ impl<N, E> Flow<N, E> {
             id,
             kind: "Group".into(),
             parent,
-            min_size: inset + margin,
+            min_size: Self::GROUP_INSET + GROUP_MARGIN,
             position,
-            size: bounds.size() + inset + margin,
+            size: bounds.size() + Self::GROUP_INSET + GROUP_MARGIN,
             handles: Vec::new(),
             data,
         });

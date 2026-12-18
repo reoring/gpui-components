@@ -209,12 +209,7 @@ impl Example {
                 nodes: self.flow.nodes().to_vec(),
                 edges: self.flow.edges().to_vec(),
             };
-            let viewport = Viewport {
-                zoom: self.state.zoom(),
-                translation: self.state.screen(Vec2::ZERO),
-                route: self.route,
-            };
-            (freeze(graph, cx), viewport)
+            (freeze(graph, cx), self.root_viewport())
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = cx

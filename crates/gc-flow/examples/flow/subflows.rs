@@ -135,9 +135,9 @@ impl Example {
 #[cfg(test)]
 mod tests {
     use super::{
-        BRANCH, Connection, DraftValue, Edge, EdgeId, Endpoint, Flow, FlowState, Fragment, HashSet,
-        History, LIMIT, LOG, MAX_BYTES, Node, NodeId, NodeShape, Portable, Role, Templates, Vec2,
-        catalog,
+        BRANCH, Change, Connection, DraftValue, Edge, EdgeId, Endpoint, Flow, FlowState, Fragment,
+        HashSet, History, LIMIT, LOG, MAX_BYTES, Node, NodeId, NodeShape, Portable, Role, Route,
+        Templates, Vec2, Viewport, catalog, operations,
     };
 
     fn snapshot() -> Portable {
@@ -217,6 +217,52 @@ mod tests {
         assert_eq!(wire.source.node, second.nodes[0].id);
         assert_eq!(wire.source.key, 1);
         assert_eq!(wire.target.node, second.nodes[1].id);
+    }
+
+    #[test]
+    fn folded_template_in_a_drilled_group_keeps_world_placement_and_child_offsets() {
+        let mut source = snapshot();
+        let scope = NodeId(4);
+        let outer = source.nodes.iter_mut().find(|n| n.id == scope).unwrap();
+        outer.collapsed = true;
+        let origin = outer.position;
+        let mut flow = Flow::try_new(source.nodes.clone(), source.edges.clone()).unwrap();
+        let mut templates = Templates::default();
+        templates.save(source).unwrap();
+        let template = &templates.items[0];
+        let (mut graph, _) = template
+            .instantiate(20, &FlowState::default(), Vec2::new(800., 600.), false)
+            .unwrap();
+        let root = graph.nodes[template.root].id;
+        let world = graph.nodes[template.root].position;
+        let child = graph.nodes[0].id;
+        let local = graph.nodes[0].position;
+        operations::attach_roots(&mut graph.nodes, scope, |p| p - origin);
+        let mut change = Change::new(flow.revision());
+        change.add = graph;
+        let mut history = History::new(1);
+        history.change(&mut flow, change).unwrap();
+        assert_eq!(flow.world_position(scope), Some(origin));
+        assert_eq!(flow.world_position(root), Some(world));
+        assert_eq!(flow.world_position(child), Some(world + local));
+        assert!(history.undo(&mut flow));
+        assert!(flow.node(root).is_none());
+        assert!(history.redo(&mut flow));
+
+        let document = Fragment::from_selection(&flow, &HashSet::from([scope])).unwrap();
+        let text = document
+            .to_document_json(Viewport {
+                zoom: 1.,
+                translation: Vec2::ZERO,
+                route: Route::default(),
+            })
+            .unwrap();
+        let (restored, _) = Portable::from_document_json(&text).unwrap();
+        let restored = Flow::try_new(restored.nodes, restored.edges).unwrap();
+        let frame = restored.node(root).unwrap();
+        assert_eq!(frame.parent, Some(scope));
+        assert!(frame.collapsed && frame.handles.is_empty());
+        assert_eq!(restored.world_position(child), Some(world + local));
     }
 
     #[test]

@@ -1,7 +1,8 @@
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, collections::VecDeque, rc::Rc};
 
 use super::*;
-use catalog::{Operation, Spec};
+use catalog::{DraftValue, Operation, Spec};
+use gc_flow::NodeCatalog;
 use gpui_kit::component::{
     ElementExt as _, Icon, IconName, button::ButtonVariants as _, input::Input,
 };
@@ -9,8 +10,104 @@ use gpui_kit::component::{
 /// Includes the gutter between the library and the pane.
 pub(super) const WIDTH: f32 = 212.;
 
+const PRESET_LIMIT: usize = 8;
+
+#[derive(Clone, Copy)]
+pub(super) enum Card {
+    BuiltIn(&'static Spec),
+    Preset(u64),
+}
+
+pub(super) struct Preset {
+    pub(super) key: u64,
+    pub(super) spec: &'static Spec,
+    pub(super) name: SharedString,
+    hint: SharedString,
+    search: String,
+    stagger: u8,
+}
+
+/// Session-only definitions. Never retain a live editor in the library.
+#[derive(Default)]
+pub(super) struct Presets {
+    pub(super) catalog: NodeCatalog<Option<DraftValue>>,
+    rows: VecDeque<Preset>,
+}
+
+impl Presets {
+    pub(super) fn contains(&self, key: u64) -> bool {
+        self.catalog.get(key).is_some()
+    }
+
+    pub(super) fn matching<'a>(&'a self, query: &'a str) -> impl Iterator<Item = &'a Preset> {
+        self.rows
+            .iter()
+            .filter(move |row| row.search.contains(query))
+    }
+
+    fn save(&mut self, mut node: Node<Option<DraftValue>>) -> Result<(), String> {
+        let spec = CATALOG
+            .iter()
+            .copied()
+            .find(|spec| spec.name == node.kind)
+            .ok_or("Unknown card kind")?;
+        // Never recycle a key: an evicted row can still be in a native drag.
+        let key = self
+            .rows
+            .front()
+            .map_or(0, |row| row.key)
+            .checked_add(1)
+            .ok_or("No free preset identifiers")?;
+        let name = format!("{} preset {key}", spec.name);
+        let hint: SharedString = match &node.data {
+            Some(DraftValue::Text(text) | DraftValue::Choice { choice: text }) => {
+                if text.len() > storage::MAX_BYTES {
+                    return Err("Preset exceeds 8 MiB".into());
+                }
+                text.chars().take(128).collect::<String>().into()
+            }
+            Some(DraftValue::Number { number, enabled }) => {
+                format!("{number} · {}", if *enabled { "on" } else { "off" }).into()
+            }
+            None => description(spec).into(),
+        };
+        // A placed preset starts open so its saved value can be edited immediately.
+        node.collapsed = false;
+        self.catalog
+            .register(key, node)
+            .map_err(|err| format!("Cannot save preset: {err:?}"))?;
+        if self.rows.len() == PRESET_LIMIT {
+            let oldest = self.rows.pop_back().unwrap();
+            self.catalog.remove(oldest.key);
+        }
+        self.rows.push_front(Preset {
+            key,
+            spec,
+            search: format!("{name} {hint}").to_lowercase(),
+            name: name.into(),
+            hint,
+            stagger: 0,
+        });
+        Ok(())
+    }
+}
+
+fn description(spec: &Spec) -> &'static str {
+    match spec.operation {
+        Operation::Branch => "Route to Yes or No",
+        Operation::Signal => "Wait for a signal",
+        Operation::Text => "Choose preset text",
+        Operation::Number => "Set a number",
+        Operation::Length => "Text → Number",
+        Operation::Log => "Display text",
+        Operation::Meter => "Display a number",
+        Operation::Relay => "Forward a value",
+    }
+}
+
 pub(super) struct Library {
     search: Entity<InputState>,
+    query: String,
     visible: Vec<&'static Spec>,
     subflows: Vec<(usize, SharedString)>,
     scroll: ScrollHandle,
@@ -29,6 +126,7 @@ impl Library {
         .detach();
         Self {
             search,
+            query: String::new(),
             visible: CATALOG.to_vec(),
             subflows: Vec::new(),
             scroll: ScrollHandle::new(),
@@ -37,15 +135,15 @@ impl Library {
     }
 
     pub(super) fn refresh(&mut self, templates: &subflows::Templates, cx: &App) {
-        let query = self.search.read(cx).value();
+        self.query = self.search.read(cx).value().trim().to_lowercase();
+        let query = self.query.as_str();
         self.visible.clear();
-        self.visible.extend(picker::matching_specs(&query));
-        let query = query.trim().to_lowercase();
+        self.visible.extend(picker::matching_specs(query));
         self.subflows.clear();
         self.subflows.extend(
             templates
                 .entries()
-                .filter(|(_, name)| query.is_empty() || name.to_lowercase().contains(&query))
+                .filter(|(_, name)| query.is_empty() || name.to_lowercase().contains(query))
                 .map(|(index, name)| (index, SharedString::from(name.to_owned()))),
         );
         self.scroll.scroll_to_item(0);
@@ -55,12 +153,13 @@ impl Library {
 /// GPUI retains the initiating row's value even if the document changes under the drag.
 #[derive(Clone, Copy)]
 struct CardDrag {
-    spec: &'static Spec,
+    card: Card,
     base: Revision,
+    scope: Option<NodeId>,
 }
 
 struct DragPreview {
-    name: &'static str,
+    name: SharedString,
     offset: Point<Pixels>,
 }
 
@@ -72,7 +171,7 @@ impl Render for DragPreview {
             .pt(self.offset.y + px(12.))
             .child(
                 h_flex()
-                    .w(px(116.))
+                    .w(px(168.))
                     .h(px(34.))
                     .px_2()
                     .gap_2()
@@ -85,12 +184,55 @@ impl Render for DragPreview {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(Icon::new(IconName::Plus).small())
-                    .child(self.name),
+                    .child(div().min_w_0().truncate().child(self.name.clone())),
             )
     }
 }
 
 impl Example {
+    pub(super) fn save_preset(&mut self, id: NodeId, cx: &App) -> Result<&'static str, String> {
+        let card = self
+            .flow
+            .node(id)
+            .filter(|node| node.shape == NodeShape::Card)
+            .ok_or("Select a card to save")?;
+        self.presets.save(
+            card.clone()
+                .map_data(|data| data.map(|draft| draft.save(cx))),
+        )?;
+        self.library.refresh(&self.templates, cx);
+        Ok("Saved preset to library")
+    }
+
+    pub(super) fn insert_preset(
+        &mut self,
+        key: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<&'static str, String> {
+        let index = self
+            .presets
+            .rows
+            .iter()
+            .position(|row| row.key == key)
+            .ok_or("Preset no longer available")?;
+        let stagger = self.presets.rows[index].stagger;
+        let shift = 24. * f32::from(stagger);
+        let point = self
+            .state
+            .world(pane_size(window) * 0.5 + Vec2::new(shift, shift));
+        let status = self.insert_card(
+            self.flow.revision(),
+            Card::Preset(key),
+            point,
+            None,
+            window,
+            cx,
+        )?;
+        self.presets.rows[index].stagger = (stagger + 1) % 5;
+        Ok(status)
+    }
+
     fn library_enabled(&self) -> bool {
         self.picker.is_none() && self.menu.is_none() && !self.state.active()
     }
@@ -116,6 +258,14 @@ impl Example {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title)
         };
+        let mut presets = self.presets.matching(&self.library.query).peekable();
+        let has_presets = presets.peek().is_some();
+        if has_presets {
+            rows = rows.child(heading("Presets"));
+            for preset in presets {
+                rows = rows.child(self.library_row(preset.spec, Some(preset), enabled, cx));
+            }
+        }
         if !self.library.subflows.is_empty() {
             rows = rows.child(heading("Subflows"));
             for &(index, ref name) in &self.library.subflows {
@@ -181,10 +331,10 @@ impl Example {
             }
             rows = rows.child(heading(title));
             for spec in matches {
-                rows = rows.child(self.library_row(spec, enabled, cx));
+                rows = rows.child(self.library_row(spec, None, enabled, cx));
             }
         }
-        if self.library.visible.is_empty() && self.library.subflows.is_empty() {
+        if !has_presets && self.library.visible.is_empty() && self.library.subflows.is_empty() {
             rows = rows.child(
                 div()
                     .pt_3()
@@ -234,24 +384,23 @@ impl Example {
     fn library_row(
         &self,
         spec: &'static Spec,
+        preset: Option<&Preset>,
         enabled: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let hint = match spec.operation {
-            Operation::Branch => "Route to Yes or No",
-            Operation::Signal => "Wait for a signal",
-            Operation::Text => "Choose preset text",
-            Operation::Number => "Set a number",
-            Operation::Length => "Text → Number",
-            Operation::Log => "Display text",
-            Operation::Meter => "Display a number",
-            Operation::Relay => "Forward a value",
+        let (card, name, hint) = match preset {
+            Some(row) => (Card::Preset(row.key), row.name.clone(), row.hint.clone()),
+            None => (
+                Card::BuiltIn(spec),
+                spec.name.into(),
+                description(spec).into(),
+            ),
         };
         let mut title = h_flex()
             .gap_1()
             .text_sm()
             .font_weight(FontWeight::SEMIBOLD)
-            .child(spec.name);
+            .child(div().min_w_0().truncate().child(name.clone()));
         for port in spec.ports {
             let color = self.socket_color(port.socket, cx);
             title = title.child(
@@ -264,12 +413,13 @@ impl Example {
             );
         }
         let card = CardDrag {
-            spec,
+            card,
             base: self.flow.revision(),
+            scope: self.scope(),
         };
         let ring = cx.theme().ring;
         h_flex()
-            .id(spec.name)
+            .id(name.clone())
             .flex_none()
             .h(px(56.))
             .px(px(8.))
@@ -291,7 +441,7 @@ impl Example {
                     .ghost()
                     .with_size(px(24.))
                     .icon(IconName::Plus)
-                    .accessibility_label(spec.name)
+                    .accessibility_label(name.clone())
                     .tooltip("Add at center")
                     .disabled(!enabled)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -308,9 +458,9 @@ impl Example {
                             window.focus(&host.focus, cx);
                         }),
                     )
-                    .on_drag(card, |card, offset, _, cx| {
+                    .on_drag(card, move |_, offset, _, cx| {
                         cx.new(|_| DragPreview {
-                            name: card.spec.name,
+                            name: name.clone(),
                             offset,
                         })
                     })
@@ -337,7 +487,14 @@ impl Example {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.library_enabled() || card.base != self.flow.revision() {
+        if !self.library_enabled()
+            || card.base != self.flow.revision()
+            || card.scope != self.scope()
+        {
+            return;
+        }
+        if let (Card::Preset(key), None) = (card.card, drop) {
+            self.run(Action::InsertPreset(key), window, cx);
             return;
         }
         let pane = self.library.pane.get();
@@ -356,6 +513,43 @@ impl Example {
             size * 0.5
         };
         let point = self.state.world(local);
-        self.insert_spec(card.base, card.spec, point, None, window, cx);
+        self.status = message(self.insert_card(card.base, card.card, point, None, window, cx));
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BRANCH, DraftValue, Node, NodeId, NodeShape, PRESET_LIMIT, Presets, Vec2};
+
+    #[test]
+    fn filtering_and_eviction_do_not_retarget_a_dragged_preset() {
+        let card = |value: &str| Node {
+            shape: NodeShape::Card,
+            collapsed: false,
+            id: NodeId(12),
+            kind: BRANCH.name.into(),
+            parent: Some(NodeId(11)),
+            min_size: BRANCH.min,
+            position: Vec2::ZERO,
+            size: BRANCH.size,
+            handles: BRANCH.ports.to_vec(),
+            data: Some(DraftValue::Text(value.into())),
+        };
+        let mut presets = Presets::default();
+        presets.save(card("branch == Release")).unwrap();
+        let key = presets.matching("release").next().unwrap().key;
+        for _ in 1..PRESET_LIMIT {
+            presets.save(card("branch == main")).unwrap();
+        }
+        assert_eq!(presets.matching("release").next().unwrap().key, key);
+        let mut invalid = card("branch == invalid");
+        invalid.size = Vec2::ZERO;
+        assert!(presets.save(invalid).is_err());
+        assert!(presets.contains(key));
+        presets.save(card("branch == hotfix")).unwrap();
+        assert!(!presets.contains(key));
+        assert!(presets.matching("release").next().is_none());
+        assert_eq!(presets.matching("branch preset").count(), PRESET_LIMIT);
     }
 }

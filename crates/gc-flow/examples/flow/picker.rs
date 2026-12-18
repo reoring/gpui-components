@@ -2,23 +2,26 @@ use super::*;
 use catalog::{CATALOG, Spec, type_name};
 use gpui_kit::base::input::{Enter, Escape, MoveDown, MoveUp};
 use gpui_kit::component::input::Input;
+use library::{Card, Presets};
 
-pub(super) fn matching_specs(query: &str) -> impl Iterator<Item = &'static Spec> + use<> {
-    let query = query.trim().to_lowercase();
+pub(super) fn matching_specs(query: &str) -> impl Iterator<Item = &'static Spec> {
     CATALOG
         .iter()
         .copied()
-        .filter(move |spec| query.is_empty() || spec.name.to_lowercase().contains(&query))
+        .filter(move |spec| query.is_empty() || spec.name.to_lowercase().contains(query))
 }
 
-#[derive(Clone, Copy)]
 struct Choice {
-    spec: &'static Spec,
-    port: Option<usize>,
+    card: Card,
+    name: SharedString,
+    socket: Socket,
+    hint: &'static str,
+    port: Option<Handle>,
 }
 
 pub struct Picker {
     base: Revision,
+    scope: Option<NodeId>,
     position: Vec2,
     wire: Option<Wire>,
     input: Entity<InputState>,
@@ -33,7 +36,7 @@ impl Picker {
         (self.base == revision).then_some((self.wire?, self.position))
     }
 
-    fn filter(&mut self, flow: &Document, query: &str) {
+    fn filter(&mut self, flow: &Document, presets: &Presets, query: &str) {
         self.selected = 0;
         self.scroll.scroll_to_item(0);
         self.choices.clear();
@@ -46,18 +49,34 @@ impl Picker {
             }
             None => None,
         };
-        for spec in matching_specs(query) {
+        let query = query.trim().to_lowercase();
+        let builtins = matching_specs(&query)
+            .map(|spec| (Card::BuiltIn(spec), spec, SharedString::from(spec.name)));
+        let saved = presets
+            .matching(&query)
+            .map(|row| (Card::Preset(row.key), row.spec, row.name.clone()));
+        for (card, spec, name) in builtins.chain(saved) {
             if let Some(fixed) = fixed {
-                for (ix, port) in spec.ports.iter().enumerate() {
+                for (&port, &hint) in spec.ports.iter().zip(spec.labels) {
                     if port.role != fixed.role && fixed.socket.accepts(port.socket) {
                         self.choices.push(Choice {
-                            spec,
-                            port: Some(ix),
+                            card,
+                            name: name.clone(),
+                            socket: port.socket,
+                            hint,
+                            port: Some(port),
                         });
                     }
                 }
             } else {
-                self.choices.push(Choice { spec, port: None });
+                let socket = spec.ports[0].socket;
+                self.choices.push(Choice {
+                    card,
+                    name,
+                    socket,
+                    hint: type_name(socket),
+                    port: None,
+                });
             }
         }
     }
@@ -81,7 +100,7 @@ impl Example {
             if matches!(event, InputEvent::Change)
                 && let Some(picker) = &mut this.picker
             {
-                picker.filter(&this.flow, &input.read(cx).value());
+                picker.filter(&this.flow, &this.presets, &input.read(cx).value());
                 cx.notify();
             }
         })
@@ -89,6 +108,7 @@ impl Example {
         input.update(cx, |input, cx| input.focus(window, cx));
         let mut picker = Picker {
             base,
+            scope: self.scope(),
             position,
             wire,
             input,
@@ -97,7 +117,7 @@ impl Example {
             selected: 0,
             scroll: ScrollHandle::new(),
         };
-        picker.filter(&self.flow, "");
+        picker.filter(&self.flow, &self.presets, "");
         picker.unfiltered_rows = picker.choices.len().max(1);
         self.picker = Some(picker);
         cx.notify();
@@ -135,38 +155,48 @@ impl Example {
         let Some(picker) = self.picker.as_ref() else {
             return;
         };
-        let Some(&Choice { spec, port }) = picker.choices.get(ix) else {
+        let Some(choice) = picker.choices.get(ix) else {
             return;
         };
-        let (base, wire, point) = (picker.base, picker.wire, picker.position);
+        let (base, scope, point) = (picker.base, picker.scope, picker.position);
+        let (card, wire) = (choice.card, picker.wire.zip(choice.port));
         self.close_picker(window, cx);
-        self.insert_spec(base, spec, point, wire.zip(port), window, cx);
+        if self.scope() == scope {
+            self.status = message(self.insert_card(base, card, point, wire, window, cx));
+        }
     }
 
     /// The picker and library commit the same card, optionally attaching a named port.
-    pub(super) fn insert_spec(
+    pub(super) fn insert_card(
         &mut self,
         base: Revision,
-        spec: &'static Spec,
+        card: Card,
         point: Vec2,
-        wire: Option<(Wire, usize)>,
+        wire: Option<(Wire, Handle)>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        cx.notify();
-        if self.locked && wire.is_some() {
-            self.status = "Connection declined by host".into();
-            return;
+    ) -> Result<&'static str, String> {
+        if base != self.flow.revision() {
+            return Err("Declined: StaleRevision".into());
         }
-        let Some(next) = self.next_id.checked_add(1) else {
-            self.status = "No free identifiers".into();
-            return;
-        };
+        if self.locked && wire.is_some() {
+            return Err("Connection declined by host".into());
+        }
+        let next = self.next_id.checked_add(1).ok_or("No free identifiers")?;
         let id = NodeId(self.next_id);
-        let mut position = point - spec.size * 0.5;
+        let size = match card {
+            Card::BuiltIn(spec) => spec.size,
+            Card::Preset(key) => {
+                self.presets
+                    .catalog
+                    .get(key)
+                    .ok_or("Preset no longer available")?
+                    .size
+            }
+        };
+        let mut position = point - size * 0.5;
         let mut attachment = None;
-        if let Some((wire, ix)) = wire {
-            let port = spec.ports[ix];
+        if let Some((wire, port)) = wire {
             let ep = Endpoint {
                 node: id,
                 role: port.role,
@@ -187,9 +217,9 @@ impl Example {
                     if port.role == Role::Target {
                         0.
                     } else {
-                        spec.size.x
+                        size.x
                     },
-                    port.offset * spec.size.y,
+                    port.offset * size.y,
                 );
             attachment = Some(match wire.edge {
                 Some(edge) => Attachment::Reconnect { edge, connection },
@@ -203,28 +233,40 @@ impl Example {
         // Keep the new header reachable for a drop near the edge of the pane.
         let pane = pane_size(window);
         let local = self.state.screen(position);
-        let size = spec.size * self.state.zoom();
+        let size = size * self.state.zoom();
         let fit = |v: f32, limit: f32| v.clamp(8., (limit - 8.).max(8.));
         let origin = self.state.world(Vec2::new(
             fit(local.x, pane.x - size.x),
             fit(local.y, pane.y - size.y),
         ));
-        let node = spec.create(id, origin, window, cx);
-        match self.history.insert(&mut self.flow, base, node, attachment) {
-            Ok(()) => {
-                self.next_id = next;
-                self.state.reconcile(&self.flow);
-                self.state.clear_selection();
-                window.focus(&self.focus, cx);
-                self.status = if wire.is_some() {
-                    "Added and connected"
-                } else {
-                    "Node added"
-                }
-                .into();
+        let origin = self.local_position(origin);
+        let parent = self.scope();
+        let node = match card {
+            Card::BuiltIn(spec) => {
+                let mut node = spec.create(id, origin, window, cx);
+                node.parent = parent;
+                node
             }
-            Err(err) => self.status = format!("Declined: {err:?}").into(),
-        }
+            Card::Preset(key) => self
+                .presets
+                .catalog
+                .instantiate(key, id, parent, origin)
+                .map_err(|err| format!("Cannot insert preset: {err:?}"))?
+                .map_data(|data| data.map(|value| Draft::new(value, window, cx))),
+        };
+        self.history
+            .insert(&mut self.flow, base, node, attachment)
+            .map_err(|err| format!("Declined: {err:?}"))?;
+        self.next_id = next;
+        self.reconcile_edit();
+        self.state
+            .select_nodes(self.projection.view(&self.flow), [id]);
+        window.focus(&self.focus, cx);
+        Ok(if wire.is_some() {
+            "Added and connected"
+        } else {
+            "Node added"
+        })
     }
 
     pub fn picker_overlay(
@@ -303,13 +345,8 @@ impl Example {
             );
         }
         for (ix, choice) in picker.choices.iter().enumerate() {
-            let spec = choice.spec;
-            let port = spec.ports[choice.port.unwrap_or(0)];
-            let hint = choice
-                .port
-                .map_or_else(|| type_name(port.socket), |index| spec.labels[index]);
             let muted = cx.theme().muted;
-            let color = self.socket_color(port.socket, cx);
+            let color = self.socket_color(choice.socket, cx);
             rows = rows.child(
                 h_flex()
                     .id(("choice", ix))
@@ -323,12 +360,19 @@ impl Example {
                     .when(ix == picker.selected, |row| row.bg(muted))
                     .hover(move |s| s.bg(muted))
                     .child(div().size(px(8.)).rounded_full().bg(color))
-                    .child(div().flex_1().text_sm().child(spec.name))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .child(choice.name.clone()),
+                    )
                     .child(
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(hint),
+                            .child(choice.hint),
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.choose(ix, window, cx)

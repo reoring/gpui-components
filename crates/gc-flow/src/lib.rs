@@ -5,8 +5,8 @@
 pub use gc_diagram_model::Vec2;
 use serde::{Deserialize, Serialize};
 
-mod core;
 mod catalog;
+mod core;
 mod projection;
 pub use catalog::NodeCatalog;
 pub use projection::Projection;

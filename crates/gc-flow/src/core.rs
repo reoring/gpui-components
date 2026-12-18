@@ -53,7 +53,7 @@ pub(crate) fn finite(p: Vec2) -> bool {
     p.x.is_finite() && p.y.is_finite()
 }
 
-fn endpoint(node: NodeId, handle: &Handle) -> Endpoint {
+pub(crate) fn endpoint(node: NodeId, handle: &Handle) -> Endpoint {
     Endpoint {
         node,
         role: handle.role,
@@ -103,7 +103,8 @@ pub struct Flow<N, E> {
     handle_index: HashMap<Endpoint, PortIndex>,
     edge_index: HashMap<EdgeId, usize>,
     connections: HashSet<(Endpoint, Endpoint)>,
-    single_inputs: HashMap<Endpoint, EdgeId>,
+    // A scoped view reserves an occupied input with None when its producer is offstage.
+    single_inputs: HashMap<Endpoint, Option<EdgeId>>,
 }
 
 impl<N, E> Flow<N, E> {
@@ -159,9 +160,6 @@ impl<N, E> Flow<N, E> {
         {
             return Err(FlowError::InvalidGeometry(node.id));
         }
-        if node.collapsed && node.shape != crate::NodeShape::Card {
-            return Err(FlowError::InvalidStructure);
-        }
         match node.shape {
             crate::NodeShape::Group if !node.handles.is_empty() => {
                 return Err(FlowError::InvalidStructure);
@@ -170,7 +168,8 @@ impl<N, E> Flow<N, E> {
                 let [a, b] = node.handles.as_slice() else {
                     return Err(FlowError::InvalidStructure);
                 };
-                if a.role == b.role
+                if node.collapsed
+                    || a.role == b.role
                     || a.socket != b.socket
                     || [a, b].iter().any(|h| {
                         h.key != 0 || h.offset != 0.5 || (h.role == Role::Target && !h.single)
@@ -285,9 +284,17 @@ impl<N, E> Flow<N, E> {
         self.node_index.get(&id).map(|loc| &self.nodes[loc.index])
     }
 
-    /// The wire occupying a single-input socket, if any.
+    /// The visible wire occupying a single-input socket, if any.
     pub fn incoming_single(&self, input: Endpoint) -> Option<&Edge<E>> {
-        self.single_inputs.get(&input).and_then(|&id| self.edge(id))
+        self.edge(self.input_edge(input)?)
+    }
+
+    fn input_edge(&self, input: Endpoint) -> Option<EdgeId> {
+        self.single_inputs.get(&input).copied().flatten()
+    }
+
+    pub(crate) fn reserve_external_input(&mut self, input: Endpoint) {
+        self.single_inputs.insert(input, None);
     }
 
     pub fn edge(&self, id: EdgeId) -> Option<&Edge<E>> {
@@ -304,7 +311,11 @@ impl<N, E> Flow<N, E> {
         (self.nodes, self.edges)
     }
 
-    fn validate_connection(&self, c: Connection, edge: Option<EdgeId>) -> Result<(), FlowError> {
+    pub(crate) fn validate_connection(
+        &self,
+        c: Connection,
+        edge: Option<EdgeId>,
+    ) -> Result<(), FlowError> {
         if c.source.role != Role::Source || c.target.role != Role::Target {
             return Err(FlowError::WrongDirection(c));
         }
@@ -330,8 +341,10 @@ impl<N, E> Flow<N, E> {
                 return Err(FlowError::InvalidReconnect(id));
             }
         }
+        // Only a fresh drag can replace an external input. The projection restores
+        // the original wire ID when translating the request to the document.
         if let Some(&id) = self.single_inputs.get(&c.target)
-            && Some(id) != edge
+            && id != edge
         {
             return Err(FlowError::OccupiedInput(c.target));
         }
@@ -344,7 +357,7 @@ impl<N, E> Flow<N, E> {
             self.handle_index.get_mut(&ep).unwrap().degree += 1;
         }
         if self.handle(c.target).unwrap().single {
-            self.single_inputs.insert(c.target, id);
+            self.single_inputs.insert(c.target, Some(id));
         }
     }
 
@@ -541,7 +554,7 @@ impl<N, E> Flow<N, E> {
             (Edit::Move(moves), None) => self.move_nodes(moves)?,
             (Edit::Collapse { node, collapsed }, None) => {
                 let i = self.location(node)?.index;
-                if self.nodes[i].shape != crate::NodeShape::Card {
+                if self.nodes[i].shape == crate::NodeShape::Reroute {
                     return Err(FlowError::InvalidStructure);
                 }
                 self.nodes[i].collapsed = collapsed;
@@ -803,7 +816,7 @@ impl FlowState {
 
     /// Displayed frame in world units, including any pending resize.
     pub fn size<N, E>(&self, flow: &Flow<N, E>, node: &Node<N>) -> Vec2 {
-        if node.collapsed {
+        if node.collapsed && node.shape == crate::NodeShape::Card {
             let height = flow.node_index[&node.id].folded_height;
             return Vec2::new(node.size.x, height.min(node.size.y));
         }
@@ -846,7 +859,7 @@ impl FlowState {
 
     fn start_wire<N, E>(&self, flow: &Flow<N, E>, ep: Endpoint) -> Wire {
         // A selected edge disambiguates a shared source or a many-wire target.
-        for id in [self.selected_edge, flow.single_inputs.get(&ep).copied()]
+        for id in [self.selected_edge, flow.input_edge(ep)]
             .into_iter()
             .flatten()
         {
@@ -886,9 +899,7 @@ impl FlowState {
         };
         let connection = Connection { source, target };
         // Only fresh drags may take over an occupied input, retaining its edge.
-        let edge = wire
-            .edge
-            .or_else(|| flow.single_inputs.get(&target).copied());
+        let edge = wire.edge.or_else(|| flow.input_edge(target));
         flow.validate_connection(connection, edge).ok()?;
         Some(match edge {
             Some(edge) => Edit::Reconnect { edge, connection },
@@ -962,9 +973,7 @@ impl FlowState {
         }
         // A fresh reverse drag keeps the pressed input fixed. The picker must
         // replace its incoming wire just as a direct drop on an output would.
-        let edge = wire
-            .edge
-            .or_else(|| flow.single_inputs.get(&wire.fixed).copied());
+        let edge = wire.edge.or_else(|| flow.input_edge(wire.fixed));
         let edit = Edit::InsertAt {
             position,
             wire: Some(Wire { edge, ..wire }),
@@ -1375,47 +1384,85 @@ mod tests {
     }
 
     #[test]
-    fn only_cards_can_be_folded_on_load_insert_or_edit() {
-        for shape in [crate::NodeShape::Group, crate::NodeShape::Reroute] {
-            let mut other = node(ROOT, None, Vec2::ZERO);
-            other.shape = shape;
-            if shape == crate::NodeShape::Reroute {
-                let source = Handle {
-                    key: 0,
-                    ..handle(YES, 0.5)
-                };
-                let target = Handle {
-                    role: Role::Target,
-                    single: true,
-                    ..source
-                };
-                other.handles = vec![source, target];
-            }
-            other.collapsed = true;
-            assert_eq!(
-                Flow::<_, ()>::try_new(vec![other.clone()], vec![]).unwrap_err(),
-                FlowError::InvalidStructure
-            );
-            let mut flow = branch();
-            let base = flow.revision();
-            assert_eq!(
-                flow.insert(base, other.clone(), None),
-                Err(FlowError::InvalidStructure)
-            );
-            other.collapsed = false;
-            flow.insert(base, other, None).unwrap();
-            let base = flow.revision();
-            let edit = Edit::Collapse {
-                node: ROOT,
-                collapsed: true,
-            };
-            assert_eq!(
-                flow.apply(EditRequest { base, edit }, None),
-                Err(FlowError::InvalidStructure)
-            );
-            assert_eq!(flow.revision(), base);
-            assert!(!flow.node(ROOT).unwrap().collapsed);
-        }
+    fn reroutes_cannot_be_folded_on_load_insert_or_edit() {
+        let mut relay = node(ROOT, None, Vec2::ZERO);
+        relay.shape = crate::NodeShape::Reroute;
+        let source = Handle {
+            key: 0,
+            ..handle(YES, 0.5)
+        };
+        let target = Handle {
+            role: Role::Target,
+            single: true,
+            ..source
+        };
+        relay.handles = vec![source, target];
+        relay.collapsed = true;
+        assert_eq!(
+            Flow::<_, ()>::try_new(vec![relay.clone()], vec![]).unwrap_err(),
+            FlowError::InvalidStructure
+        );
+        let mut flow = branch();
+        let base = flow.revision();
+        assert_eq!(
+            flow.insert(base, relay.clone(), None),
+            Err(FlowError::InvalidStructure)
+        );
+        relay.collapsed = false;
+        flow.insert(base, relay, None).unwrap();
+        let base = flow.revision();
+        let edit = Edit::Collapse {
+            node: ROOT,
+            collapsed: true,
+        };
+        assert_eq!(
+            flow.apply(EditRequest { base, edit }, None),
+            Err(FlowError::InvalidStructure)
+        );
+        assert_eq!(flow.revision(), base);
+        assert!(!flow.node(ROOT).unwrap().collapsed);
+    }
+
+    #[test]
+    fn group_folds_round_trip_without_resizing_or_admitting_document_handles() {
+        let mut group = node(ROOT, None, Vec2::ZERO);
+        group.shape = crate::NodeShape::Group;
+        group.collapsed = true;
+        let expanded = group.size;
+        let mut flow = branch();
+        flow.insert(flow.revision(), group.clone(), None).unwrap();
+        group.handles.push(handle(INPUT, 0.5));
+        assert_eq!(
+            Flow::<_, ()>::try_new(vec![group], vec![]).unwrap_err(),
+            FlowError::InvalidStructure
+        );
+        let mut history = crate::History::new(2);
+        let view = FlowState::default();
+        let base = flow.revision();
+        let edit = Edit::Resize {
+            node: ROOT,
+            size: Vec2::new(120., 140.),
+        };
+        assert_eq!(
+            flow.apply(EditRequest { base, edit }, None),
+            Err(FlowError::InvalidGeometry(ROOT))
+        );
+        let edit = Edit::Collapse {
+            node: ROOT,
+            collapsed: false,
+        };
+        history
+            .apply(&mut flow, EditRequest { base, edit }, None)
+            .unwrap();
+        assert!(!flow.node(ROOT).unwrap().collapsed);
+        assert!(history.undo(&mut flow));
+        let folded = flow.node(ROOT).unwrap();
+        assert!(folded.collapsed);
+        assert_eq!(view.size(&flow, folded), expanded);
+        assert!(history.redo(&mut flow));
+        let group = flow.node(ROOT).unwrap();
+        assert!(!group.collapsed);
+        assert_eq!(group.size, expanded);
     }
 
     #[test]
