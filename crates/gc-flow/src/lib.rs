@@ -43,6 +43,9 @@ pub struct Handle {
 #[derive(Debug)]
 pub struct Node<N> {
     pub id: NodeId,
+    pub kind: String,
+    pub parent: Option<NodeId>,
+    pub min_size: Vec2,
     pub position: Vec2,
     pub size: Vec2,
     pub handles: Vec<Handle>,
@@ -66,13 +69,16 @@ pub struct Edge<E> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Revision(u64);
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
-    Move { node: NodeId, position: Vec2 },
+    /// Final parent-relative positions, one per selected root.
+    Move(Vec<(NodeId, Vec2)>),
+    Resize { node: NodeId, size: Vec2 },
+    Delete(Vec<NodeId>),
     Connect(Connection),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct EditRequest {
     pub base: Revision,
     pub edit: Edit,
@@ -83,6 +89,10 @@ pub struct EditRequest {
 pub enum Press {
     Pane,
     Header(NodeId),
+    Toggle(NodeId),
+    Marquee,
+    Resize(NodeId),
+    Minimap(MiniMap),
     Handle(Endpoint),
 }
 
@@ -96,3 +106,47 @@ pub struct Preview {
 }
 
 pub const HANDLE_RADIUS: f32 = 6.;
+
+/// Axis-aligned bounds in a single coordinate system.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub min: Vec2,
+    pub max: Vec2,
+}
+
+/// World to local: `world * scale + translation`.
+#[derive(Clone, Copy, Debug)]
+pub struct MiniMap {
+    pub scale: f32,
+    pub translation: Vec2,
+    pub pane_size: Vec2,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Route {
+    Straight,
+    #[default]
+    Bezier,
+    Step,
+    SmoothStep,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Segment {
+    Line(Vec2),
+    Quadratic(Vec2, Vec2),
+    Cubic(Vec2, Vec2, Vec2),
+}
+
+#[derive(Clone, Debug)]
+pub struct EdgePath {
+    pub start: Vec2,
+    /// Control points first, destination last.
+    pub segments: Vec<Segment>,
+    pub bounds: Rect,
+    pub label: Vec2,
+}
+
+pub trait EdgeRouter {
+    fn route(&self, source: Vec2, target: Vec2) -> EdgePath;
+}

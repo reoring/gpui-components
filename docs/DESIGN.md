@@ -1743,3 +1743,28 @@ Bézier route. It does not yet provide the generic router, batch operations or s
   and host refusal each restored the original wire pixels; accepting connected both outputs.
   Also exercised wheel zoom at a handle, body drag, release outside the pane and reverse drop.
   No physical input device, HiDPI display, Wayland or macOS run was part of this proof.
+
+### 26.8 Editor increment: operate on more than one node (2026-12-18)
+
+Extend the working example, not a second editor. Combine the next core work in §26.6 with
+the five native interactions needed to exercise it. Do not make a gallery, subflow UI or
+dynamic measurement a prerequisite. The document owns parent-relative frames and minimum
+sizes. A selection belongs to one view. Routes and the overview are projections, not edits.
+
+- Model and reducer (`core.rs`): Shift-click a header to toggle, Shift-drag the background
+  to select a rectangle, drag any selected header to move all selected roots, or use a
+  bottom-right grip to resize one node. Show previews only; release proposes one atomic edit.
+  Deleting a selection includes descendants and incident edges. Reject stale and malformed
+  batches without partial writes. Exclude a selected child of a selected ancestor from the
+  translation batch. Resolve input order independently of parent order.
+- Geometry (`geometry.rs`): one `EdgeRouter` contract for straight, cubic, step and rounded
+  step. Typed path segments, conservative bounds and a label anchor in world units; test
+  negative coordinates, backward routes and paths that cross the pane with both ends outside.
+  Fit and the minimap use the same bounds math. Freeze the minimap transform during a drag.
+- Native surface (`ui.rs`): project the reducer's preview, pass the projected size through to
+  registered bodies, and draw the same route for a preview and a committed edge. The overview
+  consumes its own presses. Embedded inputs must retain editing and text deletion.
+- Host and registration (`registry.rs`, `examples/flow.rs`): map a kind to title and body once
+  at construction. Missing kinds stay visible and connected. The host selects a route provider
+  for each edge and handles edits. Exercise the five interactions in the existing inset pane
+  at multiple zooms and recheck cancellation, rejection and native input from §26.7.
