@@ -199,6 +199,7 @@ impl Payload {
 /// Local demonstration operations, independent of user-facing names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
+    Branch,
     Text,
     Number,
     Log,
@@ -238,7 +239,7 @@ const fn output(socket: Socket, key: u32, offset: f32) -> Handle {
 }
 
 pub const BRANCH: Spec = Spec {
-    operation: Operation::Text,
+    operation: Operation::Branch,
     name: "Branch",
     ports: &[output(TEXT, 0, 0.62), output(TEXT, 1, 0.84)],
     labels: &["Yes", "No"],

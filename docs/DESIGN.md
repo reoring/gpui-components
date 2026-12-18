@@ -2016,3 +2016,31 @@ leave Branch.Yes → Log. Run with the default text: all four succeed and Meter 
   verified partial failure, stop, restart and invalidation after edits, undo and load.
   Frame comparisons showed forward motion on all four routes and no remaining movement
   after stop or completion. No native Wayland, macOS or hardware frame-time claim.
+
+### 26.18 Inspect, branch and plug in a runner
+
+A run is owned by the host, not by the document. `ExecutionEngine<N, E, I>` starts an
+owned `ExecutionRun` from an accepted graph and a host input. The UI projects status,
+transfers, a summary and ordered `RunEvent` values. No GPUI dependency in the port; no
+threads, external effects or expression language required. `RunSession` owns stale-run
+protection against document and input revisions. The adapter owns wall time and scheduling.
+
+- Replace §26.17's unconditional Branch fan-out. The example's transient **branch** input
+  defaults to `main`. A Branch card holds `branch == name` or `branch != name` (trim outer
+  whitespace, compare a nonempty literal case-sensitively). Also accept `true` and `false`.
+  Invalid predicates fail visibly. A matching branch sends the actual input text over all
+  Yes wires (key 0), a non-match over No (key 1). This is data only, never evaluated code.
+  Mark inactive descendants `Skipped`, not failed, including across relays. They neither
+  animate nor contribute output. This intentionally changes the semantics of old Branch
+  strings, not their JSON representation. Keep the preview and the run consistent.
+- The right rail contains run input, a selection inspector and the log of this run. Inspect
+  a card, group, relay or wire without mounting a second copy of an editor. Show its
+  identity, geometry, port connections, values and outcome; allow navigation. Multiple
+  selections have an aggregate view. A log row selects and reveals its node. Preserve
+  canvas zoom and avoid changing the graph when navigating.
+- Log entries use stable node IDs, logical steps, status and short detail. Retain them
+  through completion and cancellation, clear on replacement or input/document change.
+  Record decisions and failures, not each animation frame. Draft text and the branch
+  variable are separate: only the former persists. Test an independent engine with no
+  UI, both routes, failure and skip propagation, replay invalidation, log-to-node
+  navigation and pan/zoom/drop behaviour in the narrower pane.

@@ -145,6 +145,7 @@ fn status_mark(status: NodeStatus, zoom: f32, cx: &App) -> Option<(&'static str,
         NodeStatus::Queued => ("Queued", cx.theme().muted_foreground, IconName::Clock),
         NodeStatus::Running => ("Running", cx.theme().info, IconName::Play),
         NodeStatus::Succeeded => ("Success", cx.theme().success, IconName::CircleCheck),
+        NodeStatus::Skipped => ("Skipped", cx.theme().muted_foreground, IconName::Minus),
         NodeStatus::Failed => ("Failed", cx.theme().danger, IconName::CircleX),
         NodeStatus::Cancelled => ("Cancelled", cx.theme().warning, IconName::Ban),
     };

@@ -89,7 +89,7 @@ impl Example {
             .gap(px(6.))
             .overflow_y_scroll();
         let sections: [(&str, &[Operation]); 3] = [
-            ("Sources", &[Operation::Text, Operation::Number]),
+            ("Sources", &[Operation::Branch, Operation::Text, Operation::Number]),
             ("Transform", &[Operation::Length, Operation::Relay]),
             ("Outputs", &[Operation::Log, Operation::Meter]),
         ];
@@ -172,7 +172,7 @@ impl Example {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let hint = match spec.operation {
-            Operation::Text if spec.ports.len() > 1 => "Text to Yes and No",
+            Operation::Branch => "Route to Yes or No",
             Operation::Text => "Choose preset text",
             Operation::Number => "Set a number",
             Operation::Length => "Text → Number",

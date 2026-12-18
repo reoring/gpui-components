@@ -42,8 +42,35 @@ pub enum NodeStatus {
     Queued,
     Running,
     Succeeded,
+    Skipped,
     Failed,
     Cancelled,
+}
+
+/// One transition at a logical step, not a wall-clock timestamp or animation frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunEvent {
+    pub step: usize,
+    pub node: NodeId,
+    pub status: NodeStatus,
+    pub detail: String,
+}
+
+/// Application port. The returned run owns its snapshot and outlives the input borrow.
+pub trait ExecutionEngine<N, E, I: ?Sized = ()> {
+    fn start(&self, flow: &Flow<N, E>, input: &I) -> Box<dyn ExecutionRun>;
+}
+
+/// A single run. Hosts drive `advance` at their own cadence, never from the model.
+/// Terminal runs keep their log and must report no active transfers.
+pub trait ExecutionRun {
+    fn advance(&mut self);
+    fn active(&self) -> bool;
+    fn stop(&mut self);
+    fn status(&self, id: NodeId) -> NodeStatus;
+    fn transferring(&self, id: EdgeId) -> bool;
+    fn summary(&self) -> &str;
+    fn events(&self) -> &[RunEvent];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
