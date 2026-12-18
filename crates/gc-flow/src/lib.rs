@@ -37,6 +37,28 @@ mod ui;
 #[cfg(feature = "ui")]
 pub use ui::{FlowHost, flow_element, over_minimap};
 
+/// Optional native surface presentation. Host colors do not affect graph semantics.
+#[cfg(feature = "ui")]
+#[derive(Clone, Copy)]
+pub struct FlowAppearance {
+    pub pane: gpui_kit::Hsla,
+    pub card: gpui_kit::Hsla,
+    pub header: gpui_kit::Hsla,
+    pub border: gpui_kit::Hsla,
+    pub ink: gpui_kit::Hsla,
+    pub accent: gpui_kit::Hsla,
+    pub grid: gpui_kit::Hsla,
+    /// Pitch of the line grid in world units. None hides the grid.
+    pub grid_pitch: Option<f32>,
+    pub wire_width: f32,
+    pub socket_radius: f32,
+    pub wire_midpoints: bool,
+    pub title_dot: bool,
+    /// Map size and inset from the bottom-right corner, in screen units.
+    pub minimap: Option<(Vec2, Vec2)>,
+    pub map_ink: gpui_kit::Hsla,
+}
+
 /// Title grip height in world units.
 pub const HEADER_HEIGHT: f32 = 40.;
 

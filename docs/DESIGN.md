@@ -2336,3 +2336,24 @@ policy is opt-in; hosts without one still reject mismatched drops.
   Revealing and fixing a hidden condition cleared its diagnostic. A failed Parse left
   an independent Log running; zero restored the complete run. No native Wayland,
   macOS or device-scale verification.
+
+### 26.28 Studio: a dense native graph sample
+
+`studio` is a second `gc-flow` host, not a different editor engine or a media
+backend. Its composition follows a desktop graph workspace: window strip and
+document tabs over a narrow tool rail, gridded pane with floating graph and run
+controls, and a collapsible workflow overview. The starter scene is deliberately
+larger than the viewport. Fit and the minimap expose the full graph.
+
+- Each sheet owns a typed document, camera, selection, topology history and
+  parameter entities. Parameter fields belong to the card, not to a renderer or
+  inspector row. A favorite references a node and parameter; deleting a node
+  cannot leave an editable phantom. Native prompt editors retain focus and text.
+- `FlowHost` supplies optional canvas appearance, not a fork of the hit testing,
+  wire routing or card layout. The existing host retains its defaults. The same
+  map bounds drive painting, clipping, input and zoom exclusion.
+- Run is a local graph rehearsal: preflight required sockets and cycles, show the
+  actual dependency order and transfers, and invalidate the trace on edits. No
+  model downloads, media inference, file access or server. Use only controls
+  with a working action. Verify navigation, parameter edits, overview, typed
+  wires, map, run and cancellation in a real native window.

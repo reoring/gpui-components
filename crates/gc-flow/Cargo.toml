@@ -23,3 +23,7 @@ tempfile = "3"
 [[example]]
 name = "flow"
 required-features = ["ui"]
+
+[[example]]
+name = "studio"
+required-features = ["ui"]
