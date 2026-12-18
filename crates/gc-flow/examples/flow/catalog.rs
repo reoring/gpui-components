@@ -299,7 +299,25 @@ const CHOICE: Spec = Spec {
     min: Vec2::new(176., 108.),
     payload: Payload::Choice,
 };
-pub const CATALOG: &[&Spec] = &[&BRANCH, &LOG, &LENGTH, &METER, &NUMBER_SOURCE, &CHOICE];
+pub(super) const SIGNAL: Spec = Spec {
+    operation: Operation::Signal,
+    name: "Signal",
+    ports: &[output(TEXT, 0, 0.62)],
+    labels: &["Text"],
+    render: Example::signal_source,
+    size: Vec2::new(232., 144.),
+    min: Vec2::new(208., 136.),
+    payload: Payload::Empty,
+};
+pub const CATALOG: &[&Spec] = &[
+    &BRANCH,
+    &LOG,
+    &LENGTH,
+    &METER,
+    &NUMBER_SOURCE,
+    &CHOICE,
+    &SIGNAL,
+];
 
 impl Spec {
     pub fn create(
@@ -373,6 +391,18 @@ fn branch_output(
         return Err("Inactive");
     }
     Ok(branch.clone())
+}
+
+fn signal_output(status: NodeStatus, branch: &SharedString) -> Result<SharedString, &'static str> {
+    match status {
+        NodeStatus::Succeeded => Ok(branch.clone()),
+        NodeStatus::Queued | NodeStatus::Paused | NodeStatus::Running | NodeStatus::Retrying => {
+            Err("Waiting for signal")
+        }
+        NodeStatus::Idle | NodeStatus::Failed | NodeStatus::Cancelled | NodeStatus::Skipped => {
+            Err("Signal not sent")
+        }
+    }
 }
 
 impl Example {
@@ -547,6 +577,63 @@ impl Example {
         }
     }
 
+    fn signal_source(
+        &self,
+        view: NodeView<'_, Option<Draft>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> NodeContent {
+        let status = self.node_status(view.node.id);
+        if status == NodeStatus::Succeeded {
+            return readout(view, "Branch sent", Ok(self.branch.clone()), cx);
+        }
+        let pending = self.signal_pending();
+        let caption = match status {
+            NodeStatus::Failed | NodeStatus::Cancelled | NodeStatus::Skipped => "Signal not sent",
+            NodeStatus::Running
+                if self
+                    .trace()
+                    .is_some_and(|run| run.phase() == gc_flow::RunPhase::Transferring) =>
+            {
+                "Sending branch…"
+            }
+            NodeStatus::Queued
+            | NodeStatus::Paused
+            | NodeStatus::Running
+            | NodeStatus::Retrying
+                if !pending =>
+            {
+                "Signal received"
+            }
+            _ if view.frame.x < 176. => "Release branch",
+            _ => "Releases this run’s branch",
+        };
+        let zoom = view.zoom;
+        let font = body_font(zoom);
+        let body = v_flex()
+            .size_full()
+            .justify_center()
+            .items_center()
+            .gap(px(6. * zoom))
+            .text_size(font)
+            .line_height(font * 1.2)
+            .child(div().text_color(cx.theme().muted_foreground).child(caption))
+            .child(
+                Button::new(("gc-flow-signal", view.node.id.0))
+                    .with_size(control_size(zoom))
+                    .label("Send signal")
+                    .tooltip("Release the current branch for this run")
+                    .disabled(!pending)
+                    .on_click(cx.listener(|host, _: &ClickEvent, window, cx| {
+                        host.run(Action::Signal, window, cx)
+                    })),
+            );
+        NodeContent {
+            title: SIGNAL.name.into(),
+            body: body.into_any_element(),
+        }
+    }
+
     pub(super) fn source(&self, mut node: NodeId) -> Option<Endpoint> {
         // A cycle of relays has no producer. Do not recurse or allocate a visited set.
         for _ in 0..self.flow.nodes().len() {
@@ -568,11 +655,11 @@ impl Example {
     }
 
     pub(super) fn text_at(&self, from: Endpoint, cx: &App) -> Result<SharedString, &'static str> {
-        let draft = self
-            .flow
-            .node(from.node)
-            .and_then(|node| node.data.as_ref())
-            .ok_or(DISCONNECTED)?;
+        let node = self.flow.node(from.node).ok_or(DISCONNECTED)?;
+        if node.kind == SIGNAL.name {
+            return signal_output(self.node_status(node.id), &self.branch);
+        }
+        let draft = node.data.as_ref().ok_or(DISCONNECTED)?;
         if let Editor::Text { value, .. } = &draft.0 {
             return branch_output(value.read(cx), &self.branch, from.key);
         }
@@ -606,6 +693,7 @@ impl Example {
             Some((0, node)) if node.kind == BRANCH.name => "On yes",
             Some((_, node)) if node.kind == BRANCH.name => "On no",
             Some((_, node)) if node.kind == CHOICE.name => "Preset",
+            Some((_, node)) if node.kind == SIGNAL.name => "Signal",
             _ => "Text",
         };
         readout(
@@ -689,7 +777,8 @@ fn readout(
 #[cfg(test)]
 mod tests {
     // Not `super::*`: the GPUI glob exports a `test` attribute that shadows `#[test]`.
-    use super::{CATALOG, DraftValue, PRESETS, SharedString, Spec, branch_output};
+    use super::{CATALOG, DraftValue, PRESETS, SharedString, Spec, branch_output, signal_output};
+    use gc_flow::NodeStatus::*;
 
     fn spec(name: &str) -> &'static Spec {
         CATALOG.iter().copied().find(|s| s.name == name).unwrap()
@@ -724,6 +813,32 @@ mod tests {
                 branch_output("branch =", &branch, active),
                 Err("Invalid condition")
             );
+        }
+    }
+
+    #[test]
+    fn signal_is_a_text_source_without_a_saved_value() {
+        let signal = spec("Signal");
+        assert!(signal.accepts(parse("null").as_ref()));
+        assert!(!signal.accepts(parse(r#""main""#).as_ref()));
+        let [output] = signal.ports else {
+            panic!("Signal must have a single output");
+        };
+        assert_eq!(output.role, gc_flow::Role::Source);
+        assert_eq!(output.key, 0);
+        assert!(spec("Log").ports[0].socket.accepts(output.socket));
+        assert!(!spec("Meter").ports[0].socket.accepts(output.socket));
+    }
+
+    #[test]
+    fn signal_preview_waits_for_delivery_and_clears_on_reset() {
+        let branch = SharedString::from("feature/東京");
+        for status in [Queued, Paused, Retrying, Running] {
+            assert_eq!(signal_output(status, &branch), Err("Waiting for signal"));
+        }
+        assert_eq!(signal_output(Succeeded, &branch).unwrap(), branch);
+        for status in [Idle, Failed, Cancelled, Skipped] {
+            assert_eq!(signal_output(status, &branch), Err("Signal not sent"));
         }
     }
 

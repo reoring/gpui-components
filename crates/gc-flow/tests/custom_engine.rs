@@ -1,8 +1,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use gc_flow::{
-    Connection, Edge, EdgeId, Endpoint, ExecutionEngine, ExecutionRun, Flow, Handle, Node, NodeId,
-    NodeShape, NodeStatus, Role, RunEvent, RunSession, Socket, Vec2,
+    Connection, DebugCommand, Edge, EdgeId, Endpoint, ExecutionEngine, ExecutionRun, Flow, Handle,
+    Node, NodeId, NodeShape, NodeStatus, Role, RunEvent, RunPhase, RunSession, Socket, Vec2,
 };
 
 const RATE: Endpoint = Endpoint {
@@ -161,6 +161,8 @@ fn replacing_the_engine_stops_the_old_run_before_metering_again() {
     let first = session.current(rev, 4).unwrap();
     assert_eq!(first.events()[0].detail, "7 units");
     assert!(first.transferring(WIRE));
+    assert_eq!(first.phase(), RunPhase::Transferring);
+    assert!(!session.control(rev, 4, DebugCommand::Pause));
 
     session.start(&words, &flow, "red fox", 4);
     session.advance(rev, 4);
@@ -230,4 +232,213 @@ fn stale_drafts_and_replaced_documents_discard_even_reused_ids() {
     session.start(&meter, &replacement, "abcd", 2);
     drop(session);
     assert_eq!(meter.stops.get(), 3);
+}
+
+// A second, typed input to the same meter. Each poll bills one request at
+// the snapshotted tariff. Unlike a single quote, an invoice can be stepped.
+impl<F: Fn(&str) -> usize> ExecutionEngine<usize, &'static str, [&str]> for Meter<F> {
+    fn start(&self, flow: &Tariff, requests: &[&str]) -> Box<dyn ExecutionRun> {
+        let wire = &flow.edges()[0];
+        let rate = flow.node(wire.connection.source.node).unwrap();
+        let fee = flow.node(wire.connection.target.node).unwrap();
+        let units: Vec<_> = requests.iter().map(|text| (self.units)(text)).collect();
+        Box::new(Invoice {
+            units: units.into_iter(),
+            rate: rate.data,
+            fee: fee.data,
+            currency: wire.data,
+            total: 0,
+            pause_after: false,
+            stops: self.stops.clone(),
+            log: vec![RunEvent {
+                step: 0,
+                node: fee.id,
+                status: NodeStatus::Running,
+                detail: "Billing requests".into(),
+            }],
+        })
+    }
+}
+
+struct Invoice {
+    units: std::vec::IntoIter<usize>,
+    rate: usize,
+    fee: usize,
+    currency: &'static str,
+    total: usize,
+    pause_after: bool,
+    stops: Rc<Cell<usize>>,
+    log: Vec<RunEvent>,
+}
+
+impl Invoice {
+    fn record(&mut self, status: NodeStatus, detail: String) {
+        let last = self.log.last().unwrap();
+        self.log.push(RunEvent {
+            step: last.step + 1,
+            node: last.node,
+            status,
+            detail,
+        });
+    }
+}
+
+impl ExecutionRun for Invoice {
+    fn phase(&self) -> RunPhase {
+        match self.log.last().unwrap().status {
+            NodeStatus::Running => RunPhase::Computing,
+            NodeStatus::Paused => RunPhase::Paused,
+            _ => RunPhase::Finished,
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.phase() != RunPhase::Finished
+    }
+
+    fn control(&mut self, command: DebugCommand) -> bool {
+        assert!(self.active(), "session sent a terminal run a command");
+        match (self.phase(), command) {
+            (RunPhase::Computing, DebugCommand::Pause) if !self.pause_after => {
+                self.pause_after = true;
+            }
+            (RunPhase::Paused, DebugCommand::Step | DebugCommand::Continue) => {
+                self.pause_after = command == DebugCommand::Step;
+                self.record(NodeStatus::Running, "Billing requests".into());
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn advance(&mut self) {
+        assert_eq!(self.phase(), RunPhase::Computing);
+        if let Some(units) = self.units.next() {
+            self.total += self.rate * units + self.fee;
+        }
+        let status = if self.units.len() == 0 {
+            NodeStatus::Succeeded
+        } else if self.pause_after {
+            NodeStatus::Paused
+        } else {
+            NodeStatus::Running
+        };
+        self.record(status, format!("{} {}", self.total, self.currency));
+    }
+
+    fn stop(&mut self) {
+        assert!(self.active());
+        self.stops.set(self.stops.get() + 1);
+        self.record(NodeStatus::Cancelled, "Invoice cancelled".into());
+    }
+
+    fn status(&self, id: NodeId) -> NodeStatus {
+        let last = self.log.last().unwrap();
+        if id == last.node {
+            last.status
+        } else {
+            NodeStatus::Idle
+        }
+    }
+
+    fn transferring(&self, _: EdgeId) -> bool {
+        false
+    }
+
+    fn summary(&self) -> &str {
+        &self.log.last().unwrap().detail
+    }
+
+    fn events(&self) -> &[RunEvent] {
+        &self.log
+    }
+}
+
+#[test]
+fn pause_drains_one_request_and_step_resumes_only_one_more() {
+    let flow = tariff(3, 5);
+    let rev = flow.revision();
+    let meter = Meter {
+        units: str::len,
+        stops: Rc::default(),
+    };
+    let mut session = RunSession::default();
+    assert!(!session.control(rev, 1, DebugCommand::Pause));
+    {
+        let draft = String::from("red");
+        let requests: &[&str] = &[&draft, "foxes", "a", "bb"];
+        session.start(&meter, &flow, requests, 1);
+    }
+    assert!(!session.control(rev, 1, DebugCommand::Step));
+    assert!(session.control(rev, 1, DebugCommand::Pause));
+    assert_eq!(
+        session.current(rev, 1).unwrap().phase(),
+        RunPhase::Computing
+    );
+    session.advance(rev, 1);
+    session.advance(rev, 1);
+    let run = session.current(rev, 1).unwrap();
+    assert!(run.active());
+    assert_eq!(run.phase(), RunPhase::Paused);
+    assert_eq!(run.summary(), "14 cents");
+
+    assert!(session.control(rev, 1, DebugCommand::Step));
+    session.advance(rev, 1);
+    let run = session.current(rev, 1).unwrap();
+    assert_eq!(run.phase(), RunPhase::Paused);
+    assert_eq!(run.summary(), "34 cents");
+
+    assert!(session.control(rev, 1, DebugCommand::Continue));
+    session.advance(rev, 1);
+    assert_eq!(
+        session.current(rev, 1).unwrap().phase(),
+        RunPhase::Computing
+    );
+    session.advance(rev, 1);
+    assert!(!session.control(rev, 1, DebugCommand::Pause));
+    let run = session.current(rev, 1).unwrap();
+    assert_eq!(run.phase(), RunPhase::Finished);
+    assert_eq!(run.summary(), "53 cents");
+    assert_eq!(meter.stops.get(), 0);
+}
+
+#[test]
+fn paused_work_is_cancelled_on_stop_or_either_revision_change() {
+    let flow = tariff(3, 5);
+    let rev = flow.revision();
+    let replacement = tariff(4, 1);
+    let meter = Meter {
+        units: str::len,
+        stops: Rc::default(),
+    };
+    let requests: &[&str] = &["ab", "cd"];
+    let mut session = RunSession::default();
+    let pause = |session: &mut RunSession| {
+        session.start(&meter, &flow, requests, 1);
+        assert!(session.control(rev, 1, DebugCommand::Pause));
+        session.advance(rev, 1);
+        assert_eq!(session.current(rev, 1).unwrap().phase(), RunPhase::Paused);
+    };
+    pause(&mut session);
+    session.stop();
+    assert!(!session.control(rev, 1, DebugCommand::Continue));
+    let run = session.current(rev, 1).unwrap();
+    assert_eq!(run.status(FEE.node), NodeStatus::Cancelled);
+    assert_eq!(run.summary(), "Invoice cancelled");
+    assert_eq!(meter.stops.get(), 1);
+
+    pause(&mut session);
+    assert!(!session.control(rev, 2, DebugCommand::Step));
+    assert!(session.current(rev, 1).is_none());
+    assert_eq!(meter.stops.get(), 2);
+
+    pause(&mut session);
+    assert!(!session.control(replacement.revision(), 1, DebugCommand::Continue));
+    assert!(session.current(rev, 1).is_none());
+    assert_eq!(meter.stops.get(), 3);
+
+    pause(&mut session);
+    session.advance(rev, 2);
+    assert!(session.current(rev, 1).is_none());
+    assert_eq!(meter.stops.get(), 4);
 }

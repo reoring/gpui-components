@@ -148,7 +148,7 @@ fn status_mark(status: NodeStatus, zoom: f32, cx: &App) -> Option<(&'static str,
         NodeStatus::Idle => return None,
         NodeStatus::Queued => ("Queued", cx.theme().muted_foreground, IconName::Clock),
         NodeStatus::Paused => ("Paused", cx.theme().warning, IconName::Pause),
-        NodeStatus::Retrying => ("Retrying", cx.theme().warning, IconName::Clock),
+        NodeStatus::Retrying => ("Retrying", cx.theme().warning, IconName::RefreshCw),
         NodeStatus::Running => ("Running", cx.theme().info, IconName::Play),
         NodeStatus::Succeeded => ("Success", cx.theme().success, IconName::CircleCheck),
         NodeStatus::Skipped => ("Skipped", cx.theme().muted_foreground, IconName::Minus),
@@ -957,6 +957,27 @@ pub fn flow_element<H: FlowHost>(
                         .child(grip)
                 }
             });
+        }
+        if host.has_breakpoint(id) {
+            // Paint above the owner, outside its clipped layout, without a hit target.
+            // Straddle the pill's top rim to leave the centre free for the run glyph.
+            let radius = (6. * zoom).clamp(4., 10.);
+            let center = if node.shape == NodeShape::Reroute {
+                at + Vec2::new(frame.x * 0.25, 0.)
+            } else {
+                at + Vec2::new((12. * zoom).max(SOCKET_HIT), radius + 1.)
+            };
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(px(center.x - radius))
+                    .top(px(center.y - radius))
+                    .size(px(2. * radius))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(look.card)
+                    .bg(look.danger),
+            );
         }
         for handle in &node.handles {
             let ep = Endpoint {

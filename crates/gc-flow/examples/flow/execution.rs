@@ -1,66 +1,41 @@
-//! One local run. The host owns time; only `advance` crosses a frontier.
+//! One run owns the graph snapshot, scheduling and trace. Workers only evaluate jobs.
 
 use super::catalog::{CATALOG, DraftValue, Operation};
-use super::condition::decide;
+use super::jobs::{Dispatch, Failure, Job, Outcome, PARALLELISM, Value, Workers};
 use super::{Document, Draft};
 use gc_flow::{
-    EdgeId, Endpoint, ExecutionEngine, ExecutionRun, Flow, NodeId, NodeShape, NodeStatus, Role,
-    RunEvent,
+    DebugCommand, EdgeId, Endpoint, ExecutionEngine, ExecutionRun, Flow, NodeId, NodeShape,
+    NodeStatus, Role, RunEvent, RunPhase,
 };
 use gpui_kit::App;
 use smallvec::SmallVec;
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::fmt::{self, Write};
-use std::rc::Rc;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
+use std::fmt::Write;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const ATTEMPTS: usize = 3;
 
 pub(super) struct LocalEngine;
 
 pub(super) struct Inputs<'a> {
     pub cx: &'a App,
     pub branch: &'a str,
+    pub breakpoints: &'a HashSet<NodeId>,
+    pub step: bool,
 }
 
 impl<'a> ExecutionEngine<Option<Draft>, (), Inputs<'a>> for LocalEngine {
     fn start(&self, flow: &Document, input: &Inputs<'a>) -> Box<dyn ExecutionRun> {
-        Box::new(Execution::snapshot(flow, input.branch, |data| {
-            data.as_ref().map(|draft| draft.save(input.cx))
-        }))
-    }
-}
-
-#[derive(Clone)]
-enum Value {
-    // Relays and fan-out share the original, unabridged text.
-    Text(Rc<String>),
-    Number(f64),
-}
-
-impl fmt::Display for Value {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Number(n) => write!(f, "{n}"),
-            Self::Text(text) => {
-                let mut chars = text.chars();
-                for c in chars.by_ref().take(24) {
-                    let breaks_line = c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
-                    f.write_char(if breaks_line { ' ' } else { c })?;
-                }
-                if chars.next().is_some() {
-                    f.write_char('…')?;
-                }
-                Ok(())
-            }
-        }
-    }
-}
-
-fn consume(operation: Operation, input: &Value) -> Result<Value, &'static str> {
-    match (operation, input) {
-        (Operation::Length, Value::Text(text)) => Ok(Value::Number(text.chars().count() as f64)),
-        (Operation::Log, Value::Text(_))
-        | (Operation::Meter, Value::Number(_))
-        | (Operation::Relay, _) => Ok(input.clone()),
-        _ => Err("wrong input type"),
+        Box::new(Execution::snapshot(
+            flow,
+            input.branch,
+            input.breakpoints,
+            input.step,
+            Workers::new(input.cx),
+            |data| data.as_ref().map(|draft| draft.save(input.cx)),
+        ))
     }
 }
 
@@ -75,15 +50,57 @@ struct Step {
     id: NodeId,
     operation: Operation,
     status: NodeStatus,
+    breakpoint: bool,
+    attempts: usize,
     outgoing: SmallVec<[Wire; 1]>,
 }
 
-#[derive(Default)]
-struct Execution {
-    // Keep document order even when settling cycles or stopping a whole frontier.
+struct Ready {
+    index: usize,
+    draft: Option<DraftValue>,
+    input: Option<Value>,
+}
+
+impl Ready {
+    fn source(index: usize, draft: Option<DraftValue>) -> Self {
+        Self {
+            index,
+            draft,
+            input: None,
+        }
+    }
+
+    fn consumer(index: usize, value: Value) -> Self {
+        Self {
+            index,
+            draft: None,
+            input: Some(value),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Drive {
+    Run,
+    Pause,
+    Step,
+    // A single step includes its own retries, never another ready operation.
+    RetryStep(Instant, usize),
+}
+
+struct Execution<D> {
+    workers: D,
+    branch: Arc<String>,
+    signalled: bool,
+    pending_signals: usize,
+    phase: RunPhase,
+    drive: Drive,
     steps: Vec<Step>,
     indices: HashMap<NodeId, usize>,
-    frontier: VecDeque<(usize, Value)>,
+    ready: VecDeque<Ready>,
+    retries: BinaryHeap<Reverse<(Instant, usize)>>,
+    batch: SmallVec<[(usize, Option<Outcome>); PARALLELISM]>,
+    frontier: SmallVec<[(usize, Value); PARALLELISM]>,
     transfers: HashSet<EdgeId>,
     tick: usize,
     events: Vec<RunEvent>,
@@ -95,16 +112,37 @@ struct Execution {
     summary: String,
 }
 
-impl Execution {
+impl<D: Dispatch> Execution<D> {
     fn snapshot<N>(
         flow: &Flow<N, ()>,
         branch: &str,
+        breakpoints: &HashSet<NodeId>,
+        step: bool,
+        workers: D,
         read: impl Fn(&N) -> Option<DraftValue>,
     ) -> Self {
         let mut run = Self {
+            workers,
+            branch: Arc::new(branch.to_owned()),
+            signalled: false,
+            pending_signals: 0,
+            phase: RunPhase::Computing,
+            drive: if step { Drive::Step } else { Drive::Run },
             steps: Vec::with_capacity(flow.nodes().len()),
             indices: HashMap::with_capacity(flow.nodes().len()),
-            ..Self::default()
+            ready: VecDeque::new(),
+            retries: BinaryHeap::new(),
+            batch: SmallVec::new(),
+            frontier: SmallVec::new(),
+            transfers: HashSet::new(),
+            tick: 0,
+            events: Vec::new(),
+            succeeded: 0,
+            skipped: 0,
+            failed: 0,
+            failure: None,
+            last_sink: None,
+            summary: String::new(),
         };
         for node in flow.nodes() {
             let operation = match node.shape {
@@ -118,13 +156,28 @@ impl Execution {
                         .operation
                 }
             };
-            run.indices.insert(node.id, run.steps.len());
+            let index = run.steps.len();
+            run.indices.insert(node.id, index);
             run.steps.push(Step {
                 id: node.id,
                 operation,
                 status: NodeStatus::Queued,
+                breakpoint: breakpoints.contains(&node.id),
+                attempts: 0,
                 outgoing: SmallVec::new(),
             });
+            // Consumers have one single-input socket. Only roots need editor data.
+            let input = Endpoint {
+                node: node.id,
+                role: Role::Target,
+                key: 0,
+            };
+            if flow.incoming_single(input).is_none() {
+                run.ready.push_back(Ready::source(index, read(&node.data)));
+                if operation == Operation::Signal {
+                    run.pending_signals += 1;
+                }
+            }
         }
         for edge in flow.edges() {
             let wire = edge.connection;
@@ -137,41 +190,171 @@ impl Execution {
                 });
         }
 
-        // Every consumer has one single-input socket. Only roots need editor data;
-        // snapshot the shared branch text once, and only if a predicate succeeds.
-        let mut context = None;
-        for node in flow.nodes() {
-            let input = Endpoint {
-                node: node.id,
-                role: Role::Target,
-                key: 0,
-            };
-            if node.shape == NodeShape::Group || flow.incoming_single(input).is_some() {
-                continue;
-            }
-            let index = run.indices[&node.id];
-            let output = match (run.steps[index].operation, read(&node.data)) {
-                (Operation::Branch, Some(DraftValue::Text(predicate))) => {
-                    decide(&predicate, branch).map(|yes| {
-                        let text = context.get_or_insert_with(|| Rc::new(branch.to_owned()));
-                        (Value::Text(Rc::clone(text)), u32::from(!yes))
-                    })
-                }
-                (Operation::Text, Some(DraftValue::Choice { choice })) => {
-                    Ok((Value::Text(Rc::new(choice)), 0))
-                }
-                (Operation::Number, Some(DraftValue::Number { number, enabled })) => {
-                    Ok((Value::Number(if enabled { number.into() } else { 0. }), 0))
-                }
-                (Operation::Branch | Operation::Text | Operation::Number, _) => {
-                    Err("missing value")
-                }
-                _ => Err("missing input"),
-            };
-            run.begin(index, output);
-        }
-        run.settle();
+        run.schedule(Instant::now());
+        run.update_summary();
         run
+    }
+
+    fn next_retry(&self) -> Option<(Instant, usize)> {
+        match self.drive {
+            Drive::RetryStep(due, index) => Some((due, index)),
+            _ => self.retries.peek().map(|entry| entry.0),
+        }
+    }
+
+    // Only called at a batch boundary. Roots are ordered by the document, then
+    // consumers by producer and wire order. Delayed retries occupy no worker slot.
+    fn schedule(&mut self, now: Instant) {
+        self.phase = RunPhase::Computing;
+        if let Drive::RetryStep(due, index) = self.drive {
+            if now >= due {
+                self.drive = Drive::Step;
+                self.submit(Ready::source(index, None));
+            }
+            return;
+        }
+
+        while let Some((due, index)) = self.next_retry()
+            && now >= due
+        {
+            self.retries.pop();
+            self.ready.push_back(Ready::source(index, None));
+        }
+        while self.batch.len() < PARALLELISM
+            && let Some(next) = self.ready.front()
+        {
+            let index = next.index;
+            let step = &self.steps[index];
+            // Only the first attempt can hit a breakpoint. A paused head is the
+            // one stop that Continue is allowed to bypass.
+            let marked = step.breakpoint && step.attempts == 0;
+            if self.drive == Drive::Pause
+                || (self.drive == Drive::Run && marked && step.status != NodeStatus::Paused)
+            {
+                if self.batch.is_empty() {
+                    self.pause(index, if marked { "Breakpoint" } else { "Paused" });
+                }
+                return;
+            }
+            let ready = self.ready.pop_front().unwrap();
+            self.submit(ready);
+            if self.drive == Drive::Step {
+                return;
+            }
+        }
+        if self.batch.is_empty() {
+            if let Some((_, index)) = self.next_retry() {
+                if self.drive == Drive::Pause {
+                    self.pause(index, "Paused before retry");
+                } else {
+                    self.steps[index].status = NodeStatus::Retrying;
+                }
+            } else {
+                self.finish();
+            }
+        }
+    }
+
+    fn pause(&mut self, index: usize, detail: &'static str) {
+        self.phase = RunPhase::Paused;
+        self.transition(index, NodeStatus::Paused, detail);
+    }
+
+    fn submit(&mut self, ready: Ready) {
+        let index = ready.index;
+        let step = &mut self.steps[index];
+        step.attempts += 1;
+        // The last attempt has sampled the latch; a later signal cannot change it.
+        if step.operation == Operation::Signal && step.attempts == ATTEMPTS {
+            self.pending_signals -= 1;
+        }
+        step.status = NodeStatus::Running;
+        let slot = self.batch.len();
+        self.batch.push((index, None));
+        self.workers.submit(
+            slot,
+            Job {
+                operation: step.operation,
+                draft: ready.draft,
+                input: ready.input,
+                branch: Arc::clone(&self.branch),
+                signalled: self.signalled,
+            },
+        );
+    }
+
+    fn advance_at(&mut self, now: Instant) {
+        match self.phase {
+            RunPhase::Finished | RunPhase::Paused => return,
+            RunPhase::Computing if self.batch.is_empty() => {
+                let (due, _) = self.next_retry().unwrap();
+                if now < due {
+                    return;
+                }
+                self.schedule(now);
+            }
+            RunPhase::Computing => {
+                while let Some((slot, result)) = self.workers.try_recv() {
+                    self.batch[slot].1 = Some(result);
+                }
+                if self.batch.iter().any(|(_, result)| result.is_none()) {
+                    return;
+                }
+                self.commit(now);
+            }
+            RunPhase::Transferring => {
+                self.tick += 1;
+                self.deliver();
+                self.schedule(now);
+            }
+        }
+        self.update_summary();
+    }
+
+    fn commit(&mut self, now: Instant) {
+        let stepping = self.drive == Drive::Step;
+        if stepping {
+            self.drive = Drive::Pause;
+        }
+        for (index, result) in std::mem::take(&mut self.batch) {
+            let attempt = self.steps[index].attempts;
+            match result.unwrap() {
+                Ok((value, port)) => self.begin(index, value, port),
+                Err(Failure::Permanent(reason)) => {
+                    self.failure.get_or_insert(reason);
+                    self.block(index, NodeStatus::Failed, reason);
+                }
+                Err(Failure::Transient(reason)) if attempt < ATTEMPTS => {
+                    // Signal is the only transient operation. It has no draft or input.
+                    let delay = Duration::from_secs(attempt as u64);
+                    let due = now + delay;
+                    if stepping {
+                        self.drive = Drive::RetryStep(due, index);
+                    } else {
+                        self.retries.push(Reverse((due, index)));
+                    }
+                    self.transition(
+                        index,
+                        NodeStatus::Retrying,
+                        format!("Attempt {attempt}/{ATTEMPTS}: {reason} · retry in {attempt} s"),
+                    );
+                }
+                Err(Failure::Transient(reason)) => {
+                    self.failure.get_or_insert("retries exhausted");
+                    self.block(
+                        index,
+                        NodeStatus::Failed,
+                        &format!("Attempt {attempt}/{ATTEMPTS}: retries exhausted · {reason}"),
+                    );
+                }
+            }
+        }
+        if self.frontier.is_empty() {
+            self.tick += 1;
+            self.schedule(now);
+        } else {
+            self.phase = RunPhase::Transferring;
+        }
     }
 
     fn transition(&mut self, index: usize, status: NodeStatus, detail: impl Into<String>) {
@@ -191,17 +374,14 @@ impl Execution {
         });
     }
 
-    fn begin(&mut self, index: usize, output: Result<(Value, u32), &'static str>) {
-        let (value, port) = match output {
-            Ok(output) => output,
-            Err(reason) => {
-                self.failure.get_or_insert(reason);
-                self.block(index, NodeStatus::Failed, reason);
-                return;
-            }
-        };
-        let detail = match self.steps[index].operation {
+    fn begin(&mut self, index: usize, value: Value, port: u32) {
+        let step = &self.steps[index];
+        let detail = match step.operation {
             Operation::Branch => format!("{}: {value}", if port == 0 { "Yes" } else { "No" }),
+            Operation::Signal if step.attempts > 1 => {
+                format!("Recovered on attempt {}/{ATTEMPTS}", step.attempts)
+            }
+            Operation::Signal => format!("Signal received on attempt 1/{ATTEMPTS}"),
             Operation::Text => "Sending choice".into(),
             Operation::Number => "Sending number".into(),
             Operation::Length => "Counting characters".into(),
@@ -223,12 +403,34 @@ impl Execution {
                 self.block(wire.target, NodeStatus::Skipped, reason);
             }
         }
-        self.frontier.push_back((index, value));
+        self.frontier.push((index, value));
+    }
+
+    fn deliver(&mut self) {
+        for (index, value) in std::mem::take(&mut self.frontier) {
+            self.transition(index, NodeStatus::Succeeded, value.to_string());
+            let step = &mut self.steps[index];
+            if matches!(step.operation, Operation::Log | Operation::Meter) {
+                self.last_sink = Some(value);
+                continue;
+            }
+            let mut selected = std::mem::take(&mut step.outgoing)
+                .into_iter()
+                .filter(|wire| self.transfers.contains(&wire.id));
+            if let Some(last) = selected.next_back() {
+                for wire in selected {
+                    self.ready
+                        .push_back(Ready::consumer(wire.target, value.clone()));
+                }
+                self.ready.push_back(Ready::consumer(last.target, value));
+            }
+        }
+        self.transfers.clear();
     }
 
     // Single-input descendants cannot be reached by another producer. Walk iteratively
     // in wire order so a long relay chain cannot overflow the call stack.
-    fn block(&mut self, root: usize, status: NodeStatus, reason: &'static str) {
+    fn block(&mut self, root: usize, status: NodeStatus, reason: &str) {
         let mut pending = SmallVec::<[usize; 4]>::new();
         pending.push(root);
         while let Some(index) = pending.pop() {
@@ -248,10 +450,11 @@ impl Execution {
         }
     }
 
-    fn settle(&mut self) {
+    fn finish(&mut self) {
+        self.phase = RunPhase::Finished;
         // Once all reachable producers have finished, only cycles and their dependents
         // can remain queued. No additional tick can make progress.
-        if !self.active() && self.succeeded + self.skipped + self.failed < self.steps.len() {
+        if self.succeeded + self.skipped + self.failed < self.steps.len() {
             self.failure.get_or_insert("cycle");
             for index in 0..self.steps.len() {
                 if self.steps[index].status == NodeStatus::Queued {
@@ -259,7 +462,6 @@ impl Execution {
                 }
             }
         }
-        self.update_summary();
     }
 
     fn update_summary(&mut self) {
@@ -269,7 +471,20 @@ impl Execution {
             self.summary.push_str("Nothing to run");
             return;
         }
-        if self.active() {
+        if self.phase == RunPhase::Paused {
+            let index = self
+                .ready
+                .front()
+                .map_or_else(|| self.next_retry().unwrap().1, |ready| ready.index);
+            let step = &self.steps[index];
+            let kind = CATALOG
+                .iter()
+                .find(|spec| spec.operation == step.operation)
+                .map_or("Reroute", |spec| spec.name);
+            write!(self.summary, "Paused · {kind} #{} · ", step.id.0).unwrap();
+        } else if self.phase == RunPhase::Computing && self.batch.is_empty() {
+            self.summary.push_str("Retrying · ");
+        } else if self.active() {
             self.summary.push_str("Running · ");
         } else if self.succeeded + self.skipped + self.failed < total {
             self.summary.push_str("Stopped · ");
@@ -291,43 +506,75 @@ impl Execution {
     }
 }
 
-impl ExecutionRun for Execution {
-    fn advance(&mut self) {
+impl<D: Dispatch> ExecutionRun for Execution<D> {
+    fn phase(&self) -> RunPhase {
+        self.phase
+    }
+
+    fn control(&mut self, command: DebugCommand) -> bool {
         if !self.active() {
-            return;
+            return false;
         }
-        self.tick += 1;
-        // Newly enqueued steps, including sinks, stay Running until the next tick.
-        for _ in 0..self.frontier.len() {
-            let (index, value) = self.frontier.pop_front().unwrap();
-            self.transition(index, NodeStatus::Succeeded, value.to_string());
-            let step = &mut self.steps[index];
-            if matches!(step.operation, Operation::Log | Operation::Meter) {
-                self.last_sink = Some(value);
-                continue;
+        match command {
+            DebugCommand::Breakpoint(id, enabled) => {
+                let Some(&index) = self.indices.get(&id) else {
+                    return false;
+                };
+                self.steps[index].breakpoint = enabled;
             }
-            for wire in std::mem::take(&mut step.outgoing) {
-                // Only a transfer actually started by this producer can deliver a value.
-                if self.transfers.remove(&wire.id) {
-                    let output = consume(self.steps[wire.target].operation, &value);
-                    self.begin(wire.target, output.map(|value| (value, 0)));
+            DebugCommand::Signal if self.awaiting_signal() => self.signalled = true,
+            DebugCommand::Pause if self.phase != RunPhase::Paused && self.drive != Drive::Pause => {
+                if let Drive::RetryStep(due, index) = self.drive {
+                    self.retries.push(Reverse((due, index)));
+                }
+                self.drive = Drive::Pause;
+                if self.phase == RunPhase::Computing && self.batch.is_empty() {
+                    self.schedule(Instant::now());
+                    self.update_summary();
                 }
             }
+            DebugCommand::Continue | DebugCommand::Step if self.phase == RunPhase::Paused => {
+                self.drive = if command == DebugCommand::Step {
+                    Drive::Step
+                } else {
+                    Drive::Run
+                };
+                self.schedule(Instant::now());
+                self.update_summary();
+            }
+            _ => return false,
         }
-        self.settle();
+        true
+    }
+
+    fn awaiting_signal(&self) -> bool {
+        self.active() && !self.signalled && self.pending_signals > 0
+    }
+
+    fn advance(&mut self) {
+        self.advance_at(Instant::now());
     }
 
     fn stop(&mut self) {
         if !self.active() {
             return;
         }
+        self.workers.cancel();
+        self.phase = RunPhase::Finished;
+        self.drive = Drive::Run;
         self.tick += 1;
+        self.ready.clear();
+        self.retries.clear();
+        self.batch.clear();
         self.frontier.clear();
         self.transfers.clear();
         for index in 0..self.steps.len() {
             if matches!(
                 self.steps[index].status,
-                NodeStatus::Running | NodeStatus::Queued
+                NodeStatus::Running
+                    | NodeStatus::Queued
+                    | NodeStatus::Paused
+                    | NodeStatus::Retrying
             ) {
                 self.transition(index, NodeStatus::Cancelled, "Stopped");
             }
@@ -336,7 +583,7 @@ impl ExecutionRun for Execution {
     }
 
     fn active(&self) -> bool {
-        !self.frontier.is_empty()
+        self.phase != RunPhase::Finished
     }
 
     fn status(&self, id: NodeId) -> NodeStatus {
@@ -362,18 +609,54 @@ impl ExecutionRun for Execution {
 mod tests {
     use super::{CATALOG, DraftValue, Execution};
     use crate::catalog::LOG;
-    use gc_flow::NodeStatus::{Cancelled, Failed, Idle, Queued, Running, Skipped, Succeeded};
+    use crate::jobs::{Dispatch, Job, Outcome, evaluate};
+    use gc_flow::DebugCommand::{Breakpoint, Continue, Pause, Signal, Step};
+    use gc_flow::NodeStatus::{
+        Cancelled, Failed, Idle, Paused, Queued, Retrying, Running, Skipped, Succeeded,
+    };
     use gc_flow::{
         Connection, Edge, EdgeId, Endpoint, ExecutionRun, Flow, Handle, Node, NodeId, NodeShape,
-        NodeStatus, Role, Vec2,
+        NodeStatus, Role, RunPhase, Vec2,
     };
+    use std::time::{Duration, Instant};
+
+    // Deliver real evaluations in reverse order, optionally holding the first jobs
+    // behind a barrier. Leave pending results available after cancellation.
+    #[derive(Default)]
+    struct Manual {
+        pending: Vec<(usize, Job)>,
+        hold: usize,
+        cancelled: bool,
+    }
+
+    impl Dispatch for Manual {
+        fn submit(&mut self, slot: usize, job: Job) {
+            self.pending.push((slot, job));
+        }
+
+        fn try_recv(&mut self) -> Option<(usize, Outcome)> {
+            if self.pending.len() <= self.hold {
+                return None;
+            }
+            let (slot, job) = self.pending.pop().unwrap();
+            Some((slot, evaluate(job)))
+        }
+
+        fn cancel(&mut self) {
+            self.cancelled = true;
+        }
+    }
+
+    type Run = Execution<Manual>;
 
     // One-based node and edge IDs in document order. Wires are (producer, port, consumer).
-    fn run<const N: usize>(
+    fn start<const N: usize>(
         branch: &str,
         cards: [(&str, Option<DraftValue>); N],
         wires: &[(u64, u32, u64)],
-    ) -> Execution {
+        marks: &[u64],
+        step: bool,
+    ) -> Run {
         let nodes = cards
             .into_iter()
             .enumerate()
@@ -428,10 +711,36 @@ mod tests {
                 data: (),
             })
             .collect();
-        Execution::snapshot(&Flow::try_new(nodes, edges).unwrap(), branch, Clone::clone)
+        Execution::snapshot(
+            &Flow::try_new(nodes, edges).unwrap(),
+            branch,
+            &marks.iter().copied().map(NodeId).collect(),
+            step,
+            Manual::default(),
+            Clone::clone,
+        )
     }
 
-    fn transitions(run: &Execution) -> Vec<(usize, u64, NodeStatus)> {
+    // Reach the first presentation boundary, then each subsequent boundary.
+    fn run<const N: usize>(
+        branch: &str,
+        cards: [(&str, Option<DraftValue>); N],
+        wires: &[(u64, u32, u64)],
+    ) -> Run {
+        let mut run = start(branch, cards, wires, &[], false);
+        run.advance();
+        run
+    }
+
+    fn transfer(run: &mut Run) {
+        assert_eq!(run.phase(), RunPhase::Transferring);
+        run.advance();
+        if run.phase() == RunPhase::Computing {
+            run.advance();
+        }
+    }
+
+    fn transitions(run: &Run) -> Vec<(usize, u64, NodeStatus)> {
         run.events()
             .iter()
             .map(|event| (event.step, event.node.0, event.status))
@@ -459,9 +768,9 @@ mod tests {
         assert!(run.transferring(EdgeId(3)));
         assert!([2, 4, 5].into_iter().all(|i| !run.transferring(EdgeId(i))));
         assert_eq!(run.events()[0].detail, "Yes: main");
-        run.advance();
+        transfer(&mut run);
         assert!((1..=5).all(|i| !run.transferring(EdgeId(i))));
-        run.advance();
+        transfer(&mut run);
         assert!(!run.active());
         assert_eq!(run.summary(), "3/6 succeeded · 3 skipped · Log: main");
         assert_eq!(
@@ -500,18 +809,18 @@ mod tests {
         assert!(run.transferring(EdgeId(2)));
         assert!(run.transferring(EdgeId(3)));
         assert!(!run.transferring(EdgeId(4)));
-        run.advance();
+        transfer(&mut run);
         assert!((1..=3).all(|i| !run.transferring(EdgeId(i))));
         assert_eq!(run.status(NodeId(3)), Running);
         assert!(run.transferring(EdgeId(4)));
-        run.advance();
+        transfer(&mut run);
         assert!(run.summary().contains("Log: a\u{301}界"));
         assert!(run.transferring(EdgeId(5)));
-        run.advance();
+        transfer(&mut run);
         assert!(run.active());
         assert_eq!(run.status(NodeId(5)), Running);
         assert!(!run.transferring(EdgeId(5)));
-        run.advance();
+        transfer(&mut run);
         assert!(!run.active());
         assert_eq!(run.summary(), "5/6 succeeded · 1 skipped · Meter: 3");
     }
@@ -575,9 +884,9 @@ mod tests {
             ],
             &[(1, 0, 2), (2, 0, 3)],
         );
-        run.advance();
-        run.advance();
-        run.advance();
+        transfer(&mut run);
+        transfer(&mut run);
+        transfer(&mut run);
         assert!(run.events()[0].detail.ends_with('…'));
         assert!(run.events().iter().all(|e| !e.detail.contains('\n')));
         assert!(run.summary().contains("Meter: 25"));
@@ -596,8 +905,8 @@ mod tests {
                 &[(2, 0, 1)],
             );
             assert!(run.transferring(EdgeId(1)));
-            run.advance();
-            run.advance();
+            transfer(&mut run);
+            transfer(&mut run);
             assert_eq!(run.status(NodeId(1)), Succeeded);
             assert!(run.summary().contains(result));
         }
@@ -622,8 +931,8 @@ mod tests {
         assert_eq!(run.status(NodeId(2)), Failed);
         assert!(!run.transferring(EdgeId(1)));
         assert!(run.transferring(EdgeId(2)));
-        run.advance();
-        run.advance();
+        transfer(&mut run);
+        transfer(&mut run);
         assert!(!run.active());
         assert!(run.summary().contains("2 failed: missing input"));
         assert!(run.summary().contains("Log: Deploy to staging"));
@@ -658,7 +967,7 @@ mod tests {
             ],
             &[(1, 0, 2), (2, 0, 3), (1, 1, 4)],
         );
-        run.advance();
+        transfer(&mut run);
         assert!(run.transferring(EdgeId(2)));
         run.stop();
         run.advance();
@@ -681,6 +990,346 @@ mod tests {
                 (2, 3, Cancelled),
             ]
         );
+    }
+
+    fn yes() -> (&'static str, Option<DraftValue>) {
+        ("Branch", Some(DraftValue::Text("true".into())))
+    }
+
+    #[test]
+    fn four_overlapping_jobs_commit_in_graph_order_before_the_next_batch() {
+        let mut run = start(
+            "main",
+            [yes(), yes(), yes(), yes(), yes(), ("Log", None)],
+            &[(1, 0, 6)],
+            &[],
+            false,
+        );
+        assert_eq!(run.phase(), RunPhase::Computing);
+        assert_eq!(run.workers.pending.len(), 4);
+        assert_eq!(run.status(NodeId(5)), Queued);
+        run.workers.hold = 1;
+        run.advance();
+        assert_eq!(run.workers.pending.len(), 1);
+        assert!(!run.transferring(EdgeId(1)));
+        assert_eq!(run.phase(), RunPhase::Computing);
+        assert!(run.events().is_empty());
+        run.workers.hold = 0;
+        run.advance();
+        assert_eq!(run.phase(), RunPhase::Transferring);
+        assert_eq!(
+            transitions(&run),
+            [
+                (0, 1, Running),
+                (0, 2, Running),
+                (0, 3, Running),
+                (0, 4, Running)
+            ]
+        );
+        assert!(run.transferring(EdgeId(1)));
+        assert!(run.workers.pending.is_empty());
+        assert_eq!(run.status(NodeId(6)), Queued);
+        run.advance();
+        assert_eq!(run.workers.pending.len(), 2);
+        run.advance();
+        run.advance();
+        assert_eq!(run.summary(), "6/6 succeeded · Log: main");
+        assert_eq!(
+            &transitions(&run)[4..],
+            [
+                (1, 1, Succeeded),
+                (1, 2, Succeeded),
+                (1, 3, Succeeded),
+                (1, 4, Succeeded),
+                (1, 5, Running),
+                (1, 6, Running),
+                (2, 5, Succeeded),
+                (2, 6, Succeeded)
+            ]
+        );
+    }
+
+    #[test]
+    fn continue_bypasses_only_the_head_breakpoint_and_never_breaks_on_skipped_nodes() {
+        let mut run = start(
+            "main",
+            [yes(), ("Log", None), ("Log", None), ("Log", None)],
+            &[(1, 1, 2), (1, 0, 3), (1, 0, 4)],
+            &[1, 2, 3],
+            false,
+        );
+        assert_eq!(run.phase(), RunPhase::Paused);
+        assert!(run.active());
+        assert!(run.workers.pending.is_empty());
+        assert_eq!(run.status(NodeId(1)), Paused);
+        assert!(run.summary().starts_with("Paused · Branch #1 · "));
+        assert!(!run.control(Pause));
+        assert!(run.control(Continue));
+        assert!(!run.control(Continue));
+        assert!(run.control(Breakpoint(NodeId(4), true)));
+        run.advance();
+        assert_eq!(run.status(NodeId(2)), Skipped);
+        assert!(!run.transferring(EdgeId(1)));
+        run.advance();
+        assert_eq!(run.status(NodeId(3)), Paused);
+        assert!(run.summary().starts_with("Paused · Log #3 · "));
+        assert_eq!(run.status(NodeId(4)), Queued);
+        assert!(run.control(Continue));
+        assert_eq!(run.workers.pending.len(), 1);
+        run.advance();
+        run.advance();
+        assert_eq!(run.status(NodeId(4)), Paused);
+        assert!(run.control(Continue));
+        run.advance();
+        run.advance();
+        assert_eq!(run.summary(), "3/4 succeeded · 1 skipped · Log: main");
+        assert_eq!(
+            transitions(&run),
+            [
+                (0, 1, Paused),
+                (0, 1, Running),
+                (0, 2, Skipped),
+                (1, 1, Succeeded),
+                (1, 3, Paused),
+                (1, 3, Running),
+                (2, 3, Succeeded),
+                (2, 4, Paused),
+                (2, 4, Running),
+                (3, 4, Succeeded)
+            ]
+        );
+    }
+
+    #[test]
+    fn step_from_idle_and_paused_executes_one_ready_operation_then_continue_drains() {
+        let mut run = start("main", [yes(), yes(), yes(), yes()], &[], &[1, 2], true);
+        assert_eq!(run.workers.pending.len(), 1);
+        assert_eq!(run.status(NodeId(1)), Running);
+        assert!(!run.control(Step));
+        run.advance();
+        run.advance();
+        assert_eq!(run.status(NodeId(1)), Succeeded);
+        assert_eq!(run.status(NodeId(2)), Paused);
+        assert!(run.control(Step));
+        assert_eq!(run.workers.pending.len(), 1);
+        run.advance();
+        run.advance();
+        assert_eq!(run.status(NodeId(2)), Succeeded);
+        assert_eq!(run.status(NodeId(3)), Paused);
+        assert!(run.control(Continue));
+        assert_eq!(run.workers.pending.len(), 2);
+        run.advance();
+        run.advance();
+        assert_eq!(run.summary(), "4/4 succeeded");
+    }
+
+    #[test]
+    fn pause_during_computation_or_transfer_drains_the_batch_but_not_its_consumers() {
+        for during_transfer in [false, true] {
+            let mut run = start(
+                "main",
+                [yes(), yes(), ("Log", None)],
+                &[(1, 0, 3)],
+                &[],
+                false,
+            );
+            if during_transfer {
+                run.advance();
+            }
+            assert!(run.control(Pause));
+            if !during_transfer {
+                run.advance();
+            }
+            assert_eq!(run.phase(), RunPhase::Transferring);
+            assert!(run.transferring(EdgeId(1)));
+            run.advance();
+            assert_eq!(run.phase(), RunPhase::Paused);
+            assert!(run.workers.pending.is_empty());
+            assert_eq!(run.status(NodeId(1)), Succeeded);
+            assert_eq!(run.status(NodeId(2)), Succeeded);
+            assert_eq!(run.status(NodeId(3)), Paused);
+            assert!(!run.transferring(EdgeId(1)));
+            assert!(run.control(Step));
+            run.advance();
+            run.advance();
+            assert_eq!(run.phase(), RunPhase::Finished);
+            assert_eq!(run.summary(), "3/3 succeeded · Log: main");
+        }
+    }
+
+    #[test]
+    fn a_waiting_signal_does_not_hold_up_an_independent_path() {
+        let mut run = start(
+            "feature",
+            [("Signal", None), yes(), ("Log", None), ("Log", None)],
+            &[(1, 0, 3), (2, 0, 4)],
+            &[],
+            false,
+        );
+        let now = Instant::now();
+        run.advance_at(now);
+        assert_eq!(run.status(NodeId(1)), Retrying);
+        assert!(!run.transferring(EdgeId(1)));
+        assert!(run.transferring(EdgeId(2)));
+        run.advance_at(now);
+        run.advance_at(now);
+        run.advance_at(now);
+        assert_eq!(run.status(NodeId(4)), Succeeded);
+        assert_eq!(run.status(NodeId(3)), Queued);
+        assert!(run.awaiting_signal());
+        assert!(run.control(Signal));
+        assert!(!run.control(Signal));
+        let retry = now + Duration::from_secs(1);
+        run.advance_at(retry - Duration::from_millis(1));
+        assert!(run.workers.pending.is_empty());
+        run.advance_at(retry);
+        assert_eq!(run.workers.pending.len(), 1);
+        run.advance_at(retry);
+        assert!(run.transferring(EdgeId(1)));
+        assert_eq!(
+            run.events().last().unwrap().detail,
+            "Recovered on attempt 2/3"
+        );
+        run.advance_at(retry);
+        run.advance_at(retry);
+        run.advance_at(retry);
+        assert_eq!(run.summary(), "4/4 succeeded · Log: feature");
+        assert!(!run.awaiting_signal());
+    }
+
+    #[test]
+    fn a_single_step_includes_both_backoffs_but_not_another_ready_signal() {
+        let mut run = start(
+            "release",
+            [("Signal", None), ("Signal", None), ("Log", None)],
+            &[(1, 0, 3)],
+            &[1],
+            true,
+        );
+        let first = Instant::now();
+        let second = first + Duration::from_secs(1);
+        let third = second + Duration::from_secs(2);
+        run.advance_at(first);
+        assert_eq!(run.status(NodeId(1)), Retrying);
+        assert_eq!(run.status(NodeId(2)), Queued);
+        run.advance_at(second);
+        run.advance_at(second);
+        assert_eq!(run.status(NodeId(1)), Retrying);
+        assert!(run.control(Signal));
+        run.advance_at(third - Duration::from_millis(1));
+        assert!(run.workers.pending.is_empty());
+        run.advance_at(third);
+        assert_eq!(run.workers.pending.len(), 1);
+        run.advance_at(third);
+        assert_eq!(
+            run.events().last().unwrap().detail,
+            "Recovered on attempt 3/3"
+        );
+        run.advance_at(third);
+        assert_eq!(run.phase(), RunPhase::Paused);
+        assert_eq!(run.status(NodeId(2)), Paused);
+        assert_eq!(run.status(NodeId(3)), Queued);
+        assert!(run.control(Continue));
+        run.advance_at(third);
+        run.advance_at(third);
+        assert_eq!(run.summary(), "3/3 succeeded · Log: release");
+    }
+
+    #[test]
+    fn signal_exhaustion_is_terminal_and_propagates_without_a_transfer() {
+        let mut run = start(
+            "main",
+            [("Signal", None), ("Log", None)],
+            &[(1, 0, 2)],
+            &[],
+            false,
+        );
+        let first = Instant::now();
+        let second = first + Duration::from_secs(1);
+        let third = second + Duration::from_secs(2);
+        run.advance_at(first);
+        run.advance_at(second);
+        run.advance_at(second);
+        run.advance_at(third - Duration::from_millis(1));
+        assert!(run.workers.pending.is_empty());
+        assert!(run.awaiting_signal());
+        run.advance_at(third);
+        run.advance_at(third);
+        assert_eq!(run.phase(), RunPhase::Finished);
+        assert!(!run.transferring(EdgeId(1)));
+        assert!(!run.control(Signal));
+        assert_eq!(
+            transitions(&run),
+            [
+                (0, 1, Retrying),
+                (1, 1, Retrying),
+                (2, 1, Failed),
+                (2, 2, Failed)
+            ]
+        );
+        assert!(run.events()[0].detail.contains("retry in 1 s"));
+        assert!(run.events()[1].detail.contains("retry in 2 s"));
+        assert!(run.events()[2].detail.contains("retries exhausted"));
+        assert_eq!(run.events()[3].detail, "upstream failed");
+        assert_eq!(run.summary(), "0/2 succeeded · 2 failed: retries exhausted");
+    }
+
+    #[test]
+    fn stop_retires_computing_waiting_and_paused_runs_even_if_results_arrive_late() {
+        let cards = [("Signal", None), ("Log", None)];
+        let wires = [(1, 0, 2)];
+        let mut computing = start("old", cards.clone(), &wires, &[], false);
+        assert!(computing.control(Signal));
+        let mut waiting = start("main", cards.clone(), &wires, &[], false);
+        waiting.advance();
+        assert_eq!(waiting.status(NodeId(1)), Retrying);
+        let paused = start("main", cards.clone(), &wires, &[1], false);
+        assert_eq!(paused.phase(), RunPhase::Paused);
+        for mut run in [computing, waiting, paused] {
+            run.stop();
+            assert!(run.workers.cancelled);
+            assert_eq!(run.phase(), RunPhase::Finished);
+            assert_eq!(run.status(NodeId(1)), Cancelled);
+            assert_eq!(run.status(NodeId(2)), Cancelled);
+            assert!(!run.awaiting_signal());
+            assert!(!run.control(Continue));
+            let log = run.events().to_vec();
+            let pending = run.workers.pending.len();
+            run.advance_at(Instant::now() + Duration::from_secs(10));
+            run.stop();
+            assert_eq!(run.events(), log);
+            assert_eq!(run.workers.pending.len(), pending);
+            assert!(!run.transferring(EdgeId(1)));
+        }
+        let fresh = run("new", cards, &wires);
+        assert!(fresh.awaiting_signal());
+        assert_eq!(fresh.status(NodeId(1)), Retrying);
+    }
+
+    #[test]
+    fn signal_can_be_sent_before_dispatch_or_while_paused_in_backoff() {
+        let mut run = start("main", [("Signal", None)], &[], &[1], false);
+        assert!(run.control(Signal));
+        assert!(run.control(Continue));
+        run.advance();
+        run.advance();
+        assert_eq!(run.summary(), "1/1 succeeded");
+
+        let mut run = start("main", [("Signal", None)], &[], &[], false);
+        let first = Instant::now();
+        run.advance_at(first);
+        assert!(run.control(Pause));
+        assert_eq!(run.status(NodeId(1)), Paused);
+        assert!(run.summary().starts_with("Paused · Signal #1 · "));
+        let due = first + Duration::from_secs(1);
+        run.advance_at(due);
+        assert!(run.workers.pending.is_empty());
+        assert!(run.control(Signal));
+        assert!(run.control(Continue));
+        run.advance_at(due);
+        run.advance_at(due);
+        run.advance_at(due);
+        assert_eq!(run.summary(), "1/1 succeeded");
     }
 
     #[test]

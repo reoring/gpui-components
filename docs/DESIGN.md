@@ -1571,7 +1571,7 @@ keys inside the terminal, and a binding the Kit adds later would take a key from
 Goal: an application can put a real Kit input inside a node, connect one of its outputs to
 another node, and accept or refuse that edit. Moving or zooming the view must not change what
 the graph means. The reference is [xyflow/system at a50bf03](https://github.com/xyflow/xyflow/tree/a50bf035631cc993177a5d93745363433bba71ab/packages/system/src)
-(`@xyflow/system` 1.0.2), not a browser running React Flow. Verified increments: §26.7, §26.9, §26.11, §26.13, §26.15, §26.17 and §26.19.
+(`@xyflow/system` 1.0.2), not a browser running React Flow. Verified increments: §26.7, §26.9, §26.11, §26.13, §26.15, §26.17, §26.19 and §26.21.
 
 ### 26.1 Domain and ownership
 
@@ -2106,3 +2106,36 @@ the generic `ExecutionEngine` port independent of the example and the executor.
   Prove overlap with a deterministic barrier or executor, not a stopwatch. Exercise
   single stepping, breakpoints before work, both retries, a permanent failure, stale
   result isolation, and stop while computing, waiting, paused and transferring.
+
+### 26.21 As built: background jobs and debugging
+
+Select an executable card or relay and press **F9**, or use its inspector or context
+menu. **Run** pauses before dispatching a marked node. A skipped node does not stop a
+run. **Pause** drains the current batch. **Step** (F10) from idle or paused executes one
+ready node, including its retry policy. **Continue** resumes at the indicated node;
+**Stop** cancels the run. Ctrl/Cmd+Enter toggles Run/Stop, not Continue. Shortcuts apply
+when the canvas has focus. Marks survive ordinary edits, not deletion, Reset or Load.
+
+Add **Signal** and connect it to Log. Run and click **Send signal** on the card or in
+the footer during backoff. The next attempt delivers the run's branch text. Without
+a signal, the log shows two waits (1 s and 2 s) and failure on attempt 3. The latch is
+shared within one run and clears on restart. Branch syntax errors are not retried.
+
+The local engine owns four GPUI background task slots per run. It polls handles without
+blocking and publishes batch results in dispatch order. A waiting retry occupies no slot.
+The 800 ms presentation interval starts after computation. The current host requests
+frames while computing (including backoff) and transferring, not while paused or finished.
+Cancellation discards results; it cannot preempt a computation already executing in a
+worker. `RunSession::control` checks both revisions. Engines without debug controls keep
+the previous host-paced protocol.
+
+- `scripts/cargo.sh test -p gc-flow` with and without default features: 64 library tests
+  and 5 custom-engine tests in each configuration. `scripts/cargo.sh test -p gc-flow
+  --example flow`: 33 tests. Native build and rustfmt check passed. Controlled dispatch
+  exercised four outstanding jobs, reverse completion, cancellation and late results;
+  injected time covered both retry deadlines. This is not a throughput measurement.
+- Linux/Xvfb: three independent wires moved in the same frames, while successive F10
+  presses completed one and then two of six nodes. Verified pre-dispatch marks, skipped
+  marks, live toggles, Pause/Continue, stop during pause and retry, no persisted marks,
+  and invalidation on input change. Signal recovered on attempts 2 and 3 in separate runs
+  and exhausted without a signal. No macOS, native Wayland or HiDPI verification.

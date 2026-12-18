@@ -91,7 +91,12 @@ impl Example {
         let sections: [(&str, &[Operation]); 3] = [
             (
                 "Sources",
-                &[Operation::Branch, Operation::Text, Operation::Number, Operation::Signal],
+                &[
+                    Operation::Branch,
+                    Operation::Text,
+                    Operation::Number,
+                    Operation::Signal,
+                ],
             ),
             ("Transform", &[Operation::Length, Operation::Relay]),
             ("Outputs", &[Operation::Log, Operation::Meter]),

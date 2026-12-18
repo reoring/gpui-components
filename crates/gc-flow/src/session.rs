@@ -1,8 +1,15 @@
-use crate::{ExecutionEngine, ExecutionRun, Flow, Revision};
+use crate::{DebugCommand, ExecutionEngine, ExecutionRun, Flow, Revision, RunPhase};
 
 /// One host-driven run, bound to a document and a host input revision.
 /// Bump the input revision whenever a draft or other execution input changes.
 /// Replacing or dropping the session stops any live work.
+///
+/// The host owns scheduling. Inspect [`ExecutionRun::phase`] through [`Self::current`]
+/// after starting, advancing or sending a command. Poll [`Self::advance`] without
+/// blocking while [`RunPhase::Computing`]. On entry to [`RunPhase::Transferring`],
+/// start the host's presentation interval and advance once when it expires. This
+/// is also the default pacing for engines that only implement [`ExecutionRun::active`]
+/// to indicate progress. Paused and finished runs need no scheduled frames.
 #[derive(Default)]
 pub struct RunSession {
     started: Option<StartedRun>,
@@ -42,10 +49,34 @@ impl RunSession {
         }
     }
 
-    /// Reconcile first, then advance a live run by one logical step.
+    /// Send a command to the matching live run, including a paused run.
+    ///
+    /// Pass the host's current revisions. A mismatch stops and discards the stale
+    /// run before any command can reach it. Returns `false` if there is no live
+    /// run or the engine rejects the command. Acceptance need not change the
+    /// phase immediately: a pause can take effect after the current work drains.
+    pub fn control(
+        &mut self,
+        revision: Revision,
+        input_revision: u64,
+        command: DebugCommand,
+    ) -> bool {
+        self.reconcile(revision, input_revision);
+        self.active()
+            .is_some_and(|started| started.run.control(command))
+    }
+
+    /// Reconcile first, then poll computation or complete a host-paced transfer.
+    /// A paused run remains live for [`Self::control`] and [`Self::stop`], but
+    /// neither it nor a finished run receives an advance.
     pub fn advance(&mut self, revision: Revision, input_revision: u64) {
         self.reconcile(revision, input_revision);
-        if let Some(started) = self.active() {
+        if let Some(started) = &mut self.started
+            && matches!(
+                started.run.phase(),
+                RunPhase::Computing | RunPhase::Transferring
+            )
+        {
             started.run.advance();
         }
     }

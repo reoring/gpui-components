@@ -89,7 +89,11 @@ pub enum DebugCommand {
 pub trait ExecutionRun {
     /// Synchronous engines are host-paced unless they expose a compute phase.
     fn phase(&self) -> RunPhase {
-        if self.active() { RunPhase::Transferring } else { RunPhase::Finished }
+        if self.active() {
+            RunPhase::Transferring
+        } else {
+            RunPhase::Finished
+        }
     }
     /// Return false for an unsupported command or an invalid transition.
     fn control(&mut self, _: DebugCommand) -> bool {

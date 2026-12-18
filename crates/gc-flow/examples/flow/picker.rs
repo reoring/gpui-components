@@ -23,7 +23,9 @@ pub struct Picker {
     wire: Option<Wire>,
     input: Entity<InputState>,
     choices: Vec<Choice>,
+    unfiltered_rows: usize,
     selected: usize,
+    scroll: ScrollHandle,
 }
 
 impl Picker {
@@ -33,12 +35,19 @@ impl Picker {
 
     fn filter(&mut self, flow: &Document, query: &str) {
         self.selected = 0;
+        self.scroll.scroll_to_item(0);
         self.choices.clear();
-        for spec in matching_specs(query) {
-            if let Some(wire) = self.wire {
-                let Some(fixed) = flow.handle(wire.fixed) else {
-                    continue;
+        let fixed = match self.wire {
+            Some(wire) => {
+                let Some(port) = flow.handle(wire.fixed) else {
+                    return;
                 };
+                Some(port)
+            }
+            None => None,
+        };
+        for spec in matching_specs(query) {
+            if let Some(fixed) = fixed {
                 for (ix, port) in spec.ports.iter().enumerate() {
                     if port.role != fixed.role && fixed.socket.accepts(port.socket) {
                         self.choices.push(Choice {
@@ -84,9 +93,12 @@ impl Example {
             wire,
             input,
             choices: Vec::new(),
+            unfiltered_rows: 0,
             selected: 0,
+            scroll: ScrollHandle::new(),
         };
         picker.filter(&self.flow, "");
+        picker.unfiltered_rows = picker.choices.len().max(1);
         self.picker = Some(picker);
         cx.notify();
     }
@@ -108,8 +120,11 @@ impl Example {
                 let ix = picker.selected;
                 self.choose(ix, window, cx);
             }
-            "down" if len > 0 => picker.selected = (picker.selected + 1) % len,
-            "up" if len > 0 => picker.selected = (picker.selected + len - 1) % len,
+            "down" | "up" if len > 0 => {
+                let step = if key == "down" { 1 } else { len - 1 };
+                picker.selected = (picker.selected + step) % len;
+                picker.scroll.scroll_to_item(picker.selected);
+            }
             _ => return,
         }
         cx.stop_propagation();
@@ -227,8 +242,10 @@ impl Example {
             None => point.x,
         };
         let x = left.clamp(0., (pane.x - width).max(0.));
-        // Reserve the unfiltered height so the field stays put while typing.
-        let height = 88. + 36. * CATALOG.len() as f32;
+        // A wire offers one row per compatible port, not one per spec. Keep the
+        // field still while filtering, and scroll only the rows in short panes.
+        let header = 88.;
+        let height = header + 36. * picker.unfiltered_rows as f32;
         let y = point.y.clamp(0., (pane.y - height).max(0.));
         let heading = if let Some(fixed) = picker.wire.and_then(|w| self.flow.handle(w.fixed)) {
             format!(
@@ -243,7 +260,7 @@ impl Example {
         } else {
             "Add node".to_string()
         };
-        let mut menu = v_flex()
+        let menu = v_flex()
             .absolute()
             .left(px(x))
             .top(px(y))
@@ -270,8 +287,14 @@ impl Example {
                     .child(heading),
             )
             .child(Input::new(&picker.input).small().aria_label("Find a node"));
+        let mut rows = v_flex()
+            .id("gc-flow-picker-rows")
+            .max_h(px((pane.y - header).max(32.)))
+            .gap_1()
+            .overflow_y_scroll()
+            .track_scroll(&picker.scroll);
         if picker.choices.is_empty() {
-            menu = menu.child(
+            rows = rows.child(
                 div()
                     .p_2()
                     .text_sm()
@@ -287,9 +310,10 @@ impl Example {
                 .map_or_else(|| type_name(port.socket), |index| spec.labels[index]);
             let muted = cx.theme().muted;
             let color = self.socket_color(port.socket, cx);
-            menu = menu.child(
+            rows = rows.child(
                 h_flex()
                     .id(("choice", ix))
+                    .flex_none()
                     .h(px(32.))
                     .items_center()
                     .gap_2()
@@ -324,6 +348,6 @@ impl Example {
                     cx.stop_propagation();
                 }),
             )
-            .child(menu)
+            .child(menu.child(rows))
     }
 }

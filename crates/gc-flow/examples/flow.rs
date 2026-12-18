@@ -2,6 +2,7 @@
 //! Save and Load use the given file or `flow.json` in the current directory.
 //! Drag a socket onto the grid to create and wire a matching node in one edit.
 //! Drag a library card onto the grid, then Run or press Ctrl/Cmd+Enter to trace the flow.
+//! With canvas focus, F9 toggles the selected node's breakpoint and F10 steps one node.
 #![forbid(unsafe_code)]
 
 #[path = "flow/catalog.rs"]
@@ -27,14 +28,17 @@ mod run_log;
 #[path = "flow/storage.rs"]
 mod storage;
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 use catalog::{BRANCH, CATALOG, Draft, LOG, NUMBER, TEXT};
 use gc_flow::{
-    Attachment, Change, Connection, Edge, EdgeId, EdgeRouter, Edit, EditRequest, Endpoint, Flow,
-    FlowHost, FlowState, Fragment, Handle, History, MenuTarget, Node, NodeId, NodeRegistry,
-    NodeShape, NodeStatus, Press, Revision, Role, Route, Socket, Vec2, Viewport, Wire,
-    flow_element,
+    Attachment, Change, Connection, DebugCommand, Edge, EdgeId, EdgeRouter, Edit, EditRequest,
+    Endpoint, Flow, FlowHost, FlowState, Fragment, Handle, History, MenuTarget, Node, NodeId,
+    NodeRegistry, NodeShape, NodeStatus, Press, Revision, Role, Route, RunPhase, Socket, Vec2,
+    Viewport, Wire, flow_element,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
@@ -48,7 +52,7 @@ use picker::Picker;
 
 const TITLE: &str = "Flow — Branch & Log";
 const HISTORY_LIMIT: usize = 100;
-const FRONTIER_DURATION: Duration = Duration::from_millis(800);
+const TRANSFER_DURATION: Duration = Duration::from_millis(800);
 /// Includes the gutter between the pane and the inspector.
 const RAIL_WIDTH: f32 = 292.;
 type Document = Flow<Option<Draft>, ()>;
@@ -75,9 +79,11 @@ fn document(window: &mut Window, cx: &mut Context<Example>) -> Document {
     Flow::try_new(vec![branch, log], vec![yes]).expect("valid sample flow")
 }
 
+#[derive(Default)]
 struct RunClock {
-    started: Instant,
+    transfer_started: Option<Instant>,
     progress: f32,
+    pausing: bool,
     summary: Option<SharedString>,
 }
 
@@ -109,6 +115,7 @@ struct Example {
     engine: Box<dyn for<'a> gc_flow::ExecutionEngine<Option<Draft>, (), execution::Inputs<'a>>>,
     session: gc_flow::RunSession,
     clock: RunClock,
+    breakpoints: HashSet<NodeId>,
     zoom_label: CachedLabel<f32>,
     counts_label: CachedLabel<(usize, usize)>,
     paste_count: u32,
@@ -154,12 +161,16 @@ impl FlowHost for Example {
     ) {
         self.show_menu(target, world, window, cx);
     }
+    fn has_breakpoint(&self, id: NodeId) -> bool {
+        self.breakpoints.contains(&id)
+    }
     fn node_status(&self, id: NodeId) -> NodeStatus {
         self.trace().map_or(NodeStatus::Idle, |run| run.status(id))
     }
     fn wire_progress(&self, id: EdgeId) -> Option<f32> {
         let run = self.trace()?;
-        (run.active() && run.transferring(id)).then_some(self.clock.progress)
+        (run.phase() == RunPhase::Transferring && run.transferring(id))
+            .then_some(self.clock.progress)
     }
     fn pending_wire(&self) -> Option<(Wire, Vec2)> {
         self.picker.as_ref()?.pending_wire(self.flow.revision())
@@ -219,7 +230,7 @@ impl FlowHost for Example {
                 if edge.is_some() {
                     self.next_id += 1;
                 }
-                self.state.reconcile(&self.flow);
+                self.reconcile_edit();
                 status
             }
             Err(error) => format!("Declined: {error:?}").into(),
@@ -241,7 +252,7 @@ fn status_color(status: NodeStatus, cx: &App) -> Hsla {
         NodeStatus::Running => cx.theme().info,
         NodeStatus::Succeeded => cx.theme().success,
         NodeStatus::Failed => cx.theme().danger,
-        NodeStatus::Cancelled => cx.theme().warning,
+        NodeStatus::Paused | NodeStatus::Retrying | NodeStatus::Cancelled => cx.theme().warning,
     }
 }
 
@@ -255,7 +266,13 @@ fn pane_size(window: &Window) -> Vec2 {
 
 #[derive(Clone, Copy)]
 enum Action {
-    ToggleRun,
+    Run,
+    Stop,
+    Pause,
+    Continue,
+    Step,
+    Breakpoint(NodeId),
+    Signal,
     Add,
     Fold(NodeId),
     Layout,
@@ -290,64 +307,107 @@ impl Example {
         self.close_picker(window, cx);
     }
 
+    fn reconcile_edit(&mut self) {
+        self.state.reconcile(&self.flow);
+        self.breakpoints.retain(|&id| self.flow.node(id).is_some());
+        self.session
+            .reconcile(self.flow.revision(), self.draft_revision);
+    }
+
+    fn replace_document(&mut self, flow: Document, next_id: u64) {
+        self.flow = flow;
+        self.next_id = next_id;
+        self.paste_count = 0;
+        self.history = History::new(HISTORY_LIMIT);
+        self.state = FlowState::default();
+        self.breakpoints.clear();
+        self.session
+            .reconcile(self.flow.revision(), self.draft_revision);
+    }
+
+    fn breakpoint_target(&self) -> Option<NodeId> {
+        let selection = self.state.selection();
+        if selection.len() != 1 {
+            return None;
+        }
+        let &id = selection.iter().next()?;
+        (!self.disabled(Action::Breakpoint(id))).then_some(id)
+    }
+
     fn trace(&self) -> Option<&dyn gc_flow::ExecutionRun> {
         self.session
             .current(self.flow.revision(), self.draft_revision)
     }
 
-    fn refresh_summary(&mut self) {
+    fn run_phase(&self) -> RunPhase {
+        self.trace().map_or(RunPhase::Finished, |run| run.phase())
+    }
+
+    fn signal_pending(&self) -> bool {
+        self.trace().is_some_and(|run| run.awaiting_signal())
+    }
+
+    fn start_run(&mut self, step: bool, cx: &App) {
+        self.session.start(
+            self.engine.as_ref(),
+            &self.flow,
+            &execution::Inputs {
+                cx,
+                branch: &self.branch,
+                breakpoints: &self.breakpoints,
+                step,
+            },
+            self.draft_revision,
+        );
+        self.clock = RunClock {
+            pausing: step,
+            ..Default::default()
+        };
+    }
+
+    fn control(&mut self, command: DebugCommand) {
+        if self
+            .session
+            .control(self.flow.revision(), self.draft_revision, command)
+            && matches!(command, DebugCommand::Pause | DebugCommand::Step)
+        {
+            self.clock.pausing = true;
+        }
+    }
+
+    fn update_run(&mut self, window: &Window) -> RunPhase {
+        let revision = self.flow.revision();
+        self.session.reconcile(revision, self.draft_revision);
+        let mut phase = self.run_phase();
+        let advance = match phase {
+            RunPhase::Computing => true,
+            RunPhase::Transferring => {
+                // A synchronous engine can already be transferring when it starts.
+                let now = Instant::now();
+                let elapsed = now - *self.clock.transfer_started.get_or_insert(now);
+                self.clock.progress = elapsed.div_duration_f32(TRANSFER_DURATION);
+                elapsed >= TRANSFER_DURATION
+            }
+            RunPhase::Paused | RunPhase::Finished => false,
+        };
+        if advance {
+            self.session.advance(revision, self.draft_revision);
+            phase = self.run_phase();
+            // Each new transfer gets its own full interval, even after a delayed frame.
+            self.clock.transfer_started = (phase == RunPhase::Transferring).then(Instant::now);
+            self.clock.progress = 0.;
+        }
         let summary = self.trace().map(|run| run.summary());
         if self.clock.summary.as_deref() != summary {
             self.clock.summary = summary.map(|text| text.to_owned().into());
         }
-    }
-
-    fn toggle_run(&mut self, cx: &App) {
-        if self.trace().is_some_and(|run| run.active()) {
-            self.session.stop();
+        if matches!(phase, RunPhase::Computing | RunPhase::Transferring) {
+            window.request_animation_frame();
         } else {
-            self.session.start(
-                self.engine.as_ref(),
-                &self.flow,
-                &execution::Inputs {
-                    cx,
-                    branch: &self.branch,
-                },
-                self.draft_revision,
-            );
-            self.clock.started = Instant::now();
-            self.clock.progress = 0.;
+            self.clock.transfer_started = None;
+            self.clock.pausing = false;
         }
-        self.refresh_summary();
-    }
-
-    fn update_run(&mut self, window: &Window) -> bool {
-        let revision = self.flow.revision();
-        self.session.reconcile(revision, self.draft_revision);
-        let Some(run) = self.trace() else {
-            self.clock.summary = None;
-            return false;
-        };
-        if !run.active() {
-            return false;
-        }
-        // Sample once for every wire. Even after a delayed frame, show the next
-        // frontier for its own interval rather than skipping over it.
-        let now = Instant::now();
-        let elapsed = now - self.clock.started;
-        if elapsed >= FRONTIER_DURATION {
-            self.session.advance(revision, self.draft_revision);
-            self.clock.started = now;
-            self.clock.progress = 0.;
-            self.refresh_summary();
-            if !self.trace().is_some_and(|run| run.active()) {
-                return false;
-            }
-        } else {
-            self.clock.progress = elapsed.div_duration_f32(FRONTIER_DURATION);
-        }
-        window.request_animation_frame();
-        true
+        phase
     }
 
     fn run(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
@@ -368,7 +428,22 @@ impl Example {
             return;
         }
         match action {
-            Action::ToggleRun => self.toggle_run(cx),
+            Action::Run => self.start_run(false, cx),
+            Action::Stop => self.session.stop(),
+            Action::Pause => self.control(DebugCommand::Pause),
+            Action::Continue => self.control(DebugCommand::Continue),
+            Action::Step if self.run_phase() == RunPhase::Paused => {
+                self.control(DebugCommand::Step)
+            }
+            Action::Step => self.start_run(true, cx),
+            Action::Signal => self.control(DebugCommand::Signal),
+            Action::Breakpoint(id) => {
+                let enabled = !self.breakpoints.remove(&id);
+                if enabled {
+                    self.breakpoints.insert(id);
+                }
+                self.control(DebugCommand::Breakpoint(id, enabled));
+            }
             Action::Fold(node) => {
                 if let Some(card) = self.flow.node(node) {
                     let edit = Edit::Collapse {
@@ -421,7 +496,7 @@ impl Example {
                     self.history.redo(&mut self.flow)
                 };
                 if changed {
-                    self.state.reconcile(&self.flow);
+                    self.reconcile_edit();
                     self.status = if undo { "Undone" } else { "Redone" }.into();
                 }
             }
@@ -438,11 +513,7 @@ impl Example {
                 .into();
             }
             Action::Reset => {
-                self.flow = document(window, cx);
-                self.next_id = 3;
-                self.paste_count = 0;
-                self.history = History::new(HISTORY_LIMIT);
-                self.state = FlowState::default();
+                self.replace_document(document(window, cx), 3);
                 self.locked = false;
                 self.status = "Ready".into();
             }
@@ -473,8 +544,24 @@ impl Example {
             return;
         }
         let mods = event.keystroke.modifiers;
+        // Fn may be required to produce a function key on a laptop.
+        let debug_key =
+            !event.is_held && !(mods.control || mods.platform || mods.alt || mods.shift);
         let action = match key {
-            "enter" if (mods.control || mods.platform) && !event.is_held => Action::ToggleRun,
+            "enter" if (mods.control || mods.platform) && !event.is_held => {
+                if self.run_phase() == RunPhase::Finished {
+                    Action::Run
+                } else {
+                    Action::Stop
+                }
+            }
+            "f9" if debug_key => {
+                let Some(id) = self.breakpoint_target() else {
+                    return;
+                };
+                Action::Breakpoint(id)
+            }
+            "f10" if debug_key => Action::Step,
             "delete" | "backspace" => Action::Remove,
             "z" if mods.control || mods.platform => {
                 if mods.shift {
@@ -512,6 +599,24 @@ impl Example {
 impl Example {
     fn disabled(&self, action: Action) -> bool {
         match action {
+            Action::Run | Action::Step => matches!(
+                self.run_phase(),
+                RunPhase::Computing | RunPhase::Transferring
+            ),
+            Action::Stop => self.run_phase() == RunPhase::Finished,
+            Action::Pause => {
+                self.clock.pausing
+                    || !matches!(
+                        self.run_phase(),
+                        RunPhase::Computing | RunPhase::Transferring
+                    )
+            }
+            Action::Continue => self.run_phase() != RunPhase::Paused,
+            Action::Breakpoint(id) => self
+                .flow
+                .node(id)
+                .is_none_or(|node| node.shape == NodeShape::Group),
+            Action::Signal => !self.signal_pending(),
             Action::Undo => !self.history.can_undo(),
             Action::Redo => !self.history.can_redo(),
             Action::Remove => {
@@ -537,6 +642,65 @@ impl Example {
         }
     }
 
+    fn debug_button(&self, label: &'static str, action: Action, cx: &mut Context<Self>) -> Button {
+        let base = (self.flow.revision(), self.draft_revision);
+        Button::new(label)
+            .small()
+            .label(label)
+            .disabled(self.disabled(action))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if base == (this.flow.revision(), this.draft_revision) {
+                    this.run(action, window, cx);
+                }
+            }))
+    }
+
+    fn run_controls(&self, phase: RunPhase, cx: &mut Context<Self>) -> Div {
+        let paused = phase == RunPhase::Paused;
+        let run = if phase == RunPhase::Finished {
+            self.debug_button("Run", Action::Run, cx).primary()
+        } else {
+            self.debug_button("Stop", Action::Stop, cx).danger()
+        };
+        let pause = if paused {
+            self.debug_button("Continue", Action::Continue, cx)
+                .primary()
+                .tooltip("Resume from the paused node")
+        } else {
+            let label = if self.clock.pausing {
+                "Pausing…"
+            } else {
+                "Pause"
+            };
+            self.debug_button(label, Action::Pause, cx)
+                .tooltip("Pause after the current batch")
+        };
+        h_flex()
+            .flex_shrink_0()
+            .gap_1()
+            .child(
+                run.w(px(60.))
+                    .tooltip("Run or stop the flow (Ctrl/Cmd+Enter)"),
+            )
+            .child(pause.w(px(94.)))
+            .child(
+                self.debug_button("Step  F10", Action::Step, cx)
+                    .tooltip("Execute one ready node (F10)"),
+            )
+            .when(self.signal_pending(), |row| {
+                row.child(
+                    self.debug_button("Send signal", Action::Signal, cx)
+                        .tooltip("Release Signal nodes for this run"),
+                )
+            })
+            .when(paused, |row| {
+                row.child(
+                    self.debug_button("Run", Action::Run, cx)
+                        .tooltip("Restart the flow from the beginning"),
+                )
+            })
+    }
+
     fn tools(&self, items: &[(&'static str, Action)], cx: &mut Context<Self>) -> Div {
         let mut row = h_flex().gap_1().flex_shrink_0();
         for &(label, action) in items {
@@ -560,17 +724,23 @@ impl Example {
 
 impl Render for Example {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let running = self.update_run(window);
-        let run_button = Button::new("toggle-run")
+        let phase = self.update_run(window);
+        let run_controls = self.run_controls(phase, cx);
+        let target = self.breakpoint_target();
+        let revision = self.flow.revision();
+        let breakpoint = Button::new("toggle-breakpoint")
             .small()
-            .when_else(
-                running,
-                |button| button.danger().label("Stop"),
-                |button| button.primary().label("Run"),
-            )
-            .tooltip("Run or stop the flow (Ctrl/Cmd+Enter)")
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.run(Action::ToggleRun, window, cx)
+            .label("Breakpoint  F9")
+            .tooltip("Toggle a breakpoint on the selected node (F9)")
+            .disabled(target.is_none())
+            .selected(target.is_some_and(|id| self.has_breakpoint(id)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if let Some(id) = target
+                    && revision == this.flow.revision()
+                    && target == this.breakpoint_target()
+                {
+                    this.run(Action::Breakpoint(id), window, cx);
+                }
             }));
         let actions = self.tools(
             &[
@@ -629,6 +799,7 @@ impl Render for Example {
                     ),
             )
             .child(actions)
+            .child(breakpoint)
             .child(div().flex_1())
             .child(files);
         let pane = flow_element(self, window, cx);
@@ -706,7 +877,7 @@ impl Render for Example {
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(routes)
-                    .child(run_button)
+                    .child(run_controls)
                     .child(
                         v_flex()
                             .flex_1()
@@ -789,11 +960,8 @@ fn main() {
                 Example {
                     registry,
                     route: Route::Bezier,
-                    clock: RunClock {
-                        started: Instant::now(),
-                        progress: 0.,
-                        summary: None,
-                    },
+                    clock: RunClock::default(),
+                    breakpoints: HashSet::new(),
                     zoom_label: CachedLabel::default(),
                     counts_label: CachedLabel::default(),
                     flow: document(window, cx),

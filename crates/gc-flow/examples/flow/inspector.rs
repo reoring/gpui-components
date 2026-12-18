@@ -225,6 +225,17 @@ impl Example {
                 .child(field("Children", count.to_string(), cx))
                 .child(children);
         }
+        let marked = self.has_breakpoint(id);
+        details = details.child(
+            Button::new(("inspect-breakpoint", id.0))
+                .xsmall()
+                .selected(marked)
+                .label(menu::breakpoint_label(marked))
+                .disabled(self.menu.is_some() || self.picker.is_some())
+                .on_click(cx.listener(move |host, _: &ClickEvent, window, cx| {
+                    host.run(Action::Breakpoint(id), window, cx);
+                })),
+        );
         if let Some(draft) = &node.data {
             if let Some(text) = draft.text(cx) {
                 if node.kind == BRANCH.name {
@@ -240,6 +251,14 @@ impl Example {
             } else if let Some(value) = draft.number(cx) {
                 details = details.child(field("Output", value.to_string(), cx));
             }
+        } else if node.kind == catalog::SIGNAL.name {
+            let output = Endpoint {
+                node: id,
+                role: Role::Source,
+                key: 0,
+            };
+            let value = self.text_at(output, cx).unwrap_or_else(Into::into);
+            details = details.child(field("Output", value, cx));
         } else {
             details = details.child(field("Input", self.input_preview(id, cx), cx));
         }

@@ -279,11 +279,7 @@ impl Example {
         let restored = hydrate(graph, window, cx);
         let flow = Flow::try_new(restored.nodes, restored.edges)
             .map_err(|err| format!("Invalid document: {err:?}"))?;
-        self.flow = flow;
-        self.next_id = next;
-        self.history = History::new(HISTORY_LIMIT);
-        self.paste_count = 0;
-        self.state = FlowState::default();
+        self.replace_document(flow, next);
         self.state.zoom_at(Vec2::ZERO, viewport.zoom);
         self.state.pan_by(viewport.translation);
         self.route = viewport.route;

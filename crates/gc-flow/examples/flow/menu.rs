@@ -1,6 +1,14 @@
 use super::*;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 
+pub(super) fn breakpoint_label(marked: bool) -> &'static str {
+    if marked {
+        "Remove breakpoint"
+    } else {
+        "Add breakpoint"
+    }
+}
+
 pub(super) struct OpenMenu {
     position: Point<Pixels>,
     popup: Entity<PopupMenu>,
@@ -84,7 +92,8 @@ impl Example {
                     .item(item("Disconnect", Action::Remove)),
                 MenuTarget::Node(id) => {
                     let mut menu = menu;
-                    if let Some(node) = self.flow.node(id).filter(|n| n.shape == NodeShape::Card) {
+                    let node = self.flow.node(id);
+                    if let Some(node) = node.filter(|n| n.shape == NodeShape::Card) {
                         menu = menu.item(item(
                             if node.collapsed { "Expand" } else { "Collapse" },
                             Action::Fold(id),
@@ -96,19 +105,27 @@ impl Example {
                     } else if multiple {
                         menu = menu.item(item("Group selection", Action::Group));
                     }
-                    menu.item(item(
-                        if multiple { "Copy selection" } else { "Copy" },
-                        Action::Copy,
-                    ))
-                    .separator()
-                    .item(item(
-                        if multiple {
-                            "Delete selection"
-                        } else {
-                            "Delete"
-                        },
-                        Action::Remove,
-                    ))
+                    menu = menu
+                        .item(item(
+                            if multiple { "Copy selection" } else { "Copy" },
+                            Action::Copy,
+                        ))
+                        .separator()
+                        .item(item(
+                            if multiple {
+                                "Delete selection"
+                            } else {
+                                "Delete"
+                            },
+                            Action::Remove,
+                        ));
+                    if node.is_some_and(|n| n.shape != NodeShape::Group) {
+                        menu = menu.separator().item(item(
+                            breakpoint_label(self.has_breakpoint(id)),
+                            Action::Breakpoint(id),
+                        ));
+                    }
+                    menu
                 }
             }
         });
