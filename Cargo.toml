@@ -22,7 +22,6 @@ gc-gallery = { path = "crates/gc-gallery" }
 gc-templates = { path = "crates/gc-templates" }
 gc-terminal = { path = "crates/gc-terminal" }
 gc-diagram-model = { path = "crates/gc-diagram-model", default-features = false }
-gc-flow = { path = "crates/gc-flow", default-features = false }
 gc-diagram = { path = "crates/gc-diagram", default-features = false }
 gc-syntax = { path = "crates/gc-syntax" }
 gc-render = { path = "crates/gc-render" }
@@ -30,6 +29,7 @@ gc-themes = { path = "crates/gc-themes" }
 gc-viewer = { path = "crates/gc-viewer" }
 
 # third party
+gpui-flow = { git = "https://github.com/reoring/gpui-flow.git", rev = "92337a2ebcad66e37442dd585ef18ed93b5a3131" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 clap = { version = "4", features = ["derive"] }

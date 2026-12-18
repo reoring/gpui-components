@@ -64,6 +64,7 @@ pub mod file_tree_filtered;
 pub mod find_bar;
 pub mod find_bar_empty;
 pub mod find_bar_searching;
+pub mod flow;
 pub mod form_controls;
 pub mod form_dialog;
 pub mod form_fields;
