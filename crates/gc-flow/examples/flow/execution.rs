@@ -23,6 +23,7 @@ pub(super) struct Inputs<'a> {
     pub cx: &'a App,
     pub branch: &'a str,
     pub breakpoints: &'a HashSet<NodeId>,
+    pub scope: Option<&'a gc_flow::Subflow>,
     pub step: bool,
 }
 

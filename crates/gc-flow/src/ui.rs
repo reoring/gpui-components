@@ -59,6 +59,11 @@ pub trait FlowHost: Sized + 'static {
     fn registry(&self) -> &NodeRegistry<Self>;
     /// The route of a committed edge, or of a connection preview when `edge` is `None`.
     fn router(&self, edge: Option<&Edge<Self::E>>) -> &dyn EdgeRouter;
+    /// Optional accepted world geometry, valid only for the current document and routes.
+    /// Return `None` during a geometry preview or if the routing policy changed.
+    fn scene(&self) -> Option<&crate::Scene> {
+        None
+    }
     /// Taken by presses on the background, wires, headers, handles, grips and overview, so
     /// keys such as Delete and Escape reach the host. Bodies keep their own focus.
     fn focus_handle(&self) -> &FocusHandle;

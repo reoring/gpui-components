@@ -996,6 +996,13 @@ impl FlowState {
         self.gesture.is_some()
     }
 
+    /// True only while the gesture can change the projected world geometry.
+    pub fn geometry_preview(&self) -> bool {
+        self.gesture.as_ref().is_some_and(|gesture| {
+            matches!(gesture.drag, Drag::Move { moving: true, .. } | Drag::Resize { .. })
+        })
+    }
+
     pub fn cancel(&mut self) {
         self.gesture = None;
     }

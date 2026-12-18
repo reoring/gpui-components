@@ -27,6 +27,10 @@ mod picker;
 mod run_log;
 #[path = "flow/storage.rs"]
 mod storage;
+#[path = "flow/timeline.rs"]
+mod timeline;
+#[path = "flow/subflows.rs"]
+mod subflows;
 
 use std::{
     collections::HashSet,
@@ -267,6 +271,9 @@ fn pane_size(window: &Window) -> Vec2 {
 #[derive(Clone, Copy)]
 enum Action {
     Run,
+    RunGroup(NodeId),
+    SaveGroup(NodeId),
+    InsertGroup(usize),
     Stop,
     Pause,
     Continue,

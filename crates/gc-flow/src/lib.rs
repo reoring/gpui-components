@@ -9,12 +9,15 @@ mod core;
 mod geometry;
 mod history;
 mod layout;
+mod scene;
+mod subflow;
 mod session;
 mod structure;
 mod transfer;
 pub use geometry::fit_transform;
 pub use history::History;
 pub use session::RunSession;
+pub use scene::Scene;
 
 #[cfg(feature = "ui")]
 mod registry;
@@ -58,6 +61,21 @@ pub struct RunEvent {
     pub node: NodeId,
     pub status: NodeStatus,
     pub detail: String,
+}
+
+/// A bounded, single-line observation. The execution value itself is never truncated.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Sample {
+    Text { text: String, chars: usize },
+    Number(f64),
+    Inactive,
+}
+
+/// An absent sample means nothing has been observed on that port.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NodePreview {
+    pub inputs: Vec<(u32, Sample)>,
+    pub outputs: Vec<(u32, Sample)>,
 }
 
 /// Application port. The returned run owns its snapshot and outlives the input borrow.
@@ -110,6 +128,10 @@ pub trait ExecutionRun {
     fn transferring(&self, id: EdgeId) -> bool;
     fn summary(&self) -> &str;
     fn events(&self) -> &[RunEvent];
+    /// Typed samples from this run, independent of editable node drafts.
+    fn preview(&self, _: NodeId) -> Option<&NodePreview> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -197,6 +219,20 @@ pub struct Edge<E> {
     pub id: EdgeId,
     pub connection: Connection,
     pub data: E,
+}
+
+/// A runnable group and the upstream producers required by its boundary inputs.
+#[derive(Clone, Debug)]
+pub struct Subflow {
+    pub group: NodeId,
+    /// Executable descendants, excluding group frames.
+    pub members: std::collections::HashSet<NodeId>,
+    /// Members plus transitive producers, excluding group frames.
+    pub required: std::collections::HashSet<NodeId>,
+    /// Edges crossing into the group, in document order.
+    pub inputs: Vec<EdgeId>,
+    /// Edges crossing out of the group, in document order.
+    pub outputs: Vec<EdgeId>,
 }
 
 /// Ordered document data. Contains no view or interaction state.

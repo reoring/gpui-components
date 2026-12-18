@@ -2139,3 +2139,33 @@ the previous host-paced protocol.
   marks, live toggles, Pause/Continue, stop during pause and retry, no persisted marks,
   and invalidation on input change. Signal recovered on attempts 2 and 3 in separate runs
   and exhausted without a signal. No macOS, native Wayland or HiDPI verification.
+
+### 26.22 Subflows, value inspection, run history and large scenes
+
+- A subflow is a group and its nested descendants, not a second document dialect.
+  **Run group** evaluates those nodes and the transitive producers needed for their
+  inputs, not unrelated nodes or consumers outside the boundary. Respect branch decisions,
+  relays, breakpoints and cancellation. Expose crossing input/output wires; internal
+  results remain inspectable even when a consumer is outside the scope. The library can
+  retain a reusable snapshot of a group. Instantiation creates a new editable group with
+  fresh IDs, internal wires and independent drafts in one history edit. External wires
+  never attach silently. Nested groups can be saved and run independently.
+- Distinguish draft preview from measured data. `ExecutionRun::preview` exposes typed,
+  bounded input and output samples by port, captured by the scheduler without parsing log
+  text. Queued, skipped, disconnected, failed and not-taken ports must not imply a value
+  was delivered. Use the same data in the inspector and historical runs.
+- Run history is not document undo. Keep a bounded in-memory timeline across runs, edits
+  and loads with immutable node labels, logical steps, outcomes, branch context, scope and
+  data samples. Navigation to a live node requires matching document identity; a reused ID
+  is insufficient. Browsing old records must not replace the live run, document or view.
+  Library templates, samples and timeline are session-only, not graph JSON.
+- The current `src/ui.rs` visits all nodes and reroutes all wires to paint and pick.
+  Cache accepted world frames and routed paths by graph revision and route, index their
+  bounds, and query only candidates in paint order. Keep crossing wires when both ends
+  are offscreen. Reuse geometry for pan, zoom and run-state changes. Fall back to live
+  geometry for a move or resize preview. Preserve the minimap's full extent while bounding
+  its primitive count on large graphs. Custom hosts opt into cached routing explicitly.
+- Verify nested scope and copy isolation, partial failure, active vs skipped data, history
+  eviction and old IDs, then compare indexed and exhaustive candidate membership, route
+  counts and elapsed time on the same synthetic scene. Report warm queries separately
+  from building the cache; do not call a CPU query time a frame time.
