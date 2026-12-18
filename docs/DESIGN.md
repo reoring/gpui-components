@@ -1571,7 +1571,7 @@ keys inside the terminal, and a binding the Kit adds later would take a key from
 Goal: an application can put a real Kit input inside a node, connect one of its outputs to
 another node, and accept or refuse that edit. Moving or zooming the view must not change what
 the graph means. The reference is [xyflow/system at a50bf03](https://github.com/xyflow/xyflow/tree/a50bf035631cc993177a5d93745363433bba71ab/packages/system/src)
-(`@xyflow/system` 1.0.2), not a browser running React Flow. Only the first proof is built (§26.7).
+(`@xyflow/system` 1.0.2), not a browser running React Flow. See §26.7 and §26.9 for verified scope.
 
 ### 26.1 Domain and ownership
 
@@ -1768,3 +1768,28 @@ sizes. A selection belongs to one view. Routes and the overview are projections,
   at construction. Missing kinds stay visible and connected. The host selects a route provider
   for each edge and handles edits. Exercise the five interactions in the existing inset pane
   at multiple zooms and recheck cancellation, rejection and native input from §26.7.
+
+### 26.9 As built: editor increment
+
+Run the same `flow` example as §26.7. Shift-click headers to toggle nodes, or Shift-drag on
+the grid to enclose them. Drag a selected header to move the group, a lower-right grip to
+resize one node, or the minimap to navigate. Fit centres the nodes. Delete removes selected
+nodes and their wires only when the flow has focus. Reset layout restores the sample.
+
+- `NodeRegistry` resolves the node's `kind` to a host renderer. Branch and Log are registered,
+  not built into the surface. `NodeView.frame` includes pending resize geometry. A missing
+  registration shows a diagnostic without changing the node or dropping its edges.
+- `Flow::apply` accepts a revision-bound move batch, resize, delete batch or connection.
+  `FlowState::reconcile` drops removed selections. Parent-relative positions, topological
+  resolution and subtree deletion are core behaviour, not yet an interactive grouping tool.
+- `FlowHost::router` selects an `EdgeRouter` for an edge or preview. The example switches all
+  edges together. `geometry.rs` computes world-space routes, conservative bounds, labels and
+  fit transforms. `smallvec` holds up to nine segments inline. `core.rs` still owns both the
+  document and reducer. No graph execution, history, edge picking or route cache is implied.
+- `scripts/cargo.sh test -p gc-flow` with and without `--no-default-features`: 17 passed in
+  each configuration. Example build and `rustfmt --check` passed. On the §26.7 Linux setup
+  the input, connection, rejection, Escape, group movement, resize and minimap drag worked
+  at 50%, 100% and 200%. A 38 × 32 logical pixel resize took a 232 × 170 node to 308 × 234,
+  270 × 202 and 251 × 186 world units respectively. Also verified reverse marquee, input
+  versus node deletion, four distinct painted paths, reverse drop, Fit and minimap click.
+  Not verified on macOS, native Wayland or HiDPI; no large-graph timing claim.

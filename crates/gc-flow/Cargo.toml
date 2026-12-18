@@ -13,6 +13,7 @@ ui = ["dep:gpui-kit"]
 [dependencies]
 gc-diagram-model.workspace = true
 gpui-kit = { workspace = true, optional = true }
+smallvec = { version = "1", features = ["const_generics"] }
 
 [[example]]
 name = "flow"

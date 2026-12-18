@@ -4,9 +4,12 @@ use std::{
 };
 
 use crate::{
-    Connection, Edge, EdgeId, Edit, EditRequest, Endpoint, HANDLE_RADIUS, Handle, Node, NodeId,
-    Press, Preview, Revision, Role, Vec2,
+    Connection, Edge, EdgeId, Edit, EditRequest, Endpoint, HANDLE_RADIUS, Handle, MiniMap, Node,
+    NodeId, Press, Preview, Rect, Revision, Role, Vec2, fit_transform,
 };
+
+const MIN_ZOOM: f32 = 0.5;
+const MAX_ZOOM: f32 = 2.;
 
 impl Revision {
     // Replacing a document must invalidate requests even when all IDs are reused.
@@ -27,6 +30,9 @@ pub enum FlowError {
     DuplicateConnection(Connection),
     MissingNode(NodeId),
     MissingHandle(Endpoint),
+    ParentCycle(NodeId),
+    EmptyBatch,
+    NestedMove(NodeId),
     InvalidGeometry(NodeId),
     InvalidOffset(Endpoint),
     WrongDirection(Connection),
@@ -47,11 +53,19 @@ fn endpoint(node: NodeId, handle: &Handle) -> Endpoint {
 }
 
 #[derive(Debug)]
+struct Location {
+    index: usize,
+    world: Vec2,
+}
+
+#[derive(Debug)]
 pub struct Flow<N, E> {
+    document: Revision,
     revision: Revision,
     nodes: Vec<Node<N>>,
     edges: Vec<Edge<E>>,
-    node_index: HashMap<NodeId, usize>,
+    node_index: HashMap<NodeId, Location>,
+    parents_first: Vec<NodeId>,
     handle_index: HashMap<Endpoint, usize>,
     edge_ids: HashSet<EdgeId>,
     connections: HashSet<(Endpoint, Endpoint)>,
@@ -62,10 +76,20 @@ impl<N, E> Flow<N, E> {
         let mut node_index = HashMap::with_capacity(nodes.len());
         let mut handle_index = HashMap::new();
         for (i, node) in nodes.iter().enumerate() {
-            if node_index.insert(node.id, i).is_some() {
+            let location = Location {
+                index: i,
+                world: Vec2::ZERO,
+            };
+            if node_index.insert(node.id, location).is_some() {
                 return Err(FlowError::DuplicateNode(node.id));
             }
-            if node.size.x <= 0. || node.size.y <= 0. || !finite(node.position + node.size) {
+            if !finite(node.min_size)
+                || node.min_size.x <= 0.
+                || node.min_size.y <= 0.
+                || node.size.x < node.min_size.x
+                || node.size.y < node.min_size.y
+                || !finite(node.position + node.size)
+            {
                 return Err(FlowError::InvalidGeometry(node.id));
             }
             for (j, handle) in node.handles.iter().enumerate() {
@@ -78,8 +102,11 @@ impl<N, E> Flow<N, E> {
                 }
             }
         }
+        let document = Revision::fresh();
         let mut flow = Self {
-            revision: Revision::fresh(),
+            document,
+            revision: document,
+            parents_first: Vec::with_capacity(nodes.len()),
             node_index,
             handle_index,
             edge_ids: HashSet::with_capacity(edges.len()),
@@ -87,11 +114,58 @@ impl<N, E> Flow<N, E> {
             nodes,
             edges,
         };
+        flow.resolve_parents()?;
         for i in 0..flow.edges.len() {
             let edge = &flow.edges[i];
             flow.register_edge(edge.id, edge.connection)?;
         }
         Ok(flow)
+    }
+
+    // Unwind each new chain parent first, without recursion or changing paint order.
+    fn resolve_parents(&mut self) -> Result<(), FlowError> {
+        #[derive(Clone, Copy)]
+        enum Visit {
+            New,
+            Visiting,
+            Done,
+        }
+        let mut visits = vec![Visit::New; self.nodes.len()];
+        for node in &self.nodes {
+            let start = self.parents_first.len();
+            let mut next = Some(node.id);
+            while let Some(id) = next {
+                let i = self.location(id)?.index;
+                match visits[i] {
+                    Visit::Done => break,
+                    Visit::Visiting => return Err(FlowError::ParentCycle(id)),
+                    Visit::New => visits[i] = Visit::Visiting,
+                }
+                self.parents_first.push(id);
+                next = self.nodes[i].parent;
+            }
+            self.parents_first[start..].reverse();
+            for &id in &self.parents_first[start..] {
+                let i = self.node_index[&id].index;
+                let node = &self.nodes[i];
+                let world = self.parent_world(node) + node.position;
+                if !finite(world + node.size) {
+                    return Err(FlowError::InvalidGeometry(id));
+                }
+                self.node_index.get_mut(&id).unwrap().world = world;
+                visits[i] = Visit::Done;
+            }
+        }
+        Ok(())
+    }
+
+    fn location(&self, id: NodeId) -> Result<&Location, FlowError> {
+        self.node_index.get(&id).ok_or(FlowError::MissingNode(id))
+    }
+
+    fn parent_world(&self, node: &Node<N>) -> Vec2 {
+        node.parent
+            .map_or(Vec2::ZERO, |parent| self.node_index[&parent].world)
     }
 
     pub fn nodes(&self) -> &[Node<N>] {
@@ -126,6 +200,86 @@ impl<N, E> Flow<N, E> {
         Ok(())
     }
 
+    fn move_nodes(&mut self, moves: Vec<(NodeId, Vec2)>) -> Result<(), FlowError> {
+        if moves.is_empty() {
+            return Err(FlowError::EmptyBatch);
+        }
+        let mut changed = HashMap::with_capacity(moves.len());
+        for &(id, position) in &moves {
+            let node = &self.nodes[self.location(id)?.index];
+            if !finite(position + node.size) {
+                return Err(FlowError::InvalidGeometry(id));
+            }
+            if changed.insert(id, position).is_some() {
+                return Err(FlowError::DuplicateNode(id));
+            }
+        }
+
+        // Replace the proposed local positions with resolved world positions, also
+        // validating descendants before touching any accepted geometry.
+        for &id in &self.parents_first {
+            let node = &self.nodes[self.node_index[&id].index];
+            let parent = node.parent.and_then(|p| changed.get(&p).copied());
+            let world = match (changed.get(&id), parent) {
+                (Some(_), Some(_)) => return Err(FlowError::NestedMove(id)),
+                (Some(&position), None) => self.parent_world(node) + position,
+                (None, Some(parent)) => parent + node.position,
+                (None, None) => continue,
+            };
+            if !finite(world + node.size) {
+                return Err(FlowError::InvalidGeometry(id));
+            }
+            changed.insert(id, world);
+        }
+        for (id, position) in moves {
+            self.nodes[self.node_index[&id].index].position = position;
+        }
+        for (id, world) in changed {
+            self.node_index.get_mut(&id).unwrap().world = world;
+        }
+        Ok(())
+    }
+
+    fn delete_nodes(&mut self, ids: Vec<NodeId>) -> Result<(), FlowError> {
+        if ids.is_empty() {
+            return Err(FlowError::EmptyBatch);
+        }
+        let mut removed = HashSet::with_capacity(ids.len());
+        for id in ids {
+            self.location(id)?;
+            if !removed.insert(id) {
+                return Err(FlowError::DuplicateNode(id));
+            }
+        }
+
+        self.parents_first.retain(|id| {
+            let node = &self.nodes[self.node_index[id].index];
+            if node.parent.is_some_and(|parent| removed.contains(&parent)) {
+                removed.insert(*id);
+            }
+            !removed.contains(id)
+        });
+        self.edges.retain(|edge| {
+            let Connection { source, target } = edge.connection;
+            if removed.contains(&source.node) || removed.contains(&target.node) {
+                self.edge_ids.remove(&edge.id);
+                self.connections.remove(&(source, target));
+                return false;
+            }
+            true
+        });
+        self.handle_index
+            .retain(|ep, _| !removed.contains(&ep.node));
+        self.nodes.retain(|node| !removed.contains(&node.id));
+        for id in removed {
+            self.node_index.remove(&id);
+        }
+        for (i, node) in self.nodes.iter().enumerate() {
+            self.node_index.get_mut(&node.id).unwrap().index = i;
+        }
+        Ok(())
+    }
+
     /// Commit a host-approved request. Only a connection needs a fresh edge ID and data.
     pub fn apply(
         &mut self,
@@ -136,16 +290,21 @@ impl<N, E> Flow<N, E> {
             return Err(FlowError::StaleRevision);
         }
         match (request.edit, new_edge) {
-            (Edit::Move { node, position }, None) => {
-                let &i = self
-                    .node_index
-                    .get(&node)
-                    .ok_or(FlowError::MissingNode(node))?;
-                if !finite(position + self.nodes[i].size) {
+            (Edit::Move(moves), None) => self.move_nodes(moves)?,
+            (Edit::Resize { node, size }, None) => {
+                let location = self.location(node)?;
+                let i = location.index;
+                let accepted = &self.nodes[i];
+                if size.x < accepted.min_size.x
+                    || size.y < accepted.min_size.y
+                    || !finite(accepted.position + size)
+                    || !finite(location.world + size)
+                {
                     return Err(FlowError::InvalidGeometry(node));
                 }
-                self.nodes[i].position = position;
+                self.nodes[i].size = size;
             }
+            (Edit::Delete(ids), None) => self.delete_nodes(ids)?,
             (Edit::Connect(connection), Some((id, data))) => {
                 self.register_edge(id, connection)?;
                 self.edges.push(Edge {
@@ -163,12 +322,21 @@ impl<N, E> Flow<N, E> {
 
 #[derive(Clone, Copy, Debug)]
 enum Drag {
-    Pan,
+    Pan {
+        press: Vec2,
+    },
+    Marquee {
+        press: Vec2,
+    },
+    Minimap(MiniMap),
     Move {
-        node: NodeId,
         press: Vec2,
         world: Vec2,
         moving: bool,
+    },
+    Resize {
+        node: NodeId,
+        world: Vec2,
     },
     Connect(Endpoint),
 }
@@ -184,6 +352,9 @@ struct Gesture {
 pub struct FlowState {
     zoom: f32,
     translation: Vec2,
+    document: Option<Revision>,
+    selection: HashSet<NodeId>,
+    partial_marquee: bool,
     gesture: Option<Gesture>,
 }
 
@@ -192,6 +363,9 @@ impl Default for FlowState {
         Self {
             zoom: 1.,
             translation: Vec2::ZERO,
+            document: None,
+            selection: HashSet::new(),
+            partial_marquee: false,
             gesture: None,
         }
     }
@@ -206,12 +380,12 @@ impl FlowState {
         world * self.zoom + self.translation
     }
 
-    fn world(&self, local: Vec2) -> Vec2 {
+    pub fn world(&self, local: Vec2) -> Vec2 {
         (local - self.translation) * self.zoom.recip()
     }
 
     pub fn zoom_at(&mut self, local: Vec2, zoom: f32) {
-        let zoom = zoom.clamp(0.5, 2.);
+        let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
         if zoom != self.zoom && !zoom.is_nan() && finite(local) {
             self.translation = local - self.world(local) * zoom;
             self.zoom = zoom;
@@ -222,11 +396,98 @@ impl FlowState {
         self.translation += delta;
     }
 
+    pub fn fit_view<N, E>(&mut self, flow: &Flow<N, E>, pane_size: Vec2, padding: f32) {
+        let frame = Rect {
+            min: Vec2::ZERO,
+            max: pane_size,
+        };
+        if let Some(bounds) = self.bounds(flow)
+            && let Some((zoom, translation)) =
+                fit_transform(bounds, frame, padding, MIN_ZOOM, MAX_ZOOM)
+        {
+            self.zoom = zoom;
+            self.translation = translation;
+        }
+    }
+
+    pub fn selected(&self, id: NodeId) -> bool {
+        self.selection.contains(&id)
+    }
+
+    pub fn selection(&self) -> &HashSet<NodeId> {
+        &self.selection
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selection.clear();
+    }
+
+    /// By default a marquee must fully enclose a node.
+    pub fn set_partial_marquee(&mut self, partial: bool) {
+        self.partial_marquee = partial;
+    }
+
+    pub fn marquee(&self) -> Option<Rect> {
+        let gesture = self.gesture?;
+        match gesture.drag {
+            Drag::Marquee { press } => Some(Rect::new(press, gesture.local)),
+            _ => None,
+        }
+    }
+
+    pub fn minimap_drag(&self) -> Option<MiniMap> {
+        match self.gesture?.drag {
+            Drag::Minimap(map) => Some(map),
+            _ => None,
+        }
+    }
+
+    /// Preserve surviving selections on an edit, never across document replacement.
+    pub fn reconcile<N, E>(&mut self, flow: &Flow<N, E>) {
+        if self.gesture.is_some_and(|g| g.base != flow.revision) {
+            self.cancel();
+        }
+        if self.document != Some(flow.document) {
+            self.document = Some(flow.document);
+            self.clear_selection();
+        } else {
+            self.selection.retain(|id| flow.node_index.contains_key(id));
+        }
+    }
+
+    pub fn delete_selection<N, E>(&self, flow: &Flow<N, E>) -> Option<EditRequest> {
+        if self.active() || self.selection.is_empty() || self.document != Some(flow.document) {
+            return None;
+        }
+        let ids: Vec<_> = flow
+            .nodes()
+            .iter()
+            .filter(|node| self.selected(node.id))
+            .map(|node| node.id)
+            .collect();
+        (!ids.is_empty()).then_some(EditRequest {
+            base: flow.revision,
+            edit: Edit::Delete(ids),
+        })
+    }
+
+    fn selected_ancestor<N, E>(&self, flow: &Flow<N, E>, node: &Node<N>) -> bool {
+        let mut parent = node.parent;
+        while let Some(id) = parent {
+            if self.selected(id) {
+                return true;
+            }
+            parent = flow.nodes[flow.node_index[&id].index].parent;
+        }
+        false
+    }
+
+    /// Absolute world position, including the preview of any moving ancestor.
     pub fn position<N, E>(&self, flow: &Flow<N, E>, node: &Node<N>) -> Vec2 {
+        let position = flow.node_index[&node.id].world;
         if let Some(Gesture {
             drag:
                 Drag::Move {
-                    node: id,
                     world,
                     moving: true,
                     ..
@@ -235,27 +496,59 @@ impl FlowState {
             base,
         }) = self.gesture
             && base == flow.revision
-            && id == node.id
+            && (self.selected(node.id) || self.selected_ancestor(flow, node))
         {
-            return node.position + (self.world(local) - world);
+            return position + (self.world(local) - world);
         }
-        node.position
+        position
     }
 
-    fn center<N, E>(&self, flow: &Flow<N, E>, node: &Node<N>, handle: &Handle) -> Vec2 {
-        let size = node.size * self.zoom;
+    pub fn size<N, E>(&self, flow: &Flow<N, E>, node: &Node<N>) -> Vec2 {
+        if let Some(Gesture {
+            drag: Drag::Resize { node: id, world },
+            local,
+            base,
+        }) = self.gesture
+            && base == flow.revision
+            && id == node.id
+        {
+            let size = node.size + (self.world(local) - world);
+            return Vec2::new(size.x.max(node.min_size.x), size.y.max(node.min_size.y));
+        }
+        node.size
+    }
+
+    pub fn bounds<N, E>(&self, flow: &Flow<N, E>) -> Option<Rect> {
+        flow.nodes()
+            .iter()
+            .map(|node| {
+                let min = self.position(flow, node);
+                Rect {
+                    min,
+                    max: min + self.size(flow, node),
+                }
+            })
+            .reduce(Rect::union)
+    }
+
+    fn world_center<N, E>(&self, flow: &Flow<N, E>, node: &Node<N>, handle: &Handle) -> Vec2 {
+        let size = self.size(flow, node);
         let x = if handle.role == Role::Source {
             size.x
         } else {
             0.
         };
-        self.screen(self.position(flow, node)) + Vec2::new(x, size.y * handle.offset)
+        self.position(flow, node) + Vec2::new(x, size.y * handle.offset)
+    }
+
+    pub fn world_anchor<N, E>(&self, flow: &Flow<N, E>, ep: Endpoint) -> Option<Vec2> {
+        let &i = flow.handle_index.get(&ep)?;
+        let node = &flow.nodes[flow.node_index[&ep.node].index];
+        Some(self.world_center(flow, node, &node.handles[i]))
     }
 
     pub fn anchor<N, E>(&self, flow: &Flow<N, E>, ep: Endpoint) -> Option<Vec2> {
-        let &i = flow.handle_index.get(&ep)?;
-        let node = &flow.nodes[flow.node_index[&ep.node]];
-        Some(self.center(flow, node, &node.handles[i]))
+        self.world_anchor(flow, ep).map(|p| self.screen(p))
     }
 
     // A direct hit wins in paint order. Otherwise snap to the closest nearby centre.
@@ -264,7 +557,7 @@ impl FlowState {
         let mut radius = HANDLE_RADIUS * 2.;
         for node in flow.nodes.iter().rev() {
             for handle in node.handles.iter().rev() {
-                let center = self.center(flow, node, handle);
+                let center = self.screen(self.world_center(flow, node, handle));
                 let distance = (local - center).length();
                 if distance <= HANDLE_RADIUS {
                     return Some((endpoint(node.id, handle), center));
@@ -332,16 +625,44 @@ impl FlowState {
     }
 
     pub fn press<N, E>(&mut self, flow: &Flow<N, E>, owner: Press, local: Vec2) {
+        self.cancel();
+        if !finite(local) {
+            return;
+        }
+        if self.document != Some(flow.document) {
+            self.reconcile(flow);
+        }
         let drag = match owner {
-            Press::Pane => Drag::Pan,
-            Press::Header(node) if flow.node_index.contains_key(&node) => Drag::Move {
-                node,
-                press: local,
-                world: self.world(local),
-                moving: false,
-            },
+            Press::Pane => Drag::Pan { press: local },
+            Press::Marquee => Drag::Marquee { press: local },
+            Press::Minimap(map) => {
+                self.translation = map.pane_size * 0.5 - map.world(local) * self.zoom;
+                Drag::Minimap(map)
+            }
+            Press::Toggle(node) if flow.node_index.contains_key(&node) => {
+                if !self.selection.insert(node) {
+                    self.selection.remove(&node);
+                }
+                return;
+            }
+            Press::Header(node) | Press::Resize(node) if flow.node_index.contains_key(&node) => {
+                if !self.selected(node) {
+                    self.clear_selection();
+                    self.selection.insert(node);
+                }
+                let world = self.world(local);
+                if matches!(owner, Press::Resize(_)) {
+                    Drag::Resize { node, world }
+                } else {
+                    Drag::Move {
+                        press: local,
+                        world,
+                        moving: false,
+                    }
+                }
+            }
             Press::Handle(ep) if flow.handle_index.contains_key(&ep) => Drag::Connect(ep),
-            _ => return self.cancel(),
+            _ => return,
         };
         self.gesture = Some(Gesture {
             base: flow.revision,
@@ -354,28 +675,76 @@ impl FlowState {
         let Some(gesture) = &mut self.gesture else {
             return;
         };
-        if gesture.base != flow.revision || !finite(local) {
+        if gesture.base != flow.revision {
+            return self.reconcile(flow);
+        }
+        if !finite(local) {
             return self.cancel();
         }
         match &mut gesture.drag {
-            Drag::Pan => self.translation += local - gesture.local,
+            Drag::Pan { .. } => self.translation += local - gesture.local,
+            Drag::Minimap(map) => {
+                self.translation = map.pane_size * 0.5 - map.world(local) * self.zoom;
+            }
             Drag::Move { press, moving, .. } => *moving |= (local - *press).length() >= 2.,
-            Drag::Connect(_) => {}
+            Drag::Marquee { .. } | Drag::Resize { .. } | Drag::Connect(_) => {}
         }
         gesture.local = local;
     }
 
-    fn request<N, E>(&self, flow: &Flow<N, E>) -> Option<EditRequest> {
+    fn finish<N, E>(&mut self, flow: &Flow<N, E>) -> Option<EditRequest> {
         let gesture = self.gesture?;
         let edit = match gesture.drag {
-            Drag::Pan => return None,
-            Drag::Move { node, .. } => {
-                let accepted = &flow.nodes[flow.node_index[&node]];
-                let position = self.position(flow, accepted);
-                if position == accepted.position {
+            Drag::Pan { press } => {
+                if gesture.local == press {
+                    self.clear_selection();
+                }
+                return None;
+            }
+            Drag::Minimap(_) => return None,
+            Drag::Marquee { .. } => {
+                let rect = self.marquee()?;
+                self.clear_selection();
+                for node in flow.nodes() {
+                    let min = self.screen(self.position(flow, node));
+                    let frame = Rect {
+                        min,
+                        max: min + node.size * self.zoom,
+                    };
+                    let hit = if self.partial_marquee {
+                        rect.intersects(frame)
+                    } else {
+                        rect.contains(frame)
+                    };
+                    if hit {
+                        self.selection.insert(node.id);
+                    }
+                }
+                return None;
+            }
+            Drag::Move { world, moving, .. } => {
+                let delta = self.world(gesture.local) - world;
+                if !moving || delta == Vec2::ZERO {
                     return None;
                 }
-                Edit::Move { node, position }
+                let moves: Vec<_> = flow
+                    .nodes()
+                    .iter()
+                    .filter(|node| self.selected(node.id) && !self.selected_ancestor(flow, node))
+                    .map(|node| (node.id, node.position + delta))
+                    .collect();
+                if moves.is_empty() {
+                    return None;
+                }
+                Edit::Move(moves)
+            }
+            Drag::Resize { node, .. } => {
+                let accepted = &flow.nodes[flow.node_index[&node].index];
+                let size = self.size(flow, accepted);
+                if size == accepted.size {
+                    return None;
+                }
+                Edit::Resize { node, size }
             }
             Drag::Connect(_) => Edit::Connect(self.connection(flow)?.1?),
         };
@@ -388,7 +757,7 @@ impl FlowState {
     /// Use the actual release point even if the last move event was coalesced.
     pub fn release<N, E>(&mut self, flow: &Flow<N, E>, local: Vec2) -> Option<EditRequest> {
         self.drag(flow, local);
-        let request = self.request(flow);
+        let request = self.finish(flow);
         self.cancel();
         request
     }
@@ -410,6 +779,19 @@ mod tests {
         key: 1,
     };
 
+    fn node(id: NodeId, parent: Option<NodeId>, position: Vec2) -> Node<()> {
+        Node {
+            id,
+            kind: "test".into(),
+            parent,
+            min_size: Vec2::new(40., 30.),
+            position,
+            size: Vec2::new(100., 100.),
+            handles: Vec::new(),
+            data: (),
+        }
+    }
+
     fn branch() -> Flow<(), ()> {
         let handle = |ep: Endpoint, offset| Handle {
             role: ep.role,
@@ -418,18 +800,12 @@ mod tests {
         };
         let nodes = vec![
             Node {
-                id: YES.node,
-                position: Vec2::new(-10., 20.),
-                size: Vec2::new(100., 100.),
                 handles: vec![handle(YES, 0.25), handle(NO, 0.75)],
-                data: (),
+                ..node(YES.node, None, Vec2::new(-10., 20.))
             },
             Node {
-                id: INPUT.node,
-                position: Vec2::new(300., 20.),
-                size: Vec2::new(100., 100.),
                 handles: vec![handle(INPUT, 0.5)],
-                data: (),
+                ..node(INPUT.node, None, Vec2::new(300., 20.))
             },
         ];
         let edge = Edge {
@@ -467,7 +843,7 @@ mod tests {
         assert!(view.preview(&flow).is_none());
         assert_eq!(flow.edges().len(), 1);
         assert_eq!(
-            flow.apply(request, Some((EdgeId(1), ()))),
+            flow.apply(request.clone(), Some((EdgeId(1), ()))),
             Err(FlowError::DuplicateEdge(EdgeId(1)))
         );
         flow.apply(request, Some((EdgeId(2), ()))).unwrap();
@@ -501,12 +877,221 @@ mod tests {
         let no = view.anchor(&replacement, NO).unwrap();
         let input = view.anchor(&replacement, INPUT).unwrap();
         view.press(&replacement, Press::Handle(NO), no);
-        replacement.apply(accepted, None).unwrap();
+        replacement.apply(accepted.clone(), None).unwrap();
         assert_eq!(view.release(&replacement, input), None);
         assert_eq!(
             replacement.apply(accepted, None),
             Err(FlowError::StaleRevision)
         );
+    }
+
+    const MIDDLE: NodeId = NodeId(3);
+    const ROOT: NodeId = NodeId(4);
+
+    fn nested() -> Flow<(), ()> {
+        let Flow {
+            mut nodes, edges, ..
+        } = branch();
+        nodes[0].parent = Some(MIDDLE);
+        nodes.push(node(MIDDLE, Some(ROOT), Vec2::new(20., 10.)));
+        nodes.push(node(ROOT, None, Vec2::new(-100., -60.)));
+        Flow::try_new(nodes, edges).unwrap()
+    }
+
+    #[test]
+    fn invalid_parents_and_world_overflow_are_rejected() {
+        let child = || node(MIDDLE, Some(ROOT), Vec2::ZERO);
+        assert_eq!(
+            Flow::<_, ()>::try_new(vec![child()], vec![]).unwrap_err(),
+            FlowError::MissingNode(ROOT)
+        );
+        let cycle = vec![child(), node(ROOT, Some(MIDDLE), Vec2::ZERO)];
+        assert_eq!(
+            Flow::<_, ()>::try_new(cycle, vec![]).unwrap_err(),
+            FlowError::ParentCycle(MIDDLE)
+        );
+        let far = Vec2::new(f32::MAX, 0.);
+        let nodes = vec![node(MIDDLE, Some(ROOT), far), node(ROOT, None, Vec2::ZERO)];
+        let mut flow = Flow::<_, ()>::try_new(nodes, vec![]).unwrap();
+        let request = EditRequest {
+            base: flow.revision,
+            edit: Edit::Move(vec![(ROOT, far)]),
+        };
+        assert_eq!(
+            flow.apply(request, None),
+            Err(FlowError::InvalidGeometry(MIDDLE))
+        );
+        assert_eq!(flow.nodes()[1].position, Vec2::ZERO);
+    }
+
+    #[test]
+    fn selected_roots_move_once_even_when_grabbing_a_nested_child() {
+        let mut flow = nested();
+        let mut view = FlowState::default();
+        let start = Vec2::new(-90., -30.);
+        let delta = Vec2::new(20., -10.);
+        assert_eq!(view.position(&flow, &flow.nodes()[0]), start);
+        for id in [ROOT, YES.node, INPUT.node] {
+            view.press(&flow, Press::Toggle(id), start);
+        }
+        view.press(&flow, Press::Header(YES.node), start);
+        view.drag(&flow, start + delta);
+        assert_eq!(view.position(&flow, &flow.nodes()[0]), start + delta);
+        assert_eq!(
+            view.position(&flow, &flow.nodes()[2]),
+            Vec2::new(-60., -60.)
+        );
+        assert_eq!(view.anchor(&flow, NO), Some(Vec2::new(30., 35.)));
+        let request = view.release(&flow, start + delta).unwrap();
+        assert_eq!(
+            request.edit,
+            Edit::Move(vec![
+                (INPUT.node, Vec2::new(320., 10.)),
+                (ROOT, Vec2::new(-80., -70.)),
+            ])
+        );
+        assert_eq!(view.position(&flow, &flow.nodes()[0]), start);
+        flow.apply(request, None).unwrap();
+        view.reconcile(&flow);
+        assert_eq!(view.position(&flow, &flow.nodes()[0]), start + delta);
+        assert_eq!(flow.nodes()[0].position, Vec2::new(-10., 20.));
+        for id in [ROOT, INPUT.node] {
+            view.press(&flow, Press::Toggle(id), start);
+        }
+        assert_eq!(view.selection(), &HashSet::from([YES.node]));
+        view.press(&flow, Press::Header(YES.node), start + delta);
+        let request = view.release(&flow, start).unwrap();
+        assert_eq!(
+            request.edit,
+            Edit::Move(vec![(YES.node, Vec2::new(-30., 30.))])
+        );
+        flow.apply(request, None).unwrap();
+        assert_eq!(view.position(&flow, &flow.nodes()[0]), start);
+    }
+
+    #[test]
+    fn malformed_edits_preserve_geometry_edges_and_the_pending_delete() {
+        let mut flow = nested();
+        let mut view = FlowState::default();
+        view.press(&flow, Press::Toggle(ROOT), Vec2::ZERO);
+        view.press(&flow, Press::Toggle(YES.node), Vec2::ZERO);
+        let delete = view.delete_selection(&flow).unwrap();
+        let root = (ROOT, Vec2::ZERO);
+        for edit in [
+            Edit::Move(vec![]),
+            Edit::Move(vec![root, root]),
+            Edit::Move(vec![root, (YES.node, Vec2::ZERO)]),
+            Edit::Move(vec![root, (INPUT.node, Vec2::new(f32::NAN, 0.))]),
+            Edit::Resize {
+                node: INPUT.node,
+                size: Vec2::new(39., 100.),
+            },
+            Edit::Delete(vec![ROOT, NodeId(999)]),
+            Edit::Delete(vec![ROOT, ROOT]),
+        ] {
+            let request = EditRequest {
+                base: delete.base,
+                edit,
+            };
+            assert!(flow.apply(request, None).is_err());
+            assert_eq!(flow.nodes()[3].position, Vec2::new(-100., -60.));
+            assert_eq!(flow.nodes()[1].size, Vec2::new(100., 100.));
+            assert_eq!(view.anchor(&flow, NO), Some(Vec2::new(10., 45.)));
+            assert_eq!(flow.edges()[0].connection.source, YES);
+        }
+        flow.apply(delete, None).unwrap();
+        view.reconcile(&flow);
+        assert!(view.selection().is_empty());
+        assert!(view.delete_selection(&flow).is_none());
+        assert!(flow.edges().is_empty());
+        assert_eq!(flow.nodes().len(), 1);
+        assert_eq!(view.anchor(&flow, NO), None);
+        assert_eq!(view.anchor(&flow, INPUT), Some(Vec2::new(300., 70.)));
+    }
+
+    #[test]
+    fn reverse_marquee_uses_projected_frames_and_cancels_without_reselecting() {
+        let flow = branch();
+        let mut view = FlowState::default();
+        view.zoom_at(Vec2::ZERO, 2.);
+        view.pan_by(Vec2::new(100., -20.));
+        let a = view.screen(Vec2::new(310., 120.));
+        let b = view.screen(Vec2::new(-10., 20.));
+        view.press(&flow, Press::Marquee, a);
+        view.drag(&flow, b);
+        assert_eq!(view.marquee(), Some(Rect::new(b, a)));
+        assert_eq!(view.release(&flow, b), None);
+        assert_eq!(view.selection(), &HashSet::from([YES.node]));
+        view.set_partial_marquee(true);
+        view.press(&flow, Press::Marquee, a);
+        view.drag(&flow, b);
+        view.cancel();
+        assert_eq!(view.marquee(), None);
+        assert_eq!(view.release(&flow, b), None);
+        assert_eq!(view.selection(), &HashSet::from([YES.node]));
+        view.press(&flow, Press::Marquee, a);
+        assert_eq!(view.release(&flow, b), None);
+        assert_eq!(view.selection(), &HashSet::from([YES.node, INPUT.node]));
+        let replacement = branch();
+        assert!(view.delete_selection(&replacement).is_none());
+        view.reconcile(&replacement);
+        assert!(view.selection().is_empty());
+    }
+
+    #[test]
+    fn resize_preview_updates_handles_and_bounds_but_only_release_proposes_a_size() {
+        let mut flow = branch();
+        let mut view = FlowState::default();
+        view.zoom_at(Vec2::ZERO, 2.);
+        let start = view.screen(Vec2::new(90., 120.));
+        let end = start + Vec2::new(-200., 40.);
+        let node = &flow.nodes()[0];
+        view.press(&flow, Press::Resize(node.id), start);
+        view.drag(&flow, end);
+        assert_eq!(view.size(&flow, node), Vec2::new(40., 120.));
+        assert_eq!(view.anchor(&flow, NO), Some(Vec2::new(60., 220.)));
+        assert_eq!(view.bounds(&flow).unwrap().max, Vec2::new(400., 140.));
+        view.cancel();
+        assert_eq!(view.release(&flow, end), None);
+        assert_eq!(view.size(&flow, node), node.size);
+        view.press(&flow, Press::Resize(node.id), start);
+        let request = view.release(&flow, end).unwrap();
+        assert_eq!(view.size(&flow, node), node.size);
+        view.press(&flow, Press::Resize(node.id), start);
+        flow.apply(request, None).unwrap();
+        assert_eq!(view.release(&flow, start + Vec2::new(60., 20.)), None);
+        assert_eq!(flow.nodes()[0].size, Vec2::new(40., 120.));
+        assert_eq!(flow.nodes()[1].size, Vec2::new(100., 100.));
+        assert!(view.selected(YES.node));
+    }
+
+    #[test]
+    fn fit_centers_negative_bounds_and_minimap_navigation_keeps_the_press_transform() {
+        let flow = branch();
+        let mut view = FlowState::default();
+        let pane = Vec2::new(410., 200.);
+        view.fit_view(&flow, pane, 0.);
+        let bounds = view.bounds(&flow).unwrap();
+        assert_eq!(view.screen(bounds.min), Vec2::new(0., 50.));
+        assert_eq!(view.screen(bounds.max), Vec2::new(410., 150.));
+        let empty = Flow::<(), ()>::try_new(vec![], vec![]).unwrap();
+        view.fit_view(&empty, pane, 0.);
+        view.fit_view(&flow, Vec2::new(10., 0.), 0.);
+        assert_eq!(view.screen(bounds.center()), pane * 0.5);
+
+        let viewport = Rect::new(view.world(Vec2::ZERO), view.world(pane));
+        let frame = Rect::new(Vec2::new(260., 10.), Vec2::new(400., 100.));
+        let map = MiniMap::new(bounds, viewport, frame, pane).unwrap();
+        let a = map.screen(bounds.min);
+        let b = map.screen(bounds.max);
+        view.press(&flow, Press::Minimap(map), a);
+        assert!((view.world(pane * 0.5) - bounds.min).length() < 0.001);
+        view.drag(&flow, b);
+        assert_eq!(view.minimap_drag().unwrap().translation, map.translation);
+        assert!((view.world(pane * 0.5) - bounds.max).length() < 0.001);
+        assert_eq!(view.release(&flow, a), None);
+        assert!(view.minimap_drag().is_none());
+        assert!((view.world(pane * 0.5) - bounds.min).length() < 0.001);
     }
 
     #[test]
@@ -531,10 +1116,7 @@ mod tests {
             let request = view.release(&flow, press + delta * 2.).unwrap();
             assert_eq!(
                 request.edit,
-                Edit::Move {
-                    node: node.id,
-                    position: node.position + delta * (2. / zoom),
-                }
+                Edit::Move(vec![(node.id, node.position + delta * (2. / zoom))])
             );
             assert_eq!(view.anchor(&flow, NO), Some(anchor));
             view.press(&flow, Press::Handle(NO), anchor);

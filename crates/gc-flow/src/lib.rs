@@ -5,12 +5,22 @@
 pub use gc_diagram_model::Vec2;
 
 mod core;
+mod geometry;
+pub use geometry::fit_transform;
+
+#[cfg(feature = "ui")]
+mod registry;
 pub use core::{Flow, FlowError, FlowState};
+#[cfg(feature = "ui")]
+pub use registry::{NodeContent, NodeRegistry, NodeRenderer, NodeView};
 
 #[cfg(feature = "ui")]
 mod ui;
 #[cfg(feature = "ui")]
-pub use ui::{FlowHost, HEADER_HEIGHT, flow_element};
+pub use ui::{FlowHost, flow_element};
+
+/// Title grip height in world units.
+pub const HEADER_HEIGHT: f32 = 40.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NodeId(pub u64);
@@ -73,7 +83,10 @@ pub struct Revision(u64);
 pub enum Edit {
     /// Final parent-relative positions, one per selected root.
     Move(Vec<(NodeId, Vec2)>),
-    Resize { node: NodeId, size: Vec2 },
+    Resize {
+        node: NodeId,
+        size: Vec2,
+    },
     Delete(Vec<NodeId>),
     Connect(Connection),
 }
@@ -138,11 +151,14 @@ pub enum Segment {
     Cubic(Vec2, Vec2, Vec2),
 }
 
+/// Four rounded bends and five straight runs fit inline. Custom paths can grow.
+pub type Segments = smallvec::SmallVec<[Segment; 9]>;
+
 #[derive(Clone, Debug)]
 pub struct EdgePath {
     pub start: Vec2,
     /// Control points first, destination last.
-    pub segments: Vec<Segment>,
+    pub segments: Segments,
     pub bounds: Rect,
     pub label: Vec2,
 }
