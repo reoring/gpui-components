@@ -1,10 +1,10 @@
 //! Native GPUI Kit surface for a [`Flow`]: registered node bodies in projected cards, selection,
-//! resize grips, routed edges, a selection rectangle, an overview map and a dot grid, clipped
-//! to a pane that fills its parent.
+//! resize grips, typed sockets, routed and pickable wires, a selection rectangle, an overview
+//! map and a dot grid, clipped to a pane that fills its parent.
 //!
 //! Every frame registers fresh listeners. They read the host's state and the pane bounds
 //! captured in this frame's prepaint at event time, so no listener keeps a stale document,
-//! viewport or pane.
+//! viewport or pane. The only state kept across frames is the wire under the pointer.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -18,8 +18,9 @@ use gpui_kit::{
 };
 
 use crate::{
-    Edge, EdgePath, EdgeRouter, EditRequest, Endpoint, Flow, FlowState, HANDLE_RADIUS,
-    HEADER_HEIGHT, MiniMap, NodeRegistry, Press, Rect, Segment, Vec2,
+    Connection, Edge, EdgeId, EdgePath, EdgeRouter, Edit, EditRequest, Endpoint, Flow, FlowState,
+    HANDLE_RADIUS, HEADER_HEIGHT, MiniMap, NodeRegistry, Press, Preview, Rect, Role, Segment,
+    Socket, Vec2,
 };
 
 /// Grid pitch in world units, doubled until dots are at least `MIN_GAP` logical px apart.
@@ -28,6 +29,11 @@ const MIN_GAP: f32 = 18.;
 /// Overview size and its inset from the pane's lower right corner, in logical px.
 const MAP: Vec2 = Vec2::new(184., 124.);
 const MAP_INSET: f32 = 12.;
+/// Wire picking distance in logical px, independent of zoom.
+const PICK: f32 = 7.;
+/// Half the square that accepts a socket press, in logical px. The visible dot stays
+/// `HANDLE_RADIUS`.
+const SOCKET_HIT: f32 = 10.;
 
 /// Implement on the view that owns one document and one view of it.
 pub trait FlowHost: Sized + 'static {
@@ -42,9 +48,15 @@ pub trait FlowHost: Sized + 'static {
     fn registry(&self) -> &NodeRegistry<Self>;
     /// The route of a committed edge, or of a connection preview when `edge` is `None`.
     fn router(&self, edge: Option<&Edge<Self::E>>) -> &dyn EdgeRouter;
-    /// Taken by presses on the background, headers, handles, grips and overview, so keys
-    /// such as Delete and Escape reach the host. Bodies keep their own focus.
+    /// Taken by presses on the background, wires, headers, handles, grips and overview, so
+    /// keys such as Delete and Escape reach the host. Bodies keep their own focus.
     fn focus_handle(&self) -> &FocusHandle;
+    /// The colour of a data type: its sockets, the wires it carries and a live preview.
+    fn socket_color(&self, socket: Socket, cx: &App) -> Hsla;
+    /// Pin a loose end in world coordinates while the host offers compatible nodes.
+    fn pending_wire(&self) -> Option<(crate::Wire, Vec2)> {
+        None
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -97,6 +109,16 @@ fn extent(bounds: Bounds<Pixels>) -> Vec2 {
     Vec2::new(f32::from(bounds.size.width), f32::from(bounds.size.height))
 }
 
+fn inside(rect: Rect, at: Vec2) -> bool {
+    rect.contains(Rect { min: at, max: at })
+}
+
+/// The overview's pane-local frame for a pane of `size`.
+fn map_frame(size: Vec2) -> Rect {
+    let corner = size - Vec2::new(MAP_INSET, MAP_INSET);
+    Rect::new(corner - MAP, corner)
+}
+
 /// Focus the flow and give the press its owner. Only the background lets it bubble.
 fn on_press<H: FlowHost, F>(
     pane: &Pane,
@@ -131,8 +153,110 @@ fn overview<H: FlowHost>(host: &H, pane: Bounds<Pixels>) -> Option<MiniMap> {
     let size = extent(pane);
     let viewport = Rect::new(state.world(Vec2::ZERO), state.world(size));
     let world = state.bounds(flow).unwrap_or(viewport);
-    let corner = size - Vec2::new(MAP_INSET, MAP_INSET);
-    MiniMap::new(world, viewport, Rect::new(corner - MAP, corner), size)
+    MiniMap::new(world, viewport, map_frame(size), size)
+}
+
+/// The live world route of a committed edge.
+fn route<H: FlowHost>(host: &H, edge: &Edge<H::E>) -> Option<EdgePath> {
+    let (flow, state) = host.flow();
+    let c = edge.connection;
+    let a = state.world_anchor(flow, c.source)?;
+    let b = state.world_anchor(flow, c.target)?;
+    Some(host.router(Some(edge)).route(a, b))
+}
+
+/// The topmost wire within `PICK` logical px of a pane-local point. The selected wire is
+/// painted last, so it is tested first; the rest in reverse paint order.
+fn pick<H: FlowHost>(host: &H, at: Vec2) -> Option<EdgeId> {
+    let (flow, state) = host.flow();
+    let world = state.world(at);
+    let tolerance = PICK / state.zoom();
+    let hit = |edge: &Edge<H::E>| route(host, edge).is_some_and(|p| p.hit_test(world, tolerance));
+    let edges = flow.edges();
+    let selected = state.selected_edge().and_then(|id| flow.edge(id));
+    if let Some(edge) = selected
+        && hit(edge)
+    {
+        return Some(edge.id);
+    }
+    edges
+        .iter()
+        .rev()
+        .find(|&edge| Some(edge.id) != selected.map(|e| e.id) && hit(edge))
+        .map(|edge| edge.id)
+}
+
+/// The wire a press on the bare pane would select, or `None` while the pointer is over a
+/// card, socket or the overview, which occlude the wires beneath them.
+fn hover_target<H: FlowHost>(host: &H, pane: Bounds<Pixels>, at: Vec2) -> Option<EdgeId> {
+    let (flow, state) = host.flow();
+    if state.active() || inside(map_frame(extent(pane)), at) {
+        return None;
+    }
+    let zoom = state.zoom();
+    for node in flow.nodes() {
+        let min = state.screen(state.position(flow, node));
+        let max = min + state.size(flow, node) * zoom;
+        if inside(Rect { min, max }, at) {
+            return None;
+        }
+        for handle in &node.handles {
+            let ep = Endpoint {
+                node: node.id,
+                role: handle.role,
+                key: handle.key,
+            };
+            let near =
+                |c: Vec2| (c.x - at.x).abs() <= SOCKET_HIT && (c.y - at.y).abs() <= SOCKET_HIT;
+            if state.anchor(flow, ep).is_some_and(near) {
+                return None;
+            }
+        }
+    }
+    pick(host, at)
+}
+
+/// A wire takes its source's type, or its target's when the source accepts any type.
+fn wire_color<H: FlowHost>(host: &H, c: Connection, cx: &App) -> Hsla {
+    let (flow, _) = host.flow();
+    let socket = |ep| flow.handle(ep).map(|h| h.socket);
+    let socket = match socket(c.source) {
+        Some(s) if s.0 != 0 => s,
+        _ => socket(c.target).unwrap_or_default(),
+    };
+    host.socket_color(socket, cx)
+}
+
+/// The live connection, its displayed candidate and, when an existing wire is moving, the
+/// end it left. Hovering that end again reads as neutral: releasing there changes nothing.
+fn live<H: FlowHost>(host: &H) -> Option<(Preview, Option<Endpoint>, Option<Endpoint>)> {
+    let (flow, state) = host.flow();
+    let p = state.preview(flow).or_else(|| {
+        let (wire, position) = host.pending_wire()?;
+        let fixed = state.anchor(flow, wire.fixed)?;
+        let loose = state.screen(position);
+        let (start, end) = match wire.fixed.role {
+            Role::Source => (fixed, loose),
+            Role::Target => (loose, fixed),
+        };
+        Some(Preview {
+            wire,
+            start,
+            end,
+            candidate: None,
+            valid: false,
+        })
+    })?;
+    let home = p.wire.edge.and_then(|id| flow.edge(id)).map(|edge| {
+        let c = edge.connection;
+        if c.source == p.wire.fixed {
+            c.target
+        } else {
+            c.source
+        }
+    });
+    let candidate = p.candidate.filter(|&ep| Some(ep) != home);
+    Some((p, candidate, home))
 }
 
 /// A clipped pane that fills its parent. The host owns Escape, Delete and deactivation.
@@ -146,6 +270,10 @@ pub fn flow_element<H: FlowHost>(
     let look = Look::new(cx);
     let view = cx.entity();
     let pane: Pane = Rc::new(Cell::new(Bounds::default()));
+    // The wire under the pointer, kept across frames for its highlight and cursor.
+    let key = ("gc-flow-hover", view.entity_id());
+    let hover = window.use_keyed_state(key, cx, |_, _| None::<EdgeId>);
+    let hovered = (*hover.read(cx)).filter(|_| !state.active());
 
     let mut root = div()
         .id(("gc-flow", view.entity_id()))
@@ -153,16 +281,73 @@ pub fn flow_element<H: FlowHost>(
         .size_full()
         .overflow_hidden()
         .bg(look.pane)
+        // Cards, sockets and the overview consume their presses, so this sees the bare pane:
+        // the topmost wire first, then a double-click to add, then a pan or marquee.
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(on_press(&pane, |_: &H, _, e: &MouseDownEvent| {
-                Some(if e.modifiers.shift {
-                    Press::Marquee
-                } else {
-                    Press::Pane
-                })
-            })),
+            cx.listener({
+                let pane = pane.clone();
+                move |host: &mut H, e: &MouseDownEvent, window, cx| {
+                    let bounds = pane.get();
+                    let at = local(bounds.origin, e.position);
+                    window.focus(host.focus_handle(), cx);
+                    let shift = e.modifiers.shift;
+                    let wire = if shift { None } else { pick(&*host, at) };
+                    let (flow, state) = host.flow_mut();
+                    if wire.is_some() {
+                        cx.stop_propagation();
+                    }
+                    if wire.is_none() && !shift && e.click_count == 2 {
+                        state.cancel();
+                        let request = EditRequest {
+                            base: flow.revision(),
+                            edit: Edit::InsertAt {
+                                position: state.world(at),
+                                wire: None,
+                            },
+                        };
+                        cx.stop_propagation();
+                        host.request(request, window, cx);
+                    } else {
+                        let press = match wire {
+                            Some(id) => Press::Edge(id),
+                            None if shift => Press::Marquee,
+                            None => Press::Pane,
+                        };
+                        state.press(flow, press, at);
+                    }
+                    cx.notify();
+                }
+            }),
         )
+        .on_mouse_move(cx.listener({
+            let (pane, hover) = (pane.clone(), hover.clone());
+            move |host: &mut H, e: &MouseMoveEvent, _, cx| {
+                let bounds = pane.get();
+                let target = match e.pressed_button {
+                    Some(_) => None,
+                    None => hover_target(&*host, bounds, local(bounds.origin, e.position)),
+                };
+                hover.update(cx, |hovered, cx| {
+                    if *hovered != target {
+                        *hovered = target;
+                        cx.notify();
+                    }
+                });
+            }
+        }))
+        .on_hover({
+            let hover = hover.clone();
+            move |entered: &bool, _, cx: &mut App| {
+                if !*entered {
+                    hover.update(cx, |hovered, cx| {
+                        if hovered.take().is_some() {
+                            cx.notify();
+                        }
+                    });
+                }
+            }
+        })
         .on_scroll(cx.listener({
             let pane = pane.clone();
             move |host: &mut H, e: &ScrollEvent, _, cx| {
@@ -188,7 +373,7 @@ pub fn flow_element<H: FlowHost>(
                 },
                 {
                     let view = view.clone();
-                    move |bounds, (), window, cx| paint(&view, bounds, look, window, cx)
+                    move |bounds, (), window, cx| paint(&view, bounds, look, hovered, window, cx)
                 },
             )
             .absolute()
@@ -196,11 +381,21 @@ pub fn flow_element<H: FlowHost>(
             .left_0()
             .size_full(),
         );
+    if hovered.is_some() {
+        root = root.cursor_pointer();
+    }
 
     // The pane lies inside the window, so this culls conservatively without last frame's size.
     let viewport = window.viewport_size();
     let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
-    let preview = state.preview(flow).filter(|p| p.start != p.end);
+    let live = live(host).filter(|(p, ..)| p.start != p.end);
+    // Both ends of the selected wire can be picked up while no wire is being dragged.
+    let ends = state
+        .selected_edge()
+        .filter(|_| live.is_none())
+        .and_then(|id| flow.edge(id))
+        .map(|edge| edge.connection);
+    let detached = live.and_then(|(_, _, home)| home);
     let r = HANDLE_RADIUS;
     // Legible at 50%: text and insets stop shrinking before the header does.
     let font = (13. * zoom).clamp(10., 22.);
@@ -208,10 +403,10 @@ pub fn flow_element<H: FlowHost>(
     for node in flow.nodes() {
         let at = state.screen(state.position(flow, node));
         let frame = state.size(flow, node) * zoom;
-        if at.x - r > width
-            || at.y - r > height
-            || at.x + frame.x + r < 0.
-            || at.y + frame.y + r < 0.
+        if at.x - SOCKET_HIT > width
+            || at.y - SOCKET_HIT > height
+            || at.x + frame.x + SOCKET_HIT < 0.
+            || at.y + frame.y + SOCKET_HIT < 0.
         {
             continue;
         }
@@ -340,29 +535,82 @@ pub fn flow_element<H: FlowHost>(
             let Some(c) = state.anchor(flow, ep) else {
                 continue;
             };
-            let (inner, ring) = match preview {
-                Some(p) if p.candidate == Some(ep) && p.valid => (look.accent, look.accent),
-                Some(p) if p.candidate == Some(ep) => (look.card, look.danger),
-                _ => (look.card, look.edge),
+            // Hollow when free, filled with the type colour when wired.
+            let color = host.socket_color(handle.socket, cx);
+            let mut inner = if flow.degree(ep) > usize::from(Some(ep) == detached) {
+                color
+            } else {
+                look.card
             };
+            let mut ring = color;
+            let mut halo = None;
+            let mut alpha = 1.;
+            let mut cursor = CursorStyle::Crosshair;
+            match live {
+                Some((p, candidate, home)) => {
+                    if candidate == Some(ep) && p.valid {
+                        (inner, ring) = (color, look.accent);
+                        halo = Some((look.accent.opacity(0.45), 4.));
+                    } else if candidate == Some(ep) {
+                        (inner, ring) = (look.card, look.danger);
+                        halo = Some((look.danger.opacity(0.3), 3.));
+                    } else if ep == p.wire.fixed {
+                        inner = color;
+                        halo = Some((color.opacity(0.35), 3.));
+                    } else if Some(ep) == home {
+                        // The end the wire left keeps its resting look.
+                    } else if state.can_drop(flow, ep) {
+                        halo = Some((color.opacity(0.3), 3.));
+                    } else {
+                        alpha = 0.28;
+                    }
+                }
+                None if ends.is_some_and(|w| w.source == ep || w.target == ep) => {
+                    (inner, ring) = (color, look.accent);
+                    halo = Some((look.accent.opacity(0.4), 3.5));
+                    cursor = CursorStyle::OpenHand;
+                }
+                None => {}
+            }
+            let mut dot = div()
+                .size(px(2. * r))
+                .rounded_full()
+                .border_2()
+                .border_color(ring)
+                .bg(inner)
+                .group_hover("gc-flow-socket", move |style| {
+                    style.size(px(2. * r + 3.)).shadow(vec![
+                        BoxShadow::new(px(0.), px(0.), color.opacity(0.35)).spread_radius(px(3.)),
+                    ])
+                });
+            if let Some((tint, spread)) = halo {
+                dot = dot.shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), tint).spread_radius(px(spread)),
+                ]);
+            }
             handles.push(
                 div()
                     .absolute()
-                    .left(px(c.x - r))
-                    .top(px(c.y - r))
-                    .size(px(2. * r))
-                    .rounded_full()
-                    .border_2()
-                    .border_color(ring)
-                    .bg(inner)
-                    .cursor(CursorStyle::Crosshair)
-                    .hover(move |style| style.border_color(accent))
+                    .left(px(c.x - SOCKET_HIT))
+                    .top(px(c.y - SOCKET_HIT))
+                    .size(px(2. * SOCKET_HIT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(alpha)
+                    .group("gc-flow-socket")
+                    .cursor(cursor)
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(on_press(&pane, move |_: &H, _, _: &MouseDownEvent| {
-                            Some(Press::Handle(ep))
+                        cx.listener(on_press(&pane, move |_: &H, _, e: &MouseDownEvent| {
+                            Some(if e.modifiers.control && e.modifiers.alt {
+                                Press::Fresh(ep)
+                            } else {
+                                Press::Handle(ep)
+                            })
                         })),
-                    ),
+                    )
+                    .child(dot),
             );
         }
     }
@@ -417,55 +665,87 @@ pub fn flow_element<H: FlowHost>(
     )
 }
 
-/// Paint world-aligned grid, edges and the connection preview, then register root
+/// Paint world-aligned grid, wires and the connection preview, then register root
 /// listeners so a gesture follows the pointer anywhere and ends exactly once.
 fn paint<H: FlowHost>(
     view: &Entity<H>,
     bounds: Bounds<Pixels>,
     look: Look,
+    hovered: Option<EdgeId>,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let cx: &App = cx;
     let host = view.read(cx);
     let (flow, state) = host.flow();
     let zoom = state.zoom();
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
         grid(state, bounds, look.dot, window);
-        let width = (1.5 * zoom).max(1.);
+        let width = (1.75 * zoom).clamp(1.25, 4.5);
+        let live = live(host).filter(|(p, ..)| p.start != p.end);
+        // The moving wire is drawn by its preview; the selected wire is drawn on top.
+        let moving = live.and_then(|(p, ..)| p.wire.edge);
+        let selected = state.selected_edge();
+        let mut chosen = None;
         for edge in flow.edges() {
-            let c = edge.connection;
-            let (Some(a), Some(b)) = (
-                state.world_anchor(flow, c.source),
-                state.world_anchor(flow, c.target),
-            ) else {
+            if Some(edge.id) == moving {
+                continue;
+            }
+            if Some(edge.id) == selected {
+                chosen = Some(edge);
+                continue;
+            }
+            let Some(path) = route(host, edge) else {
                 continue;
             };
-            let path = host.router(Some(edge)).route(a, b);
-            let color = if state.selected(c.source.node) || state.selected(c.target.node) {
-                look.accent.opacity(0.85)
-            } else {
-                look.edge
+            let c = edge.connection;
+            let lit = Some(edge.id) == hovered
+                || state.selected(c.source.node)
+                || state.selected(c.target.node);
+            let alpha = match (live.is_some(), lit) {
+                (true, _) => 0.4,
+                (false, true) => 1.,
+                (false, false) => 0.8,
             };
+            let width = if lit { width + 1. } else { width };
+            let color = wire_color(host, c, cx).opacity(alpha);
             stroke(window, bounds, state, &path, width, color, false);
         }
-        if let Some(p) = state.preview(flow).filter(|p| p.start != p.end) {
-            let (color, dashed) = match (p.candidate, p.valid) {
-                (Some(_), true) => (look.accent, false),
-                (Some(_), false) => (look.danger, true),
-                (None, _) => (look.accent.opacity(0.75), true),
+        if let Some(edge) = chosen
+            && let Some(path) = route(host, edge)
+        {
+            // A glow, a pane-coloured casing to part it from crossing wires, then the wire.
+            let color = wire_color(host, edge.connection, cx);
+            let glow = look.accent.opacity(0.3);
+            stroke(window, bounds, state, &path, width + 9., glow, false);
+            stroke(window, bounds, state, &path, width + 4., look.pane, false);
+            stroke(window, bounds, state, &path, width + 1.5, color, false);
+        }
+        if let Some((p, candidate, _)) = live {
+            let color = flow
+                .handle(p.wire.fixed)
+                .map_or(look.accent, |h| host.socket_color(h.socket, cx));
+            let (color, dashed) = match candidate {
+                Some(_) if p.valid => (color, false),
+                Some(_) => (look.danger, true),
+                None => (color.opacity(0.9), true),
             };
             let path = host
                 .router(None)
                 .route(state.world(p.start), state.world(p.end));
-            stroke(
-                window,
-                bounds,
-                state,
-                &path,
-                (2. * zoom).max(1.5),
-                color,
-                dashed,
-            );
+            stroke(window, bounds, state, &path, width + 1., color, dashed);
+            if candidate.is_none() {
+                let loose = match p.wire.fixed.role {
+                    Role::Source => p.end,
+                    Role::Target => p.start,
+                };
+                let radius = 4.;
+                let dot = Bounds::new(
+                    bounds.origin + point(px(loose.x - radius), px(loose.y - radius)),
+                    size(px(2. * radius), px(2. * radius)),
+                );
+                window.paint_quad(fill(dot, color).corner_radii(px(radius)));
+            }
         }
     });
 
@@ -484,7 +764,8 @@ fn paint<H: FlowHost>(
                 }
                 // A move without the button means the release was lost.
                 if e.pressed_button == Some(MouseButton::Left) {
-                    state.drag(flow, local(origin, e.position));
+                    let at = local(origin, e.position);
+                    state.drag_over(flow, at, inside(map_frame(extent(bounds)), at));
                 } else {
                     state.cancel();
                 }
@@ -502,8 +783,12 @@ fn paint<H: FlowHost>(
             if !state.active() {
                 return;
             }
-            let request = if bounds.contains(&e.position) {
-                state.release(flow, local(origin, e.position))
+            let at = local(origin, e.position);
+            // A wire dropped through the overview neither connects nor asks for a node.
+            let through_map =
+                state.preview(flow).is_some() && inside(map_frame(extent(bounds)), at);
+            let request = if bounds.contains(&e.position) && !through_map {
+                state.release(flow, at)
             } else {
                 state.cancel();
                 None

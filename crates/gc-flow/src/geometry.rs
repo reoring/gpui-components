@@ -108,6 +108,95 @@ impl MiniMap {
     }
 }
 
+impl EdgePath {
+    /// Pick the routed centerline. Both the point and the tolerance are in world units.
+    pub fn hit_test(&self, world: Vec2, tolerance: f32) -> bool {
+        if tolerance < 0. || !tolerance.is_finite() {
+            return false;
+        }
+        let radius = Vec2::new(tolerance, tolerance);
+        if !self.bounds.intersects(Rect {
+            min: world - radius,
+            max: world + radius,
+        }) {
+            return false;
+        }
+
+        const MAX_DEPTH: u8 = 16;
+        let tolerance = f64::from(tolerance);
+        let mut from = self.start;
+        for &segment in &self.segments {
+            let (to, hit) = match segment {
+                Segment::Line(to) => (
+                    to,
+                    segment_distance_squared(world, from, to) <= tolerance * tolerance,
+                ),
+                Segment::Quadratic(a, to) => {
+                    (to, hit_curve([from, a, to], world, tolerance, MAX_DEPTH))
+                }
+                Segment::Cubic(a, b, to) => {
+                    (to, hit_curve([from, a, b, to], world, tolerance, MAX_DEPTH))
+                }
+            };
+            if hit {
+                return true;
+            }
+            from = to;
+        }
+        false
+    }
+}
+
+// Widen before taking products so squared distances stay finite for long wires.
+fn segment_distance_squared(point: Vec2, a: Vec2, b: Vec2) -> f64 {
+    let dx = f64::from(b.x) - f64::from(a.x);
+    let dy = f64::from(b.y) - f64::from(a.y);
+    let x = f64::from(point.x) - f64::from(a.x);
+    let y = f64::from(point.y) - f64::from(a.y);
+    let along = x * dx + y * dy;
+    if along <= 0. {
+        // Also covers coincident endpoints.
+        return x * x + y * y;
+    }
+    let length_squared = dx * dx + dy * dy;
+    if along >= length_squared {
+        let x = f64::from(point.x) - f64::from(b.x);
+        let y = f64::from(point.y) - f64::from(b.y);
+        return x * x + y * y;
+    }
+    let cross = x * dy - y * dx;
+    cross * cross / length_squared
+}
+
+fn hit_curve<const N: usize>(mut left: [Vec2; N], world: Vec2, tolerance: f64, depth: u8) -> bool {
+    let a = left[0];
+    let b = left[N - 1];
+    let distance = segment_distance_squared(world, a, b).sqrt();
+    // The control hull bounds the curve's deviation from the finite chord. Conversely
+    // the curve projects onto the entire chord. Only split if that error can change
+    // the hit decision, including for collinear controls beyond either endpoint.
+    let margin = distance - tolerance;
+    if depth == 0
+        || left[1..N - 1]
+            .iter()
+            .all(|&p| segment_distance_squared(p, a, b) <= margin * margin)
+    {
+        return distance <= tolerance;
+    }
+
+    // De Casteljau at t = 1/2. Each row leaves one point on each child.
+    let mut right = left;
+    for row in 1..N {
+        for i in (row..N).rev() {
+            let p = left[i - 1];
+            let q = left[i];
+            left[i] = Vec2::new(p.x.midpoint(q.x), p.y.midpoint(q.y));
+        }
+        right[N - 1 - row] = left[N - 1];
+    }
+    hit_curve(left, world, tolerance, depth - 1) || hit_curve(right, world, tolerance, depth - 1)
+}
+
 // Adapted from xyflow `packages/system/src/utils/edges/{bezier-edge,smoothstep-edge}.ts`
 // at a50bf035631cc993177a5d93745363433bba71ab (MIT, see LICENSE-xyflow).
 // Only right-hand outputs and left-hand inputs are needed. All lengths are world units.
@@ -264,6 +353,69 @@ mod tests {
         Route::Step,
         Route::SmoothStep,
     ];
+
+    #[test]
+    fn picks_follow_each_route_not_its_bounds_or_control_polygon() {
+        let end = Vec2::new(128., 64.);
+        let diagonal = Vec2::new(32., 16.);
+        let corner = Vec2::new(64., 0.);
+        // Exact samples at t = 1/4 on the cubic and t = 1/2 on the first rounded bend.
+        let cubic = Vec2::new(38., 10.);
+        let rounded = Vec2::new(62.75, 1.25);
+        for (route, on, off) in [
+            (Route::Straight, diagonal, cubic),
+            (Route::Bezier, cubic, diagonal),
+            (Route::Step, corner, rounded),
+            (Route::SmoothStep, rounded, corner),
+        ] {
+            let path = route.route(Vec2::ZERO, end);
+            assert!(path.hit_test(on, 0.01), "{route:?}");
+            assert!(!path.hit_test(off, 1.), "{route:?}");
+        }
+    }
+
+    #[test]
+    fn backward_picks_include_overshoot_but_not_the_entire_hull() {
+        let source = Vec2::new(64., 0.);
+        let cubic = Route::Bezier.route(source, Vec2::ZERO);
+        // Both controls lie on the same line as the endpoints, but outside the chord.
+        assert!(cubic.hit_test(Vec2::new(73., 0.), 0.1));
+        assert!(!cubic.hit_test(Vec2::new(80., 0.), 1.));
+        for route in [Route::Step, Route::SmoothStep] {
+            let path = route.route(source, Vec2::ZERO);
+            assert!(path.hit_test(Vec2::new(32., -20.), 1.));
+            assert!(!path.hit_test(Vec2::new(32., 0.), 1.));
+        }
+    }
+
+    #[test]
+    fn picks_use_a_closed_disk_at_endpoints_and_on_zero_length_paths() {
+        let end = Vec2::new(16., 12.);
+        let point = end + Vec2::new(3., 4.);
+        for route in ROUTES {
+            for start in [Vec2::ZERO, end] {
+                let path = route.route(start, end);
+                assert!(path.hit_test(end, 0.));
+                assert!(path.hit_test(point, 5.));
+                assert!(!path.hit_test(point, 4.9));
+            }
+        }
+    }
+
+    #[test]
+    fn world_tolerance_preserves_screen_distance_on_diagonals_at_each_zoom() {
+        // These paths have the same tangent at the midpoint.
+        let normal = Vec2::new(-0.6, 0.8);
+        for (route, height) in [(Route::Straight, 120.), (Route::Bezier, 60.)] {
+            let end = Vec2::new(160., height);
+            let path = route.route(Vec2::ZERO, end);
+            for zoom in [0.5, 1., 2.] {
+                let at = |pixels: f32| end * 0.5 + normal * (pixels / zoom);
+                assert!(path.hit_test(at(6.9), 7. / zoom));
+                assert!(!path.hit_test(at(7.1), 7. / zoom));
+            }
+        }
+    }
 
     #[test]
     fn paths_cross_the_pane_even_when_both_handles_are_offscreen() {

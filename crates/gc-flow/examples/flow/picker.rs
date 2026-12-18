@@ -1,0 +1,305 @@
+use super::*;
+use catalog::{CATALOG, Spec, type_name};
+use gpui_kit::base::input::{Enter, Escape, MoveDown, MoveUp};
+use gpui_kit::component::input::Input;
+
+#[derive(Clone, Copy)]
+struct Choice {
+    spec: &'static Spec,
+    port: Option<usize>,
+}
+
+pub struct Picker {
+    base: Revision,
+    position: Vec2,
+    wire: Option<Wire>,
+    input: Entity<InputState>,
+    choices: Vec<Choice>,
+    selected: usize,
+}
+
+impl Picker {
+    pub fn pending_wire(&self, revision: Revision) -> Option<(Wire, Vec2)> {
+        (self.base == revision).then_some((self.wire?, self.position))
+    }
+
+    fn filter(&mut self, flow: &Document, query: &str) {
+        self.selected = 0;
+        self.choices.clear();
+        let query = query.trim().to_lowercase();
+        for &spec in CATALOG {
+            if !query.is_empty() && !spec.name.to_lowercase().contains(&query) {
+                continue;
+            }
+            if let Some(wire) = self.wire {
+                let Some(fixed) = flow.handle(wire.fixed) else {
+                    continue;
+                };
+                for (ix, port) in spec.ports.iter().enumerate() {
+                    if port.role != fixed.role && fixed.socket.accepts(port.socket) {
+                        self.choices.push(Choice {
+                            spec,
+                            port: Some(ix),
+                        });
+                    }
+                }
+            } else {
+                self.choices.push(Choice { spec, port: None });
+            }
+        }
+    }
+}
+
+impl Example {
+    pub fn open_picker(
+        &mut self,
+        base: Revision,
+        position: Vec2,
+        wire: Option<Wire>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if base != self.flow.revision() {
+            return;
+        }
+        self.state.cancel();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find a node…"));
+        cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(picker) = &mut this.picker
+            {
+                picker.filter(&this.flow, &input.read(cx).value());
+                cx.notify();
+            }
+        })
+        .detach();
+        input.update(cx, |input, cx| input.focus(window, cx));
+        let mut picker = Picker {
+            base,
+            position,
+            wire,
+            input,
+            choices: Vec::new(),
+            selected: 0,
+        };
+        picker.filter(&self.flow, "");
+        self.picker = Some(picker);
+        cx.notify();
+    }
+
+    pub fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub fn picker_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        let len = picker.choices.len();
+        match key {
+            "escape" => self.close_picker(window, cx),
+            "enter" => {
+                let ix = picker.selected;
+                self.choose(ix, window, cx);
+            }
+            "down" if len > 0 => picker.selected = (picker.selected + 1) % len,
+            "up" if len > 0 => picker.selected = (picker.selected + len - 1) % len,
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn choose(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.picker.as_ref() else {
+            return;
+        };
+        let Some(&Choice { spec, port }) = picker.choices.get(ix) else {
+            return;
+        };
+        let (base, wire, point) = (picker.base, picker.wire, picker.position);
+        self.close_picker(window, cx);
+        if self.locked && wire.is_some() {
+            self.status = "Connection declined by host".into();
+            return;
+        }
+        let id = NodeId(self.next_id);
+        let mut position = point - spec.size * 0.5;
+        let mut attachment = None;
+        if let (Some(wire), Some(ix)) = (wire, port) {
+            let port = spec.ports[ix];
+            let ep = Endpoint {
+                node: id,
+                role: port.role,
+                key: port.key,
+            };
+            let connection = match port.role {
+                Role::Target => Connection {
+                    source: wire.fixed,
+                    target: ep,
+                },
+                Role::Source => Connection {
+                    source: ep,
+                    target: wire.fixed,
+                },
+            };
+            position = point
+                - Vec2::new(
+                    if port.role == Role::Target {
+                        0.
+                    } else {
+                        spec.size.x
+                    },
+                    port.offset * spec.size.y,
+                );
+            attachment = Some(match wire.edge {
+                Some(edge) => Attachment::Reconnect { edge, connection },
+                None => Attachment::New(Edge {
+                    id: EdgeId(self.next_id),
+                    connection,
+                    data: (),
+                }),
+            });
+        }
+        // Keep the new header reachable for a drop near the edge of the pane.
+        let pane = pane_size(window);
+        let local = self.state.screen(position);
+        let size = spec.size * self.state.zoom();
+        let fit = |v: f32, limit: f32| v.clamp(8., (limit - 8.).max(8.));
+        let origin = self.state.world(Vec2::new(
+            fit(local.x, pane.x - size.x),
+            fit(local.y, pane.y - size.y),
+        ));
+        let node = spec.create(id, origin, window, cx);
+        match self.history.insert(&mut self.flow, base, node, attachment) {
+            Ok(()) => {
+                self.next_id += 1;
+                self.state.reconcile(&self.flow);
+                self.state.clear_selection();
+                self.status = if wire.is_some() {
+                    "Added and connected"
+                } else {
+                    "Node added"
+                }
+                .into();
+            }
+            Err(err) => self.status = format!("Declined: {err:?}").into(),
+        }
+        cx.notify();
+    }
+
+    pub fn picker_overlay(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let picker = self.picker.as_ref().expect("picker open");
+        let point = self.state.screen(picker.position);
+        let pane = pane_size(window);
+        let width = 244.;
+        let left = match picker.wire.map(|w| w.fixed.role) {
+            Some(Role::Target) => point.x - width - 10.,
+            Some(Role::Source) => point.x + 10.,
+            None => point.x,
+        };
+        let x = left.clamp(0., (pane.x - width).max(0.));
+        let y = point.y.clamp(0., (pane.y - 250.).max(0.));
+        let heading = if let Some(fixed) = picker.wire.and_then(|w| self.flow.handle(w.fixed)) {
+            format!(
+                "{} · {}",
+                if fixed.role == Role::Source {
+                    "Connect to"
+                } else {
+                    "Connect from"
+                },
+                type_name(fixed.socket)
+            )
+        } else {
+            "Add node".to_string()
+        };
+        let mut menu = v_flex()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(width))
+            .p_2()
+            .gap_1()
+            .rounded_lg()
+            .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border)
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // The Kit input binds these keys before raw key events reach the editor.
+            .capture_action(cx.listener(|this, _: &Enter, w, cx| this.picker_key("enter", w, cx)))
+            .capture_action(cx.listener(|this, _: &Escape, w, cx| this.picker_key("escape", w, cx)))
+            .capture_action(cx.listener(|this, _: &MoveUp, w, cx| this.picker_key("up", w, cx)))
+            .capture_action(cx.listener(|this, _: &MoveDown, w, cx| this.picker_key("down", w, cx)))
+            .child(
+                div()
+                    .px_1()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(heading),
+            )
+            .child(Input::new(&picker.input).small().aria_label("Find a node"));
+        if picker.choices.is_empty() {
+            menu = menu.child(
+                div()
+                    .p_2()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("No matching nodes"),
+            );
+        }
+        for (ix, choice) in picker.choices.iter().enumerate() {
+            let spec = choice.spec;
+            let port = spec.ports[choice.port.unwrap_or(0)];
+            let hint = choice
+                .port
+                .map_or_else(|| type_name(port.socket), |index| spec.labels[index]);
+            let muted = cx.theme().muted;
+            let color = self.socket_color(port.socket, cx);
+            menu = menu.child(
+                h_flex()
+                    .id(("choice", ix))
+                    .h(px(32.))
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(ix == picker.selected, |row| row.bg(muted))
+                    .hover(move |s| s.bg(muted))
+                    .child(div().size(px(8.)).rounded_full().bg(color))
+                    .child(div().flex_1().text_sm().child(spec.name))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(hint),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.choose(ix, window, cx)
+                    })),
+            );
+        }
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    this.close_picker(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(menu)
+    }
+}

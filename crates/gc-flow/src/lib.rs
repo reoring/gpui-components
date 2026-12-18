@@ -6,7 +6,9 @@ pub use gc_diagram_model::Vec2;
 
 mod core;
 mod geometry;
+mod history;
 pub use geometry::fit_transform;
+pub use history::History;
 
 #[cfg(feature = "ui")]
 mod registry;
@@ -41,7 +43,6 @@ pub struct Endpoint {
     pub key: u32,
 }
 
-/// The proof uses right-hand outputs and left-hand inputs.
 /// Application-defined data type. Zero accepts all types.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Socket(pub u32);
@@ -103,9 +104,15 @@ pub enum Edit {
     Delete(Vec<NodeId>),
     Connect(Connection),
     Disconnect(EdgeId),
-    Reconnect { edge: EdgeId, connection: Connection },
+    Reconnect {
+        edge: EdgeId,
+        connection: Connection,
+    },
     /// A request to the host picker, never applied directly.
-    InsertAt { position: Vec2, wire: Option<Wire> },
+    InsertAt {
+        position: Vec2,
+        wire: Option<Wire>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -125,7 +132,10 @@ pub struct Wire {
 #[derive(Debug)]
 pub enum Attachment<E> {
     New(Edge<E>),
-    Reconnect { edge: EdgeId, connection: Connection },
+    Reconnect {
+        edge: EdgeId,
+        connection: Connection,
+    },
 }
 
 /// The native adapter identifies the press owner, never the destination of a drop.

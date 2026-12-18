@@ -4,8 +4,8 @@ use std::{
 };
 
 use crate::{
-    Connection, Edge, EdgeId, Edit, EditRequest, Endpoint, HANDLE_RADIUS, Handle, MiniMap, Node,
-    NodeId, Press, Preview, Rect, Revision, Role, Vec2, fit_transform,
+    Attachment, Connection, Edge, EdgeId, Edit, EditRequest, Endpoint, HANDLE_RADIUS, Handle,
+    MiniMap, Node, NodeId, Press, Preview, Rect, Revision, Role, Vec2, Wire, fit_transform,
 };
 
 const MIN_ZOOM: f32 = 0.5;
@@ -30,12 +30,19 @@ pub enum FlowError {
     DuplicateConnection(Connection),
     MissingNode(NodeId),
     MissingHandle(Endpoint),
+    MissingEdge(EdgeId),
     ParentCycle(NodeId),
     EmptyBatch,
     NestedMove(NodeId),
     InvalidGeometry(NodeId),
     InvalidOffset(Endpoint),
     WrongDirection(Connection),
+    SameNode(Connection),
+    IncompatibleSockets(Connection),
+    OccupiedInput(Endpoint),
+    InvalidReconnect(EdgeId),
+    InvalidAttachment(NodeId),
+    HostOnlyEdit,
     EdgeDataMismatch,
     StaleRevision,
 }
@@ -59,6 +66,12 @@ struct Location {
 }
 
 #[derive(Debug)]
+struct PortIndex {
+    slot: usize,
+    degree: usize,
+}
+
+#[derive(Debug)]
 pub struct Flow<N, E> {
     document: Revision,
     revision: Revision,
@@ -66,60 +79,67 @@ pub struct Flow<N, E> {
     edges: Vec<Edge<E>>,
     node_index: HashMap<NodeId, Location>,
     parents_first: Vec<NodeId>,
-    handle_index: HashMap<Endpoint, usize>,
-    edge_ids: HashSet<EdgeId>,
+    handle_index: HashMap<Endpoint, PortIndex>,
+    edge_index: HashMap<EdgeId, usize>,
     connections: HashSet<(Endpoint, Endpoint)>,
+    single_inputs: HashMap<Endpoint, EdgeId>,
 }
 
 impl<N, E> Flow<N, E> {
     pub fn try_new(nodes: Vec<Node<N>>, edges: Vec<Edge<E>>) -> Result<Self, FlowError> {
-        let mut node_index = HashMap::with_capacity(nodes.len());
-        let mut handle_index = HashMap::new();
-        for (i, node) in nodes.iter().enumerate() {
-            let location = Location {
-                index: i,
-                world: Vec2::ZERO,
-            };
-            if node_index.insert(node.id, location).is_some() {
-                return Err(FlowError::DuplicateNode(node.id));
-            }
-            if !finite(node.min_size)
-                || node.min_size.x <= 0.
-                || node.min_size.y <= 0.
-                || node.size.x < node.min_size.x
-                || node.size.y < node.min_size.y
-                || !finite(node.position + node.size)
-            {
-                return Err(FlowError::InvalidGeometry(node.id));
-            }
-            for (j, handle) in node.handles.iter().enumerate() {
-                let ep = endpoint(node.id, handle);
-                if !(0.0..=1.0).contains(&handle.offset) {
-                    return Err(FlowError::InvalidOffset(ep));
-                }
-                if handle_index.insert(ep, j).is_some() {
-                    return Err(FlowError::DuplicateHandle(ep));
-                }
-            }
-        }
         let document = Revision::fresh();
         let mut flow = Self {
             document,
             revision: document,
             parents_first: Vec::with_capacity(nodes.len()),
-            node_index,
-            handle_index,
-            edge_ids: HashSet::with_capacity(edges.len()),
+            node_index: HashMap::with_capacity(nodes.len()),
+            handle_index: HashMap::new(),
+            edge_index: HashMap::with_capacity(edges.len()),
             connections: HashSet::with_capacity(edges.len()),
+            single_inputs: HashMap::new(),
             nodes,
             edges,
         };
+        for i in 0..flow.nodes.len() {
+            flow.index_node(i, Vec2::ZERO)?;
+        }
         flow.resolve_parents()?;
         for i in 0..flow.edges.len() {
             let edge = &flow.edges[i];
             flow.register_edge(edge.id, edge.connection)?;
         }
         Ok(flow)
+    }
+
+    fn index_node(&mut self, index: usize, world: Vec2) -> Result<(), FlowError> {
+        let node = &self.nodes[index];
+        let location = Location { index, world };
+        if self.node_index.insert(node.id, location).is_some() {
+            return Err(FlowError::DuplicateNode(node.id));
+        }
+        if !finite(node.min_size)
+            || node.min_size.x <= 0.
+            || node.min_size.y <= 0.
+            || node.size.x < node.min_size.x
+            || node.size.y < node.min_size.y
+            || !finite(node.position + node.size)
+        {
+            return Err(FlowError::InvalidGeometry(node.id));
+        }
+        for (j, handle) in node.handles.iter().enumerate() {
+            let ep = endpoint(node.id, handle);
+            if !(0.0..=1.0).contains(&handle.offset) {
+                return Err(FlowError::InvalidOffset(ep));
+            }
+            if self
+                .handle_index
+                .insert(ep, PortIndex { slot: j, degree: 0 })
+                .is_some()
+            {
+                return Err(FlowError::DuplicateHandle(ep));
+            }
+        }
+        Ok(())
     }
 
     // Unwind each new chain parent first, without recursion or changing paint order.
@@ -176,27 +196,165 @@ impl<N, E> Flow<N, E> {
         &self.edges
     }
 
-    fn validate_connection(&self, c: Connection) -> Result<(), FlowError> {
+    pub fn revision(&self) -> Revision {
+        self.revision
+    }
+
+    pub fn handle(&self, ep: Endpoint) -> Option<&Handle> {
+        let index = self.handle_index.get(&ep)?;
+        Some(&self.nodes[self.node_index[&ep.node].index].handles[index.slot])
+    }
+
+    pub fn node(&self, id: NodeId) -> Option<&Node<N>> {
+        self.node_index.get(&id).map(|loc| &self.nodes[loc.index])
+    }
+
+    /// The wire occupying a single-input socket, if any.
+    pub fn incoming_single(&self, input: Endpoint) -> Option<&Edge<E>> {
+        self.single_inputs.get(&input).and_then(|&id| self.edge(id))
+    }
+
+    pub fn edge(&self, id: EdgeId) -> Option<&Edge<E>> {
+        self.edge_index.get(&id).map(|&i| &self.edges[i])
+    }
+
+    pub fn degree(&self, endpoint: Endpoint) -> usize {
+        self.handle_index
+            .get(&endpoint)
+            .map_or(0, |port| port.degree)
+    }
+
+    pub(crate) fn into_parts(self) -> (Vec<Node<N>>, Vec<Edge<E>>) {
+        (self.nodes, self.edges)
+    }
+
+    fn validate_connection(&self, c: Connection, edge: Option<EdgeId>) -> Result<(), FlowError> {
         if c.source.role != Role::Source || c.target.role != Role::Target {
             return Err(FlowError::WrongDirection(c));
         }
-        for ep in [c.source, c.target] {
-            if !self.handle_index.contains_key(&ep) {
-                return Err(FlowError::MissingHandle(ep));
-            }
+        if c.source.node == c.target.node {
+            return Err(FlowError::SameNode(c));
+        }
+        let source = self
+            .handle(c.source)
+            .ok_or(FlowError::MissingHandle(c.source))?;
+        let target = self
+            .handle(c.target)
+            .ok_or(FlowError::MissingHandle(c.target))?;
+        if !source.socket.accepts(target.socket) {
+            return Err(FlowError::IncompatibleSockets(c));
         }
         if self.connections.contains(&(c.source, c.target)) {
             return Err(FlowError::DuplicateConnection(c));
         }
+        if let Some(id) = edge {
+            let &i = self.edge_index.get(&id).ok_or(FlowError::MissingEdge(id))?;
+            let old = self.edges[i].connection;
+            if old.source != c.source && old.target != c.target {
+                return Err(FlowError::InvalidReconnect(id));
+            }
+        }
+        if let Some(&id) = self.single_inputs.get(&c.target)
+            && Some(id) != edge
+        {
+            return Err(FlowError::OccupiedInput(c.target));
+        }
         Ok(())
     }
 
+    fn index_connection(&mut self, id: EdgeId, c: Connection) {
+        self.connections.insert((c.source, c.target));
+        for ep in [c.source, c.target] {
+            self.handle_index.get_mut(&ep).unwrap().degree += 1;
+        }
+        if self.handle(c.target).unwrap().single {
+            self.single_inputs.insert(c.target, id);
+        }
+    }
+
     fn register_edge(&mut self, id: EdgeId, c: Connection) -> Result<(), FlowError> {
-        self.validate_connection(c)?;
-        if !self.edge_ids.insert(id) {
+        self.validate_connection(c, None)?;
+        if self.edge_index.contains_key(&id) {
             return Err(FlowError::DuplicateEdge(id));
         }
-        self.connections.insert((c.source, c.target));
+        self.edge_index.insert(id, self.edge_index.len());
+        self.index_connection(id, c);
+        Ok(())
+    }
+
+    fn attach(&mut self, attachment: Attachment<E>) -> Result<(), FlowError> {
+        match attachment {
+            Attachment::New(edge) => {
+                self.register_edge(edge.id, edge.connection)?;
+                self.edges.push(edge);
+            }
+            Attachment::Reconnect { edge, connection } => {
+                self.validate_connection(connection, Some(edge))?;
+                let i = self.edge_index[&edge];
+                let old = self.edges[i].connection;
+                self.connections.remove(&(old.source, old.target));
+                self.single_inputs.remove(&old.target);
+                for ep in [old.source, old.target] {
+                    self.handle_index.get_mut(&ep).unwrap().degree -= 1;
+                }
+                self.edges[i].connection = connection;
+                self.index_connection(edge, connection);
+            }
+        }
+        Ok(())
+    }
+
+    /// Commit a picker choice and its optional wire as one graph revision.
+    pub fn insert(
+        &mut self,
+        base: Revision,
+        node: Node<N>,
+        attachment: Option<Attachment<E>>,
+    ) -> Result<(), FlowError> {
+        if base != self.revision {
+            return Err(FlowError::StaleRevision);
+        }
+        let id = node.id;
+        if self.node_index.contains_key(&id) {
+            return Err(FlowError::DuplicateNode(id));
+        }
+        let world = match node.parent {
+            Some(parent) if parent == id => return Err(FlowError::ParentCycle(id)),
+            Some(parent) => self.location(parent)?.world + node.position,
+            None => node.position,
+        };
+        if !finite(world + node.size) {
+            return Err(FlowError::InvalidGeometry(id));
+        }
+        if let Some(link) = &attachment {
+            let c = match link {
+                Attachment::New(edge) => edge.connection,
+                Attachment::Reconnect { connection, .. } => *connection,
+            };
+            if c.source.node != id && c.target.node != id {
+                return Err(FlowError::InvalidAttachment(id));
+            }
+        }
+
+        // Stage only the new node so the ordinary connection checks see its sockets.
+        // No existing edge or index changes until all checks have passed.
+        let index = self.nodes.len();
+        self.nodes.push(node);
+        let result = self
+            .index_node(index, world)
+            .and_then(|_| match attachment {
+                Some(link) => self.attach(link),
+                None => Ok(()),
+            });
+        if let Err(error) = result {
+            self.node_index.remove(&id);
+            for handle in self.nodes.pop().unwrap().handles {
+                self.handle_index.remove(&endpoint(id, &handle));
+            }
+            return Err(error);
+        }
+        self.parents_first.push(id);
+        self.revision = Revision::fresh();
         Ok(())
     }
 
@@ -240,6 +398,25 @@ impl<N, E> Flow<N, E> {
         Ok(())
     }
 
+    fn remove_edges(&mut self, remove: impl Fn(&Edge<E>) -> bool) {
+        let mut index = 0;
+        self.edges.retain(|edge| {
+            if remove(edge) {
+                let Connection { source, target } = edge.connection;
+                self.edge_index.remove(&edge.id);
+                self.connections.remove(&(source, target));
+                self.single_inputs.remove(&target);
+                for ep in [source, target] {
+                    self.handle_index.get_mut(&ep).unwrap().degree -= 1;
+                }
+                return false;
+            }
+            *self.edge_index.get_mut(&edge.id).unwrap() = index;
+            index += 1;
+            true
+        });
+    }
+
     fn delete_nodes(&mut self, ids: Vec<NodeId>) -> Result<(), FlowError> {
         if ids.is_empty() {
             return Err(FlowError::EmptyBatch);
@@ -259,14 +436,9 @@ impl<N, E> Flow<N, E> {
             }
             !removed.contains(id)
         });
-        self.edges.retain(|edge| {
+        self.remove_edges(|edge| {
             let Connection { source, target } = edge.connection;
-            if removed.contains(&source.node) || removed.contains(&target.node) {
-                self.edge_ids.remove(&edge.id);
-                self.connections.remove(&(source, target));
-                return false;
-            }
-            true
+            removed.contains(&source.node) || removed.contains(&target.node)
         });
         self.handle_index
             .retain(|ep, _| !removed.contains(&ep.node));
@@ -280,7 +452,7 @@ impl<N, E> Flow<N, E> {
         Ok(())
     }
 
-    /// Commit a host-approved request. Only a connection needs a fresh edge ID and data.
+    /// Commit a host-approved request. Only `Connect` needs a fresh edge ID and data.
     pub fn apply(
         &mut self,
         request: EditRequest,
@@ -305,14 +477,23 @@ impl<N, E> Flow<N, E> {
                 self.nodes[i].size = size;
             }
             (Edit::Delete(ids), None) => self.delete_nodes(ids)?,
+            (Edit::Disconnect(id), None) => {
+                if !self.edge_index.contains_key(&id) {
+                    return Err(FlowError::MissingEdge(id));
+                }
+                self.remove_edges(|edge| edge.id == id);
+            }
             (Edit::Connect(connection), Some((id, data))) => {
-                self.register_edge(id, connection)?;
-                self.edges.push(Edge {
+                self.attach(Attachment::New(Edge {
                     id,
                     connection,
                     data,
-                });
+                }))?;
             }
+            (Edit::Reconnect { edge, connection }, None) => {
+                self.attach(Attachment::Reconnect { edge, connection })?;
+            }
+            (Edit::InsertAt { .. }, _) => return Err(FlowError::HostOnlyEdit),
             _ => return Err(FlowError::EdgeDataMismatch),
         }
         self.revision = Revision::fresh();
@@ -338,7 +519,11 @@ enum Drag {
         node: NodeId,
         world: Vec2,
     },
-    Connect(Endpoint),
+    Connect {
+        press: Vec2,
+        wire: Wire,
+        occluded: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -354,6 +539,7 @@ pub struct FlowState {
     translation: Vec2,
     document: Option<Revision>,
     selection: HashSet<NodeId>,
+    selected_edge: Option<EdgeId>,
     partial_marquee: bool,
     gesture: Option<Gesture>,
 }
@@ -365,6 +551,7 @@ impl Default for FlowState {
             translation: Vec2::ZERO,
             document: None,
             selection: HashSet::new(),
+            selected_edge: None,
             partial_marquee: false,
             gesture: None,
         }
@@ -418,8 +605,13 @@ impl FlowState {
         &self.selection
     }
 
+    pub fn selected_edge(&self) -> Option<EdgeId> {
+        self.selected_edge
+    }
+
     pub fn clear_selection(&mut self) {
         self.selection.clear();
+        self.selected_edge = None;
     }
 
     /// By default a marquee must fully enclose a node.
@@ -452,11 +644,23 @@ impl FlowState {
             self.clear_selection();
         } else {
             self.selection.retain(|id| flow.node_index.contains_key(id));
+            self.selected_edge = self
+                .selected_edge
+                .filter(|id| flow.edge_index.contains_key(id));
         }
     }
 
     pub fn delete_selection<N, E>(&self, flow: &Flow<N, E>) -> Option<EditRequest> {
-        if self.active() || self.selection.is_empty() || self.document != Some(flow.document) {
+        if self.active() || self.document != Some(flow.document) {
+            return None;
+        }
+        if let Some(id) = self.selected_edge {
+            return flow.edge_index.contains_key(&id).then_some(EditRequest {
+                base: flow.revision,
+                edit: Edit::Disconnect(id),
+            });
+        }
+        if self.selection.is_empty() {
             return None;
         }
         let ids: Vec<_> = flow
@@ -542,78 +746,160 @@ impl FlowState {
     }
 
     pub fn world_anchor<N, E>(&self, flow: &Flow<N, E>, ep: Endpoint) -> Option<Vec2> {
-        let &i = flow.handle_index.get(&ep)?;
+        let handle = flow.handle(ep)?;
         let node = &flow.nodes[flow.node_index[&ep.node].index];
-        Some(self.world_center(flow, node, &node.handles[i]))
+        Some(self.world_center(flow, node, handle))
     }
 
     pub fn anchor<N, E>(&self, flow: &Flow<N, E>, ep: Endpoint) -> Option<Vec2> {
         self.world_anchor(flow, ep).map(|p| self.screen(p))
     }
 
-    // A direct hit wins in paint order. Otherwise snap to the closest nearby centre.
-    fn snap<N, E>(&self, flow: &Flow<N, E>, local: Vec2) -> Option<(Endpoint, Vec2)> {
-        let mut nearest = None;
-        let mut radius = HANDLE_RADIUS * 2.;
-        for node in flow.nodes.iter().rev() {
-            for handle in node.handles.iter().rev() {
-                let center = self.screen(self.world_center(flow, node, handle));
-                let distance = (local - center).length();
-                if distance <= HANDLE_RADIUS {
-                    return Some((endpoint(node.id, handle), center));
-                }
-                if distance < radius {
-                    nearest = Some((endpoint(node.id, handle), center));
-                    radius = distance;
-                }
+    fn start_wire<N, E>(&self, flow: &Flow<N, E>, ep: Endpoint) -> Wire {
+        // A selected edge disambiguates a shared source or a many-wire target.
+        for id in [self.selected_edge, flow.single_inputs.get(&ep).copied()]
+            .into_iter()
+            .flatten()
+        {
+            let Some(&i) = flow.edge_index.get(&id) else {
+                continue;
+            };
+            let Connection { source, target } = flow.edges[i].connection;
+            if source == ep || target == ep {
+                return Wire {
+                    fixed: if source == ep { target } else { source },
+                    edge: Some(id),
+                };
             }
         }
-        nearest
+        Wire {
+            fixed: ep,
+            edge: None,
+        }
     }
 
-    fn connection<N, E>(&self, flow: &Flow<N, E>) -> Option<(Preview, Option<Connection>)> {
+    fn active_wire<N, E>(&self, flow: &Flow<N, E>) -> Option<(Wire, Vec2)> {
         let Gesture {
             base,
             local,
-            drag: Drag::Connect(from),
+            drag: Drag::Connect { wire, .. },
         } = self.gesture?
         else {
             return None;
         };
-        if base != flow.revision {
-            return None;
+        (base == flow.revision).then_some((wire, local))
+    }
+
+    fn wire_edit<N, E>(flow: &Flow<N, E>, wire: Wire, ep: Endpoint) -> Option<Edit> {
+        let (source, target) = match wire.fixed.role {
+            Role::Source => (wire.fixed, ep),
+            Role::Target => (ep, wire.fixed),
+        };
+        let connection = Connection { source, target };
+        // Only fresh drags may take over an occupied input, retaining its edge.
+        let edge = wire
+            .edge
+            .or_else(|| flow.single_inputs.get(&target).copied());
+        flow.validate_connection(connection, edge).ok()?;
+        Some(match edge {
+            Some(edge) => Edit::Reconnect { edge, connection },
+            None => Edit::Connect(connection),
+        })
+    }
+
+    /// Whether an explicit drop on this handle would commit a valid connection.
+    pub fn can_drop<N, E>(&self, flow: &Flow<N, E>, ep: Endpoint) -> bool {
+        self.active_wire(flow)
+            .is_some_and(|(wire, _)| Self::wire_edit(flow, wire, ep).is_some())
+    }
+
+    fn wire_drop<N, E>(
+        &self,
+        flow: &Flow<N, E>,
+        wire: Wire,
+        local: Vec2,
+    ) -> (Option<Endpoint>, Option<Edit>) {
+        // Direct hits win in paint order, even if invalid. Preserve the nearby
+        // snap outside nodes, but never replace an occupied input by body drop.
+        let position = self.world(local);
+        let point = Rect {
+            min: position,
+            max: position,
+        };
+        let mut body = None;
+        let mut nearest = None;
+        let mut radius = HANDLE_RADIUS * 2.;
+        for node in flow.nodes.iter().rev() {
+            let min = self.position(flow, node);
+            let frame = Rect {
+                min,
+                max: min + node.size,
+            };
+            if body.is_none() && frame.contains(point) {
+                body = Some(node);
+            }
+            for handle in node.handles.iter().rev() {
+                let center = self.screen(self.world_center(flow, node, handle));
+                let distance = (local - center).length();
+                if distance <= HANDLE_RADIUS {
+                    let ep = endpoint(node.id, handle);
+                    return (Some(ep), Self::wire_edit(flow, wire, ep));
+                }
+                if distance < radius {
+                    nearest = Some(endpoint(node.id, handle));
+                    radius = distance;
+                }
+            }
         }
-        let fixed = self.anchor(flow, from)?;
-        let hit = self.snap(flow, local);
-        let other = hit.map_or(local, |(_, center)| center);
-        let candidate = hit.map(|(ep, _)| ep);
-        let (start, end) = match from.role {
-            Role::Source => (fixed, other),
-            Role::Target => (other, fixed),
+        if let Some(node) = body {
+            for handle in &node.handles {
+                let ep = endpoint(node.id, handle);
+                if !flow.single_inputs.contains_key(&ep)
+                    && let Some(edit) = Self::wire_edit(flow, wire, ep)
+                {
+                    return (Some(ep), Some(edit));
+                }
+            }
+            return (None, None);
+        }
+        if let Some(ep) = nearest {
+            return (Some(ep), Self::wire_edit(flow, wire, ep));
+        }
+        // A fresh reverse drag keeps the pressed input fixed. The picker must
+        // replace its incoming wire just as a direct drop on an output would.
+        let edge = wire
+            .edge
+            .or_else(|| flow.single_inputs.get(&wire.fixed).copied());
+        let edit = Edit::InsertAt {
+            position,
+            wire: Some(Wire { edge, ..wire }),
         };
-        let connection = candidate
-            .map(|to| match from.role {
-                Role::Source => Connection {
-                    source: from,
-                    target: to,
-                },
-                Role::Target => Connection {
-                    source: to,
-                    target: from,
-                },
-            })
-            .filter(|&c| flow.validate_connection(c).is_ok());
-        let preview = Preview {
-            start,
-            end,
-            candidate,
-            valid: connection.is_some(),
-        };
-        Some((preview, connection))
+        (None, finite(position).then_some(edit))
     }
 
     pub fn preview<N, E>(&self, flow: &Flow<N, E>) -> Option<Preview> {
-        self.connection(flow).map(|(preview, _)| preview)
+        let (wire, local) = self.active_wire(flow)?;
+        let fixed = self.anchor(flow, wire.fixed)?;
+        let (candidate, edit) =
+            if matches!(self.gesture?.drag, Drag::Connect { occluded: true, .. }) {
+                (None, None)
+            } else {
+                self.wire_drop(flow, wire, local)
+            };
+        let other = candidate
+            .and_then(|ep| self.anchor(flow, ep))
+            .unwrap_or(local);
+        let (start, end) = match wire.fixed.role {
+            Role::Source => (fixed, other),
+            Role::Target => (other, fixed),
+        };
+        Some(Preview {
+            wire,
+            start,
+            end,
+            candidate,
+            valid: candidate.is_some() && edit.is_some(),
+        })
     }
 
     pub fn active(&self) -> bool {
@@ -639,7 +925,13 @@ impl FlowState {
                 self.translation = map.pane_size * 0.5 - map.world(local) * self.zoom;
                 Drag::Minimap(map)
             }
+            Press::Edge(id) if flow.edge_index.contains_key(&id) => {
+                self.clear_selection();
+                self.selected_edge = Some(id);
+                return;
+            }
             Press::Toggle(node) if flow.node_index.contains_key(&node) => {
+                self.selected_edge = None;
                 if !self.selection.insert(node) {
                     self.selection.remove(&node);
                 }
@@ -661,7 +953,21 @@ impl FlowState {
                     }
                 }
             }
-            Press::Handle(ep) if flow.handle_index.contains_key(&ep) => Drag::Connect(ep),
+            Press::Handle(ep) | Press::Fresh(ep) if flow.handle_index.contains_key(&ep) => {
+                let wire = if matches!(owner, Press::Fresh(_)) {
+                    Wire {
+                        fixed: ep,
+                        edge: None,
+                    }
+                } else {
+                    self.start_wire(flow, ep)
+                };
+                Drag::Connect {
+                    press: local,
+                    wire,
+                    occluded: false,
+                }
+            }
             _ => return,
         };
         self.gesture = Some(Gesture {
@@ -672,6 +978,10 @@ impl FlowState {
     }
 
     pub fn drag<N, E>(&mut self, flow: &Flow<N, E>, local: Vec2) {
+        self.drag_over(flow, local, false);
+    }
+
+    pub(crate) fn drag_over<N, E>(&mut self, flow: &Flow<N, E>, local: Vec2, over_overlay: bool) {
         let Some(gesture) = &mut self.gesture else {
             return;
         };
@@ -687,7 +997,8 @@ impl FlowState {
                 self.translation = map.pane_size * 0.5 - map.world(local) * self.zoom;
             }
             Drag::Move { press, moving, .. } => *moving |= (local - *press).length() >= 2.,
-            Drag::Marquee { .. } | Drag::Resize { .. } | Drag::Connect(_) => {}
+            Drag::Connect { occluded, .. } => *occluded = over_overlay,
+            Drag::Marquee { .. } | Drag::Resize { .. } => {}
         }
         gesture.local = local;
     }
@@ -746,7 +1057,12 @@ impl FlowState {
                 }
                 Edit::Resize { node, size }
             }
-            Drag::Connect(_) => Edit::Connect(self.connection(flow)?.1?),
+            Drag::Connect { press, wire, .. } => {
+                if (gesture.local - press).length() < 2. {
+                    return None;
+                }
+                self.wire_drop(flow, wire, gesture.local).1?
+            }
         };
         Some(EditRequest {
             base: gesture.base,
@@ -766,6 +1082,7 @@ impl FlowState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Socket;
 
     const YES: Endpoint = Endpoint {
         node: NodeId(1),
@@ -792,12 +1109,17 @@ mod tests {
         }
     }
 
-    fn branch() -> Flow<(), ()> {
-        let handle = |ep: Endpoint, offset| Handle {
+    fn handle(ep: Endpoint, offset: f32) -> Handle {
+        Handle {
+            socket: Socket(0),
+            single: false,
             role: ep.role,
             key: ep.key,
             offset,
-        };
+        }
+    }
+
+    fn branch() -> Flow<(), ()> {
         let nodes = vec![
             Node {
                 handles: vec![handle(YES, 0.25), handle(NO, 0.75)],
@@ -852,6 +1174,331 @@ mod tests {
         view.drag(&flow, input);
         assert!(!view.preview(&flow).unwrap().valid);
         assert_eq!(view.release(&flow, input), None);
+    }
+
+    const SPARE: Endpoint = Endpoint { key: 2, ..INPUT };
+    const BAD: Endpoint = Endpoint { key: 3, ..INPUT };
+    const NEXT: Endpoint = Endpoint {
+        node: NodeId(3),
+        ..INPUT
+    };
+    const SAME: Endpoint = Endpoint {
+        node: YES.node,
+        ..INPUT
+    };
+
+    fn typed() -> Flow<(), &'static str> {
+        let (mut nodes, edges) = branch().into_parts();
+        for output in &mut nodes[0].handles {
+            output.socket = Socket(1);
+        }
+        nodes[0].handles.push(handle(SAME, 0.5));
+        let single = Handle {
+            socket: Socket(1),
+            single: true,
+            ..handle(INPUT, 0.2)
+        };
+        nodes[1].handles = vec![
+            single,
+            Handle {
+                socket: Socket(2),
+                ..handle(BAD, 0.5)
+            },
+            handle(SPARE, 0.8),
+        ];
+        nodes.push(Node {
+            handles: vec![Handle {
+                offset: 0.5,
+                ..single
+            }],
+            ..node(NEXT.node, None, Vec2::new(500., 20.))
+        });
+        let edge = Edge {
+            id: edges[0].id,
+            connection: edges[0].connection,
+            data: "original",
+        };
+        Flow::try_new(nodes, vec![edge]).unwrap()
+    }
+
+    #[test]
+    fn single_input_drag_moves_its_target_and_fresh_drop_replaces_its_source() {
+        let mut flow = typed();
+        let mut view = FlowState::default();
+        let input = view.anchor(&flow, INPUT).unwrap();
+        let next = view.anchor(&flow, NEXT).unwrap();
+        let no = view.anchor(&flow, NO).unwrap();
+        let edge = EdgeId(1);
+        view.press(&flow, Press::Handle(INPUT), input);
+        view.drag(&flow, next);
+        let p = view.preview(&flow).unwrap();
+        assert_eq!(
+            p.wire,
+            Wire {
+                fixed: YES,
+                edge: Some(edge)
+            }
+        );
+        assert!(p.valid && view.can_drop(&flow, NEXT));
+        assert!(!view.can_drop(&flow, INPUT));
+        let request = view.release(&flow, next).unwrap();
+        assert_eq!(flow.edges()[0].connection.target, INPUT);
+        flow.apply(request, None).unwrap();
+        assert_eq!(flow.edges()[0].connection.target, NEXT);
+
+        view.press(&flow, Press::Handle(NO), no);
+        assert!(view.can_drop(&flow, NEXT));
+        let replace = view.release(&flow, next).unwrap();
+        let connection = Connection {
+            source: NO,
+            target: NEXT,
+        };
+        assert_eq!(replace.edit, Edit::Reconnect { edge, connection });
+        flow.apply(replace, None).unwrap();
+        assert_eq!(flow.edges()[0].connection, connection);
+        assert_eq!(
+            (flow.edges()[0].id, flow.edges()[0].data),
+            (edge, "original")
+        );
+
+        view.press(&flow, Press::Fresh(NEXT), next);
+        assert_eq!(view.preview(&flow).unwrap().wire.fixed, NEXT);
+        let position = Vec2::new(180., 200.);
+        assert_eq!(
+            view.release(&flow, position).unwrap().edit,
+            Edit::InsertAt {
+                position,
+                wire: Some(Wire {
+                    fixed: NEXT,
+                    edge: Some(edge)
+                }),
+            }
+        );
+        view.press(&flow, Press::Fresh(NEXT), next);
+        let yes = view.anchor(&flow, YES).unwrap();
+        let reverse = view.release(&flow, yes).unwrap();
+        flow.apply(reverse, None).unwrap();
+        assert_eq!(flow.edges()[0].connection.source, YES);
+        assert_eq!(flow.edges().len(), 1);
+    }
+
+    #[test]
+    fn selected_wire_moves_either_end_and_delete_keeps_both_nodes() {
+        let mut flow = typed();
+        let mut view = FlowState::default();
+        let edge = EdgeId(1);
+        view.press(&flow, Press::Toggle(YES.node), Vec2::ZERO);
+        view.press(&flow, Press::Edge(edge), Vec2::ZERO);
+        assert!(view.selection().is_empty());
+        assert_eq!(view.selected_edge(), Some(edge));
+        for (from, to) in [(YES, NO), (INPUT, SPARE)] {
+            let start = view.anchor(&flow, from).unwrap();
+            let end = view.anchor(&flow, to).unwrap();
+            view.press(&flow, Press::Handle(from), start);
+            assert_eq!(view.delete_selection(&flow), None);
+            let request = view.release(&flow, end).unwrap();
+            flow.apply(request, None).unwrap();
+            view.reconcile(&flow);
+        }
+        assert_eq!(
+            flow.edges()[0].connection,
+            Connection {
+                source: NO,
+                target: SPARE
+            }
+        );
+        let no = view.anchor(&flow, NO).unwrap();
+        let next = view.anchor(&flow, NEXT).unwrap();
+        view.press(&flow, Press::Fresh(NO), no);
+        let fan_out = view.release(&flow, next).unwrap();
+        flow.apply(fan_out, Some((EdgeId(2), "other"))).unwrap();
+        assert_eq!(flow.degree(NO), 2);
+        assert_eq!(flow.degree(YES), 0);
+        assert_eq!(flow.incoming_single(NEXT).unwrap().connection.source, NO);
+        let delete = view.delete_selection(&flow).unwrap();
+        assert_eq!(delete.edit, Edit::Disconnect(edge));
+        flow.apply(delete, None).unwrap();
+        view.reconcile(&flow);
+        assert_eq!(view.selected_edge(), None);
+        assert_eq!(flow.edges().len(), 1);
+        assert_eq!(flow.edges()[0].data, "other");
+        assert!(flow.handle(NO).is_some() && flow.handle(SPARE).is_some());
+        assert_eq!(flow.degree(NO), 1);
+        assert_eq!(flow.degree(SPARE), 0);
+        view.press(&flow, Press::Handle(NEXT), next);
+        assert_eq!(view.preview(&flow).unwrap().wire.fixed, NO);
+    }
+
+    #[test]
+    fn body_skips_occupied_and_incompatible_inputs_but_explicit_hits_do_not_fall_through() {
+        let flow = typed();
+        let mut view = FlowState::default();
+        let no = view.anchor(&flow, NO).unwrap();
+        let body = Vec2::new(350., 70.);
+        view.press(&flow, Press::Handle(NO), no);
+        view.drag(&flow, body);
+        let p = view.preview(&flow).unwrap();
+        assert!(p.valid);
+        assert_eq!(p.candidate, Some(SPARE));
+        assert_eq!(p.end, view.anchor(&flow, SPARE).unwrap());
+        assert_eq!(
+            view.release(&flow, body).unwrap().edit,
+            Edit::Connect(Connection {
+                source: NO,
+                target: SPARE
+            })
+        );
+        for (from, invalid) in [(NO, BAD), (NO, SAME), (NO, YES), (YES, INPUT)] {
+            let start = view.anchor(&flow, from).unwrap();
+            let end = view.anchor(&flow, invalid).unwrap();
+            view.press(&flow, Press::Handle(from), start);
+            view.drag(&flow, end);
+            assert!(!view.can_drop(&flow, invalid));
+            let p = view.preview(&flow).unwrap();
+            assert_eq!(p.candidate, Some(invalid));
+            assert!(!p.valid);
+            assert_eq!(view.release(&flow, end), None);
+        }
+        view.press(&flow, Press::Handle(NO), no);
+        assert_eq!(view.release(&flow, Vec2::new(40., 70.)), None);
+    }
+
+    #[test]
+    fn moving_an_edge_never_evicts_an_unrelated_wire_even_on_direct_apply() {
+        let mut flow = typed();
+        let mut view = FlowState::default();
+        let no = view.anchor(&flow, NO).unwrap();
+        let input = view.anchor(&flow, INPUT).unwrap();
+        let next = view.anchor(&flow, NEXT).unwrap();
+        view.press(&flow, Press::Handle(NO), no);
+        let add = view.release(&flow, next).unwrap();
+        flow.apply(add, Some((EdgeId(2), "other"))).unwrap();
+        view.press(&flow, Press::Handle(INPUT), input);
+        assert!(!view.can_drop(&flow, NEXT));
+        assert_eq!(view.release(&flow, next), None);
+        let base = flow.revision();
+        let connection = Connection {
+            source: YES,
+            target: NEXT,
+        };
+        let edit = Edit::Reconnect {
+            edge: EdgeId(1),
+            connection,
+        };
+        assert_eq!(
+            flow.apply(EditRequest { base, edit }, None),
+            Err(FlowError::OccupiedInput(NEXT))
+        );
+        let edit = Edit::Connect(connection);
+        assert_eq!(
+            flow.apply(EditRequest { base, edit }, Some((EdgeId(3), "third"))),
+            Err(FlowError::OccupiedInput(NEXT))
+        );
+        assert_eq!(flow.revision(), base);
+        assert_eq!(flow.edges()[0].connection.target, INPUT);
+        assert_eq!(flow.edges()[1].connection.source, NO);
+    }
+
+    #[test]
+    fn blank_drop_is_only_a_world_space_proposal_and_insert_rolls_back_bad_attachments() {
+        let mut flow = typed();
+        let mut view = FlowState::default();
+        view.zoom_at(Vec2::ZERO, 2.);
+        view.pan_by(Vec2::new(10., -20.));
+        let input = view.anchor(&flow, INPUT).unwrap();
+        let position = Vec2::new(180., 200.);
+        let blank = view.screen(position);
+        view.press(&flow, Press::Handle(INPUT), input);
+        assert_eq!(view.release(&flow, input), None);
+        view.press(&flow, Press::Handle(INPUT), input);
+        view.drag(&flow, blank);
+        view.cancel();
+        assert_eq!(view.release(&flow, blank), None);
+        view.press(&flow, Press::Handle(INPUT), input);
+        let request = view.release(&flow, blank).unwrap();
+        let base = request.base;
+        let edge = EdgeId(1);
+        assert_eq!(
+            request.edit,
+            Edit::InsertAt {
+                position,
+                wire: Some(Wire {
+                    fixed: YES,
+                    edge: Some(edge)
+                }),
+            }
+        );
+        assert_eq!(flow.apply(request, None), Err(FlowError::HostOnlyEdit));
+        let target = Endpoint {
+            node: ROOT,
+            ..INPUT
+        };
+        let new_node = |socket| Node {
+            handles: vec![Handle {
+                socket,
+                ..handle(target, 0.5)
+            }],
+            ..node(ROOT, Some(INPUT.node), Vec2::new(10., 20.))
+        };
+        let link = |source, target| {
+            Some(Attachment::Reconnect {
+                edge,
+                connection: Connection { source, target },
+            })
+        };
+        for (socket, attachment) in [
+            (Socket(2), link(YES, target)),
+            (Socket(1), link(NO, target)),
+            (Socket(1), link(NO, INPUT)),
+        ] {
+            assert!(flow.insert(base, new_node(socket), attachment).is_err());
+            assert_eq!(flow.revision(), base);
+            assert!(flow.handle(target).is_none());
+            assert_eq!(flow.nodes().len(), 3);
+            assert_eq!(flow.edges()[0].connection.target, INPUT);
+        }
+        flow.insert(base, new_node(Socket(1)), link(YES, target))
+            .unwrap();
+        assert_eq!(flow.edges()[0].connection.target, target);
+        assert_eq!(flow.edges()[0].data, "original");
+        assert_eq!(view.world_anchor(&flow, target), Some(Vec2::new(310., 90.)));
+        assert_eq!(
+            flow.insert(base, new_node(Socket(1)), None),
+            Err(FlowError::StaleRevision)
+        );
+    }
+
+    #[test]
+    fn insert_new_wire_retries_after_bad_handles_and_duplicate_edge_id() {
+        let mut flow = typed();
+        let base = flow.revision();
+        let source = Endpoint { node: ROOT, ..YES };
+        let mut added = node(ROOT, None, Vec2::ZERO);
+        added.handles = vec![handle(source, 0.5); 2];
+        let attachment = |id| {
+            Some(Attachment::New(Edge {
+                id,
+                connection: Connection {
+                    source,
+                    target: NEXT,
+                },
+                data: "new",
+            }))
+        };
+        assert_eq!(
+            flow.insert(base, added.clone(), attachment(EdgeId(2))),
+            Err(FlowError::DuplicateHandle(source))
+        );
+        added.handles.pop();
+        assert_eq!(
+            flow.insert(base, added.clone(), attachment(EdgeId(1))),
+            Err(FlowError::DuplicateEdge(EdgeId(1)))
+        );
+        assert!(flow.handle(source).is_none());
+        flow.insert(base, added, attachment(EdgeId(2))).unwrap();
+        assert_eq!(flow.edges()[1].connection.source, source);
+        assert_eq!(flow.edges()[1].data, "new");
+        assert_ne!(flow.revision(), base);
     }
 
     #[test]

@@ -1,71 +1,45 @@
 //! `cargo run --locked -p gc-flow --example flow`
-//! Drag No to Log. Turn on the lock to see the host decline a valid request.
+//! Drag a socket onto the grid to create and wire a matching node in one edit.
 #![forbid(unsafe_code)]
 
+#[path = "flow/catalog.rs"]
+mod catalog;
+#[path = "flow/picker.rs"]
+mod picker;
+
+use catalog::{BRANCH, CATALOG, Draft, LOG, NUMBER, TEXT};
 use gc_flow::{
-    Connection, Edge, EdgeId, EdgeRouter, Edit, EditRequest, Endpoint, Flow, FlowHost, FlowState,
-    Handle, Node, NodeContent, NodeId, NodeRegistry, NodeView, Role, Route, Vec2, flow_element,
+    Attachment, Connection, Edge, EdgeId, EdgeRouter, Edit, EditRequest, Endpoint, Flow, FlowHost,
+    FlowState, Handle, History, Node, NodeId, NodeRegistry, Revision, Role, Route, Socket, Vec2,
+    Wire, flow_element,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Selectable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
     button::Button,
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
     v_flex,
 };
 use gpui_kit::{prelude::*, *};
+use picker::Picker;
 
-const BRANCH: NodeId = NodeId(1);
-const LOG: NodeId = NodeId(2);
 const TITLE: &str = "Flow — Branch & Log";
+const HISTORY_LIMIT: usize = 100;
+type Document = Flow<Option<Draft>, ()>;
 
-fn document() -> Flow<(), ()> {
-    let size = Vec2::new(232., 170.);
-    let branch = Node {
-        id: BRANCH,
-        kind: "branch".into(),
-        parent: None,
-        min_size: Vec2::new(172., 168.),
-        position: Vec2::new(320., 220.),
-        size,
-        handles: vec![
-            Handle {
-                role: Role::Source,
-                key: 0,
-                offset: 0.62,
-            },
-            Handle {
-                role: Role::Source,
-                key: 1,
-                offset: 0.84,
-            },
-        ],
-        data: (),
-    };
-    let log = Node {
-        id: LOG,
-        kind: "log".into(),
-        parent: None,
-        min_size: Vec2::new(140., 128.),
-        position: Vec2::new(680., 158.),
-        size,
-        handles: vec![Handle {
-            role: Role::Target,
-            key: 0,
-            offset: 0.5,
-        }],
-        data: (),
-    };
+fn document(window: &mut Window, cx: &mut Context<Example>) -> Document {
+    let branch = BRANCH.create(NodeId(1), Vec2::new(320., 220.), window, cx);
+    let log = LOG.create(NodeId(2), Vec2::new(680., 158.), window, cx);
     let yes = Edge {
         id: EdgeId(1),
         connection: Connection {
             source: Endpoint {
-                node: BRANCH,
+                node: branch.id,
                 role: Role::Source,
                 key: 0,
             },
             target: Endpoint {
-                node: LOG,
+                node: log.id,
                 role: Role::Target,
                 key: 0,
             },
@@ -76,56 +50,66 @@ fn document() -> Flow<(), ()> {
 }
 
 struct Example {
-    flow: Flow<(), ()>,
+    flow: Document,
     registry: NodeRegistry<Self>,
+    history: History<Option<Draft>, ()>,
+    next_id: u64,
+    picker: Option<Picker>,
     route: Route,
     state: FlowState,
-    condition: Entity<InputState>,
-    log_line: SharedString,
     focus: FocusHandle,
     locked: bool,
     status: SharedString,
 }
 
 impl FlowHost for Example {
-    type N = ();
+    type N = Option<Draft>;
     type E = ();
 
-    fn flow(&self) -> (&Flow<(), ()>, &FlowState) {
+    fn flow(&self) -> (&Document, &FlowState) {
         (&self.flow, &self.state)
     }
-
-    fn flow_mut(&mut self) -> (&Flow<(), ()>, &mut FlowState) {
+    fn flow_mut(&mut self) -> (&Document, &mut FlowState) {
         (&self.flow, &mut self.state)
     }
-
     fn registry(&self) -> &NodeRegistry<Self> {
         &self.registry
     }
-
     fn router(&self, _: Option<&Edge<()>>) -> &dyn EdgeRouter {
         &self.route
     }
-
     fn focus_handle(&self) -> &FocusHandle {
         &self.focus
     }
+    fn pending_wire(&self) -> Option<(Wire, Vec2)> {
+        self.picker.as_ref()?.pending_wire(self.flow.revision())
+    }
+    fn socket_color(&self, socket: Socket, cx: &App) -> Hsla {
+        match socket {
+            TEXT => cx.theme().chart_2,
+            NUMBER => cx.theme().green,
+            _ => cx.theme().primary,
+        }
+    }
 
-    fn request(&mut self, request: EditRequest, _: &mut Window, cx: &mut Context<Self>) {
+    fn request(&mut self, request: EditRequest, window: &mut Window, cx: &mut Context<Self>) {
         let (edge, status): (_, SharedString) = match &request.edit {
-            Edit::Connect(_) if self.locked => {
+            Edit::InsertAt { position, wire } => {
+                self.open_picker(request.base, *position, *wire, window, cx);
+                return;
+            }
+            Edit::Connect(_) | Edit::Reconnect { .. } | Edit::Disconnect(_) if self.locked => {
                 self.status = "Connection declined by host".into();
                 cx.notify();
                 return;
             }
-            Edit::Connect(_) => (
-                Some((EdgeId(self.flow.edges().len() as u64 + 1), ())),
-                "Connected".into(),
-            ),
+            Edit::Connect(_) => (Some((EdgeId(self.next_id), ())), "Connected".into()),
+            Edit::Reconnect { .. } => (None, "Reconnected".into()),
+            Edit::Disconnect(_) => (None, "Wire removed".into()),
             Edit::Move(moves) => (
                 None,
                 if moves.len() == 1 {
-                    "Moved 1 node".into()
+                    "Node moved".into()
                 } else {
                     format!("Moved {} nodes", moves.len()).into()
                 },
@@ -136,8 +120,11 @@ impl FlowHost for Example {
             ),
             Edit::Delete(_) => (None, "Deleted selection".into()),
         };
-        self.status = match self.flow.apply(request, edge) {
+        self.status = match self.history.apply(&mut self.flow, request, edge) {
             Ok(()) => {
+                if edge.is_some() {
+                    self.next_id += 1;
+                }
                 self.state.reconcile(&self.flow);
                 status
             }
@@ -147,188 +134,209 @@ impl FlowHost for Example {
     }
 }
 
-impl Example {
-    fn branch(&self, view: NodeView<'_, ()>, _: &mut Window, _: &mut Context<Self>) -> NodeContent {
-        let zoom = view.zoom;
-        let inset = px(14. * zoom);
-        let font = px((14. * zoom).clamp(10., 22.));
-        let input = Input::new(&self.condition).aria_label("Condition");
-        let input = if zoom < 0.9 {
-            input.xsmall()
-        } else if zoom > 1.4 {
-            input.large()
-        } else {
-            input
-        };
-        let mut body = div().relative().size_full().text_size(font).child(
-            div()
-                .absolute()
-                .top(px(10. * zoom))
-                .left(inset)
-                .right(inset)
-                .child(input),
-        );
-        for (handle, label) in view.node.handles.iter().zip(["Yes", "No"]) {
-            body = body.child(
-                div()
-                    .absolute()
-                    .right(inset)
-                    .top(
-                        px(handle.offset * view.frame.y - gc_flow::HEADER_HEIGHT * zoom)
-                            - font * 0.6,
-                    )
-                    .line_height(font * 1.2)
-                    .child(label),
-            );
-        }
-        NodeContent {
-            title: "Branch".into(),
-            body: body.into_any_element(),
-        }
-    }
-
-    fn log(&self, view: NodeView<'_, ()>, _: &mut Window, cx: &mut Context<Self>) -> NodeContent {
-        let zoom = view.zoom;
-        let body = v_flex()
-            .size_full()
-            .justify_center()
-            .px(px(14. * zoom))
-            .gap(px(6. * zoom))
-            .text_size(px((14. * zoom).clamp(10., 22.)))
-            .child(div().text_color(cx.theme().muted_foreground).child(
-                match self.flow.edges().len() {
-                    0 => "Disconnected",
-                    1 => "On yes",
-                    _ => "On yes or no",
-                },
-            ))
-            .when(!self.flow.edges().is_empty(), |body| {
-                body.child(
-                    div()
-                        .truncate()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(self.log_line.clone()),
-                )
-            });
-        NodeContent {
-            title: "Log".into(),
-            body: body.into_any_element(),
-        }
-    }
-}
-
 fn pane_size(window: &Window) -> Vec2 {
     let size = window.viewport_size();
     Vec2::new(f32::from(size.width) - 48., f32::from(size.height) - 112.)
+}
+
+#[derive(Clone, Copy)]
+enum Action {
+    Add,
+    Remove,
+    Undo,
+    Redo,
+    Fit,
+    Zoom(f32),
+    Route(Route),
+    Lock,
+    Reset,
+}
+
+impl Example {
+    fn run(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_picker(window, cx);
+        self.state.cancel();
+        match action {
+            Action::Add => self.open_picker(
+                self.flow.revision(),
+                self.state.world(pane_size(window) * 0.5),
+                None,
+                window,
+                cx,
+            ),
+            Action::Remove => {
+                if let Some(edit) = self.state.delete_selection(&self.flow) {
+                    self.request(edit, window, cx)
+                }
+            }
+            Action::Undo | Action::Redo => {
+                let undo = matches!(action, Action::Undo);
+                let changed = if undo {
+                    self.history.undo(&mut self.flow)
+                } else {
+                    self.history.redo(&mut self.flow)
+                };
+                if changed {
+                    self.state.reconcile(&self.flow);
+                    self.status = if undo { "Undone" } else { "Redone" }.into();
+                }
+            }
+            Action::Fit => self.state.fit_view(&self.flow, pane_size(window), 40.),
+            Action::Zoom(z) => self.state.zoom_at(pane_size(window) * 0.5, z),
+            Action::Route(route) => self.route = route,
+            Action::Lock => {
+                self.locked = !self.locked;
+                self.status = if self.locked {
+                    "Connections locked"
+                } else {
+                    "Ready"
+                }
+                .into();
+            }
+            Action::Reset => {
+                self.flow = document(window, cx);
+                self.history = History::new(HISTORY_LIMIT);
+                self.state = FlowState::default();
+                self.locked = false;
+                self.status = "Ready".into();
+            }
+        }
+        cx.notify();
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        if self.picker.is_some() {
+            return self.picker_key(key, window, cx);
+        }
+        if key == "escape" && self.state.active() {
+            self.state.cancel();
+            self.status = "Cancelled".into();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if !self.focus.is_focused(window) || self.state.active() {
+            return;
+        }
+        let mods = event.keystroke.modifiers;
+        let action = match key {
+            "delete" | "backspace" => Action::Remove,
+            "z" if mods.control || mods.platform => {
+                if mods.shift {
+                    Action::Redo
+                } else {
+                    Action::Undo
+                }
+            }
+            "y" if mods.control => Action::Redo,
+            "a" if mods.shift => Action::Add,
+            "escape" => {
+                self.state.clear_selection();
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            _ => return,
+        };
+        self.run(action, window, cx);
+        cx.stop_propagation();
+    }
 }
 
 impl Render for Example {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut tools = h_flex()
             .h(px(64.))
-            .gap_2()
+            .gap_1()
             .flex_shrink_0()
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Branch & Log"),
-            )
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Flow"))
             .child(
                 div()
                     .flex_1()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(format!("  /  {:.0}%", self.state.zoom() * 100.)),
+                    .child(format!("  {:.0}%", self.state.zoom() * 100.)),
             );
-        for (label, route) in [
-            ("Straight", Route::Straight),
-            ("Bézier", Route::Bezier),
-            ("Step", Route::Step),
-            ("Smooth step", Route::SmoothStep),
+        let has_selection =
+            self.state.selected_edge().is_some() || !self.state.selection().is_empty();
+        for (label, action) in [
+            ("+ Add", Action::Add),
+            ("Delete", Action::Remove),
+            ("Undo", Action::Undo),
+            ("Redo", Action::Redo),
+            ("Straight", Action::Route(Route::Straight)),
+            ("Bézier", Action::Route(Route::Bezier)),
+            ("Step", Action::Route(Route::Step)),
+            ("Smooth step", Action::Route(Route::SmoothStep)),
+            ("Fit", Action::Fit),
+            ("50%", Action::Zoom(0.5)),
+            ("100%", Action::Zoom(1.)),
+            ("200%", Action::Zoom(2.)),
+            (if self.locked { "Unlock" } else { "Lock" }, Action::Lock),
+            ("Reset", Action::Reset),
         ] {
-            tools = tools.child(
-                Button::new(label)
-                    .label(label)
-                    .small()
-                    .selected(self.route == route)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.route = route;
-                        cx.notify();
-                    })),
-            );
-        }
-        tools = tools.child(
-            Button::new("fit")
-                .label("Fit")
+            let disabled = match action {
+                Action::Undo => !self.history.can_undo(),
+                Action::Redo => !self.history.can_redo(),
+                Action::Remove => !has_selection,
+                _ => false,
+            };
+            let selected = matches!(action,Action::Route(r) if r==self.route)
+                || matches!(action, Action::Lock) && self.locked;
+            let button = Button::new(label)
+                .label(label)
                 .small()
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.state.fit_view(&this.flow, pane_size(window), 40.);
-                    cx.notify();
-                })),
-        );
-        for (id, zoom) in [("50%", 0.5), ("100%", 1.), ("200%", 2.)] {
-            tools = tools.child(Button::new(id).label(id).small().on_click(cx.listener(
-                move |this, _: &ClickEvent, window, cx| {
-                    this.state.zoom_at(pane_size(window) * 0.5, zoom);
-                    cx.notify();
-                },
-            )));
+                .disabled(disabled)
+                .selected(selected)
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.run(action, window, cx)
+                }));
+            tools = tools.child(button);
         }
-        tools = tools
+        let pane = flow_element(self, window, cx);
+        let hint = if self.state.selected_edge().is_some() {
+            "Drag either end to rewire  ·  Delete to disconnect"
+        } else {
+            "Drop a wire on the grid to add a node  ·  Shift + drag to select  ·  Esc to cancel"
+        };
+        let nodes = self.flow.nodes().len();
+        let wires = self.flow.edges().len();
+        let summary = format!(
+            "{nodes} node{}  /  {wires} wire{}",
+            if nodes == 1 { "" } else { "s" },
+            if wires == 1 { "" } else { "s" }
+        );
+        v_flex()
+            .size_full()
+            .px(px(24.))
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::key))
+            .child(tools)
             .child(
-                Button::new("lock")
-                    .small()
-                    .label(if self.locked {
-                        "Unlock connections"
-                    } else {
-                        "Lock connections"
-                    })
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.locked = !this.locked;
-                        this.status = if this.locked {
-                            "New connections locked"
-                        } else {
-                            "Ready"
-                        }
-                        .into();
-                        cx.notify();
-                    })),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(pane)
+                    .when(self.picker.is_some(), |pane| {
+                        pane.child(self.picker_overlay(window, cx))
+                    }),
             )
             .child(
-                Button::new("reset")
-                    .small()
-                    .label("Reset layout")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.flow = document();
-                        this.state = FlowState::default();
-                        this.locked = false;
-                        this.status = "Ready".into();
-                        cx.notify();
-                    })),
-            );
-        let pane = flow_element(self, window, cx);
-        v_flex().size_full().px(px(24.)).bg(cx.theme().background).text_color(cx.theme().foreground)
-            .track_focus(&self.focus)
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                let key = event.keystroke.key.as_str();
-                if key == "escape" && this.state.active() {
-                    this.state.cancel();
-                    this.status = "Cancelled".into();
-                    cx.stop_propagation();
-                    cx.notify();
-                } else if matches!(key, "delete" | "backspace")
-                    && this.focus.is_focused(window) && !this.state.active()
-                    && let Some(request) = this.state.delete_selection(&this.flow)
-                {
-                    this.request(request, window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .child(tools)
-            .child(div().flex_1().min_h_0().overflow_hidden().child(pane))
-            .child(h_flex().h(px(48.)).flex_shrink_0().gap_3().text_sm().text_color(cx.theme().muted_foreground)
-                .child(div().flex_1().truncate().child("Shift + click or drag to select  ·  Drag a corner to resize  ·  Delete to remove  ·  Esc to cancel"))
-                .child(self.status.clone()).child(format!("{} selected  /  {} connected", self.state.selection().len(), self.flow.edges().len())))
+                h_flex()
+                    .h(px(48.))
+                    .flex_shrink_0()
+                    .gap_3()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(div().flex_1().truncate().child(hint))
+                    .child(self.status.clone())
+                    .child(summary),
+            )
     }
 }
 
@@ -349,32 +357,26 @@ fn main() {
             cx.new(|cx: &mut Context<Example>| {
                 let focus = cx.focus_handle();
                 window.focus(&focus, cx);
-                let condition =
-                    cx.new(|cx| InputState::new(window, cx).default_value("branch == main"));
-                cx.subscribe(&condition, |this, input, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        this.log_line = input.read(cx).value();
-                        cx.notify();
-                    }
-                })
-                .detach();
                 cx.observe_window_activation(window, |this, window, cx| {
-                    if !window.is_window_active() && this.state.active() {
+                    if !window.is_window_active() {
                         this.state.cancel();
+                        this.picker = None;
                         cx.notify();
                     }
                 })
                 .detach();
                 let mut registry = NodeRegistry::default();
-                registry.register("branch", Example::branch);
-                registry.register("log", Example::log);
+                for spec in CATALOG {
+                    registry.register(spec.name, spec.render);
+                }
                 Example {
                     registry,
                     route: Route::Bezier,
-                    flow: document(),
+                    flow: document(window, cx),
+                    history: History::new(HISTORY_LIMIT),
+                    next_id: 3,
+                    picker: None,
                     state: FlowState::default(),
-                    log_line: condition.read(cx).value(),
-                    condition,
                     focus,
                     locked: false,
                     status: "Ready".into(),

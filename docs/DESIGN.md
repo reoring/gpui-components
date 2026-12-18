@@ -1571,7 +1571,7 @@ keys inside the terminal, and a binding the Kit adds later would take a key from
 Goal: an application can put a real Kit input inside a node, connect one of its outputs to
 another node, and accept or refuse that edit. Moving or zooming the view must not change what
 the graph means. The reference is [xyflow/system at a50bf03](https://github.com/xyflow/xyflow/tree/a50bf035631cc993177a5d93745363433bba71ab/packages/system/src)
-(`@xyflow/system` 1.0.2), not a browser running React Flow. See §26.7 and §26.9 for verified scope.
+(`@xyflow/system` 1.0.2), not a browser running React Flow. See §26.7, §26.9 and §26.11 for verified scope.
 
 ### 26.1 Domain and ownership
 
@@ -1822,3 +1822,29 @@ Adopt the gestures, not its implementation or execution engine.
   application state in `examples/flow.rs`. Prove on the real inset window and pure tests:
   drop and rebind both ways, cancel, reject, delete only a wire, restore a deleted subtree,
   add and auto-link in one step, redo invalidation, typed mismatch and zoom-independent hits.
+
+### 26.11 As built: typed connections and reversible edits
+
+Run `cargo run --locked -p gc-flow --example flow`. Drag Branch's No socket onto blank
+canvas, choose Length, then drag its Number output onto blank canvas and choose Meter. The
+picker keeps the loose wire visible. Search by name, click a row or use arrows and Enter;
+Esc or a click outside abandons the choice. Blue carries text, green carries numbers in
+the default theme. Log now has a **single** input: dropping No on its occupied socket
+replaces Yes, rather than adding the second wire from §26.7. Drop on a body to target a
+free compatible socket. Drag an occupied input to move the destination; Ctrl+Alt starts a
+fresh drag instead. Select the line first to move either end, or Delete just the wire.
+
+Double-click empty space, use Shift+A or **+ Add** for an unconnected node. The example
+keeps up to 100 graph edits in `History`, including joint insertion and connection as one
+step. With the flow focused, use Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z. Text fields keep their
+own undo stacks. Reset starts a fresh sample and clears history. The four node types show
+data propagation, not a general workflow runtime or ComfyUI file compatibility.
+
+- `scripts/cargo.sh test -p gc-flow` with and without default features: 34 passed in each.
+  The example built and `rustfmt --check` passed. Tests cover invalid attachments, stable
+  edge identity, stale revisions, replay order, bounded history and curved path picking.
+- Linux/Xvfb: selected, removed, undid and redid a wire at 50/100/200%, and picked all
+  four routes. Verified typed search, reverse and forward insertion, input redirection,
+  source replacement, fan-out, rejected drops, picker dismissal, deletion and restoration
+  of an edited node, independent Branch inputs, and undo of group moves and resizes.
+  Structural history replay rebuilds indexes. No large-graph performance claim.
