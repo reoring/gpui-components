@@ -1571,7 +1571,7 @@ keys inside the terminal, and a binding the Kit adds later would take a key from
 Goal: an application can put a real Kit input inside a node, connect one of its outputs to
 another node, and accept or refuse that edit. Moving or zooming the view must not change what
 the graph means. The reference is [xyflow/system at a50bf03](https://github.com/xyflow/xyflow/tree/a50bf035631cc993177a5d93745363433bba71ab/packages/system/src)
-(`@xyflow/system` 1.0.2), not a browser running React Flow. Verified increments: §26.7, §26.9, §26.11, §26.13 and §26.15.
+(`@xyflow/system` 1.0.2), not a browser running React Flow. Verified increments: §26.7, §26.9, §26.11, §26.13, §26.15 and §26.17.
 
 ### 26.1 Domain and ownership
 
@@ -1987,3 +1987,32 @@ accept their corresponding input, a relay forwards it and groups are not executa
 - Verify real drag, filtering, single-step undo/redo, non-unit zoom, rejection and
   cancellation. Exercise success, failure, stop and invalidation on the native surface,
   and prove motion and quiescence by comparing the same wire in successive frames.
+
+### 26.17 As built: node library and local execution
+
+Filter the six cards by name in **Node library**. Drag a row to the grid, or use **+**
+to insert at the viewport centre. The picker and the library use the same insertion
+transaction. Escape cancels a drag; releasing over the minimap, toolbar or an input does
+not insert anything. Near the edge, placement keeps the header accessible.
+
+Press **Run** or Ctrl/Cmd+Enter with canvas focus. The example evaluates a snapshot of
+the graph and editor values locally. Each set of ready nodes is visible for 800 ms;
+this is presentation pacing, not measured compute time. An arrow travels along each wire
+delivering a value. The footer reports progress, the first failure and the last completed
+output. **Stop** cancels pending work; Run starts over. Editing invalidates the trace.
+Search, pan and zoom do not. Neither a run nor a library search changes saved JSON.
+
+The evaluator supports the catalog's zero- and single-input operations, not arbitrary
+multi-input jobs. Branch forwards text on both outputs and does not evaluate its content.
+For example, drag Length and Meter onto the grid, connect Branch.No → Length → Meter and
+leave Branch.Yes → Log. Run with the default text: all four succeed and Meter reports 14.
+
+- `scripts/cargo.sh test -p gc-flow` with and without default features: 64 tests per build;
+  `scripts/cargo.sh test -p gc-flow --example flow`: 10 tests. Example build and rustfmt
+  check passed. Pure tests include cycle handling, fan-out, relay, gated numbers, Unicode
+  length, cancellation and arc-length interpolation.
+- Linux/Xvfb: confirmed placement after pan at 50/100/200%, one-step undo/redo, filtering,
+  centre insertion and cancelled drops. Ran a saved four-node graph to completion and
+  verified partial failure, stop, restart and invalidation after edits, undo and load.
+  Frame comparisons showed forward motion on all four routes and no remaining movement
+  after stop or completion. No native Wayland, macOS or hardware frame-time claim.

@@ -109,6 +109,44 @@ impl MiniMap {
 }
 
 impl EdgePath {
+    /// World position at a fraction of the routed length, clamped to the two ends.
+    /// Chords approximate distance only; the returned point is on the original segment.
+    pub fn point_at(&self, progress: f32) -> Vec2 {
+        if progress <= 0. || progress.is_nan() {
+            return self.start;
+        }
+        if progress >= 1. {
+            return self.segments.last().map_or(self.start, |s| s.end());
+        }
+        if let [line @ Segment::Line(_)] = self.segments.as_slice() {
+            return line.evaluate(self.start, progress);
+        }
+
+        // Walk twice rather than allocating a lookup table for arbitrary custom routes.
+        let mut from = self.start;
+        let mut total = 0.;
+        for &segment in &self.segments {
+            total += segment.chord_lengths(from).sum::<f64>();
+            from = segment.end();
+        }
+
+        let mut remaining = total * f64::from(progress);
+        from = self.start;
+        for &segment in &self.segments {
+            let lengths = segment.chord_lengths(from);
+            let count = lengths.len() as f64;
+            for (i, length) in lengths.enumerate() {
+                if length > 0. && remaining <= length {
+                    let t = (i as f64 + remaining / length) / count;
+                    return segment.evaluate(from, t as f32);
+                }
+                remaining -= length;
+            }
+            from = segment.end();
+        }
+        from
+    }
+
     /// Pick the routed centerline. Both the point and the tolerance are in world units.
     pub fn hit_test(&self, world: Vec2, tolerance: f32) -> bool {
         if tolerance < 0. || !tolerance.is_finite() {
@@ -144,6 +182,47 @@ impl EdgePath {
             from = to;
         }
         false
+    }
+}
+
+impl Segment {
+    fn end(self) -> Vec2 {
+        match self {
+            Self::Line(p) | Self::Quadratic(_, p) | Self::Cubic(_, _, p) => p,
+        }
+    }
+
+    fn evaluate(self, from: Vec2, t: f32) -> Vec2 {
+        if t == 1. {
+            return self.end();
+        }
+        let mix = |a: Vec2, b: Vec2| a + (b - a) * t;
+        match self {
+            Self::Line(to) => mix(from, to),
+            Self::Quadratic(a, to) => mix(mix(from, a), mix(a, to)),
+            Self::Cubic(a, b, to) => {
+                let middle = mix(a, b);
+                mix(mix(mix(from, a), middle), mix(middle, mix(b, to)))
+            }
+        }
+    }
+
+    fn chord_lengths(self, mut from: Vec2) -> impl ExactSizeIterator<Item = f64> {
+        // Equal parameter intervals, not equal distances. Rounded steps only have
+        // short quadratic bends; a cubic can span the pane and double back.
+        let count = match self {
+            Self::Line(_) => 1,
+            Self::Quadratic(..) => 16,
+            Self::Cubic(..) => 64,
+        };
+        let start = from;
+        (0..count).map(move |i| {
+            let to = self.evaluate(start, (i + 1) as f32 / count as f32);
+            let dx = f64::from(to.x) - f64::from(from.x);
+            let dy = f64::from(to.y) - f64::from(from.y);
+            from = to;
+            (dx * dx + dy * dy).sqrt()
+        })
     }
 }
 
@@ -353,6 +432,71 @@ mod tests {
         Route::Step,
         Route::SmoothStep,
     ];
+
+    #[test]
+    fn progress_follows_the_painted_route_and_clamps_at_the_handles() {
+        let start = Vec2::new(-8., 16.);
+        let end = Vec2::new(152., 80.);
+        for route in ROUTES {
+            let path = route.route(start, end);
+            for t in [-1., 0.] {
+                assert_eq!(path.point_at(t), start);
+            }
+            for t in [1., 2.] {
+                assert_eq!(path.point_at(t), end);
+            }
+            let mut previous = start;
+            for i in 1..=16 {
+                let point = path.point_at(i as f32 / 16.);
+                assert!(path.hit_test(point, 0.01), "{route:?}: {point:?}");
+                assert!((point - previous).length() > 5., "{route:?}");
+                previous = point;
+            }
+            near(route.route(start, start).point_at(0.4), start);
+        }
+    }
+
+    #[test]
+    fn progress_weights_unequal_legs_and_inverts_curve_speed() {
+        let end = Vec2::new(80., 80.);
+        let straight = Route::Straight.route(Vec2::ZERO, end);
+        near(straight.point_at(0.25), end * 0.25);
+        // Legs of length 40, 80, 40. Rounding puts the first bend's midpoint
+        // at the same fraction of the shorter path.
+        let step = Route::Step.route(Vec2::ZERO, end);
+        near(step.point_at(0.25), Vec2::new(40., 0.));
+        near(step.point_at(0.625), Vec2::new(40., 60.));
+        let rounded = Route::SmoothStep.route(Vec2::ZERO, end);
+        near(rounded.point_at(0.25), Vec2::new(38.75, 1.25));
+
+        // At parameter 1/4 this vertical cubic only reaches y=20.
+        let cubic = Route::Bezier.route(Vec2::ZERO, Vec2::new(0., 128.));
+        assert!((cubic.point_at(0.25).y - 32.).abs() < 0.05);
+    }
+
+    #[test]
+    fn progress_travels_out_and_back_even_on_a_level_return() {
+        let start = Vec2::new(64., 0.);
+        for route in [Route::Bezier, Route::Step, Route::SmoothStep] {
+            let path = route.route(start, Vec2::ZERO);
+            assert!(path.point_at(0.05).x > start.x);
+            near(path.point_at(0.5), path.label);
+            assert!(path.point_at(0.95).x < 0.);
+        }
+    }
+
+    #[test]
+    fn progress_skips_empty_runs_but_keeps_a_closed_curve() {
+        let mut path = Route::Straight.route(Vec2::ZERO, Vec2::ZERO);
+        path.segments.clear();
+        near(path.point_at(0.5), Vec2::ZERO);
+        path.segments = smallvec![
+            Segment::Line(Vec2::ZERO),
+            Segment::Quadratic(Vec2::new(0., 40.), Vec2::ZERO),
+        ];
+        near(path.point_at(0.5), Vec2::new(0., 20.));
+        near(path.point_at(1.), Vec2::ZERO);
+    }
 
     #[test]
     fn picks_follow_each_route_not_its_bounds_or_control_polygon() {

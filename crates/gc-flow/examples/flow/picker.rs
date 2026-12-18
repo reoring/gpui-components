@@ -3,6 +3,14 @@ use catalog::{CATALOG, Spec, type_name};
 use gpui_kit::base::input::{Enter, Escape, MoveDown, MoveUp};
 use gpui_kit::component::input::Input;
 
+pub(super) fn matching_specs(query: &str) -> impl Iterator<Item = &'static Spec> + use<> {
+    let query = query.trim().to_lowercase();
+    CATALOG
+        .iter()
+        .copied()
+        .filter(move |spec| query.is_empty() || spec.name.to_lowercase().contains(&query))
+}
+
 #[derive(Clone, Copy)]
 struct Choice {
     spec: &'static Spec,
@@ -26,11 +34,7 @@ impl Picker {
     fn filter(&mut self, flow: &Document, query: &str) {
         self.selected = 0;
         self.choices.clear();
-        let query = query.trim().to_lowercase();
-        for &spec in CATALOG {
-            if !query.is_empty() && !spec.name.to_lowercase().contains(&query) {
-                continue;
-            }
+        for spec in matching_specs(query) {
             if let Some(wire) = self.wire {
                 let Some(fixed) = flow.handle(wire.fixed) else {
                     continue;
@@ -121,6 +125,20 @@ impl Example {
         };
         let (base, wire, point) = (picker.base, picker.wire, picker.position);
         self.close_picker(window, cx);
+        self.insert_spec(base, spec, point, wire.zip(port), window, cx);
+    }
+
+    /// The picker and library commit the same card, optionally attaching a named port.
+    pub(super) fn insert_spec(
+        &mut self,
+        base: Revision,
+        spec: &'static Spec,
+        point: Vec2,
+        wire: Option<(Wire, usize)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.notify();
         if self.locked && wire.is_some() {
             self.status = "Connection declined by host".into();
             return;
@@ -132,7 +150,7 @@ impl Example {
         let id = NodeId(self.next_id);
         let mut position = point - spec.size * 0.5;
         let mut attachment = None;
-        if let (Some(wire), Some(ix)) = (wire, port) {
+        if let Some((wire, ix)) = wire {
             let port = spec.ports[ix];
             let ep = Endpoint {
                 node: id,
@@ -182,6 +200,7 @@ impl Example {
                 self.next_id = next;
                 self.state.reconcile(&self.flow);
                 self.state.clear_selection();
+                window.focus(&self.focus, cx);
                 self.status = if wire.is_some() {
                     "Added and connected"
                 } else {
@@ -191,7 +210,6 @@ impl Example {
             }
             Err(err) => self.status = format!("Declined: {err:?}").into(),
         }
-        cx.notify();
     }
 
     pub fn picker_overlay(

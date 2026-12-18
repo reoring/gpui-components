@@ -23,7 +23,7 @@ pub use registry::{NodeContent, NodeRegistry, NodeRenderer, NodeView};
 #[cfg(feature = "ui")]
 mod ui;
 #[cfg(feature = "ui")]
-pub use ui::{FlowHost, flow_element};
+pub use ui::{FlowHost, flow_element, over_minimap};
 
 /// Title grip height in world units.
 pub const HEADER_HEIGHT: f32 = 40.;

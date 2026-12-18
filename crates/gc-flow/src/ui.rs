@@ -11,8 +11,9 @@
 
 use std::{cell::Cell, rc::Rc};
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, BorderStyle, Bounds, BoxShadow, ClickEvent, ContentMask, Corners, CursorStyle,
@@ -24,7 +25,7 @@ use gpui_kit::{
 use crate::{
     Connection, Edge, EdgeId, EdgePath, EdgeRouter, Edit, EditRequest, Endpoint, Flow, FlowState,
     HANDLE_RADIUS, HEADER_HEIGHT, MenuTarget, MiniMap, Node, NodeId, NodeRegistry, NodeShape,
-    Press, Preview, Rect, Role, Segment, Socket, Vec2,
+    NodeStatus, Press, Preview, Rect, Role, Segment, Socket, Vec2,
 };
 
 /// Grid pitch in world units, doubled until dots are at least `MIN_GAP` logical px apart.
@@ -77,8 +78,8 @@ pub trait FlowHost: Sized + 'static {
         cx: &mut Context<Self>,
     );
     /// Status supplied by a host that evaluates its graph.
-    fn node_status(&self, _: NodeId) -> crate::NodeStatus {
-        crate::NodeStatus::Idle
+    fn node_status(&self, _: NodeId) -> NodeStatus {
+        NodeStatus::Idle
     }
     /// Progress along a committed path from source (0) to target (1).
     fn wire_progress(&self, _: EdgeId) -> Option<f32> {
@@ -135,6 +136,22 @@ impl Look {
             shade: if dark { 0.4 } else { 0.08 },
         }
     }
+}
+
+/// The glyph alone identifies the state on a relay or a narrow title row.
+fn status_mark(status: NodeStatus, zoom: f32, cx: &App) -> Option<(&'static str, Hsla, Icon)> {
+    let (label, color, glyph) = match status {
+        NodeStatus::Idle => return None,
+        NodeStatus::Queued => ("Queued", cx.theme().muted_foreground, IconName::Clock),
+        NodeStatus::Running => ("Running", cx.theme().info, IconName::Play),
+        NodeStatus::Succeeded => ("Success", cx.theme().success, IconName::CircleCheck),
+        NodeStatus::Failed => ("Failed", cx.theme().danger, IconName::CircleX),
+        NodeStatus::Cancelled => ("Cancelled", cx.theme().warning, IconName::Ban),
+    };
+    let icon = Icon::new(glyph)
+        .with_size(px((14. * zoom).clamp(10., 24.)))
+        .text_color(color);
+    Some((label, color, icon))
 }
 
 /// Pane bounds in window coordinates, written in this frame's prepaint.
@@ -328,6 +345,12 @@ fn map_frame(size: Vec2) -> Rect {
     Rect::new(corner - MAP, corner)
 }
 
+/// Whether a pane-local point is covered by the overview. The pane clips the fixed-size
+/// frame at its top and left when there isn't room for the entire map.
+pub fn over_minimap(pane_size: Vec2, local: Vec2) -> bool {
+    local.x >= 0. && local.y >= 0. && inside(map_frame(pane_size), local)
+}
+
 /// Focus the flow and give the press its owner. Only the background lets it bubble.
 fn on_press<H: FlowHost, F>(
     pane: &Pane,
@@ -400,7 +423,7 @@ fn pick<H: FlowHost>(host: &H, at: Vec2) -> Option<EdgeId> {
 /// beneath them. A group's interior does not.
 fn hover_target<H: FlowHost>(host: &H, pane: Bounds<Pixels>, p: Vec2) -> Option<EdgeId> {
     let (flow, state) = host.flow();
-    if state.active() || inside(map_frame(extent(pane)), p) {
+    if state.active() || over_minimap(extent(pane), p) {
         return None;
     }
     let zoom = state.zoom();
@@ -699,6 +722,8 @@ pub fn flow_element<H: FlowHost>(
         }
         let id = node.id;
         let selected = state.selected(id);
+        let mark = status_mark(host.node_status(id), zoom, cx);
+        let description = mark.as_ref().map(|(label, ..)| *label);
         let r = if node.shape == NodeShape::Reroute {
             RELAY_DOT
         } else {
@@ -729,10 +754,18 @@ pub fn flow_element<H: FlowHost>(
                 .rounded_full()
                 .border_color(if selected { look.accent } else { color })
                 .bg(look.card.blend(color.opacity(0.28)))
-                .shadow(shadows);
+                .shadow(shadows)
+                .when_some(mark, |pill, (_, accent, icon)| {
+                    pill.flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(look.card.blend(accent.opacity(0.12)))
+                        .child(icon)
+                });
             root = root.child(
                 div()
                     .id(("gc-flow-node", id.0))
+                    .when_some(description, |node, label| node.aria_description(label))
                     .occlude()
                     .absolute()
                     .left(px(grab.min.x))
@@ -798,24 +831,46 @@ pub fn flow_element<H: FlowHost>(
                 // Target sockets on the left edge are painted above the card and reach
                 // `SOCKET_HIT` inward; the chevron starts beyond them at every zoom.
                 .pl(px((6. * zoom).max(SOCKET_HIT)))
-                .pr(px((12. * zoom).max(7.)))
-                .child(chevron)
-                .child(
-                    div()
-                        .flex_none()
-                        .size(px((8. * zoom).max(5.)))
-                        .rounded_full()
-                        .bg(look.accent),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(font))
-                        .line_height(px(font * 1.25))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title),
-                );
+                .child(chevron);
+            let title = div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(font))
+                .line_height(px(font * 1.25))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title);
+            let header = if let Some((label, accent, icon)) = mark {
+                let text = (11. * zoom).clamp(9., 18.);
+                // Keep room for the title, disclosure and sockets before adding the word.
+                header
+                    .pr(px((12. * zoom).max(SOCKET_HIT)))
+                    .child(div().flex_none().child(icon))
+                    .child(title.flex_1())
+                    .when(frame.x >= 14. * text, |header| {
+                        header.child(
+                            div()
+                                .flex_none()
+                                .rounded_full()
+                                .bg(accent.opacity(0.15))
+                                .px(px(0.6 * text))
+                                .text_size(px(text))
+                                .line_height(px(1.7 * text))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(label),
+                        )
+                    })
+            } else {
+                header
+                    .pr(px((12. * zoom).max(7.)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px((8. * zoom).max(5.)))
+                            .rounded_full()
+                            .bg(look.accent),
+                    )
+                    .child(title)
+            };
             let mut shadows = vec![
                 BoxShadow::new(px(0.), px(zoom), hsla(0., 0., 0., look.shade))
                     .blur_radius(px(2. * zoom)),
@@ -829,6 +884,7 @@ pub fn flow_element<H: FlowHost>(
             }
             let card = div()
                 .id(("gc-flow-node", id.0))
+                .when_some(description, |node, label| node.aria_description(label))
                 .occlude()
                 .absolute()
                 .left(px(at.x))
@@ -1068,6 +1124,13 @@ fn paint<H: FlowHost>(
         group_frames(flow, state, bounds, look, window);
         let width = (1.75 * zoom).clamp(1.25, 4.5);
         let live = live(host).filter(|(p, ..)| p.start != p.end);
+        let committed = |window: &mut Window, id, path: &EdgePath, width, color| {
+            if stroke(window, bounds, state, path, width, color, false)
+                && let Some(progress) = host.wire_progress(id)
+            {
+                pulse(window, bounds, state, path, progress, color, look.pane);
+            }
+        };
         // The moving wire is drawn by its preview; the selected wire is drawn on top.
         let moving = live.and_then(|(p, ..)| p.wire.edge);
         let selected = state.selected_edge();
@@ -1094,7 +1157,7 @@ fn paint<H: FlowHost>(
             };
             let width = if lit { width + 1. } else { width };
             let color = wire_color(host, c, cx).opacity(alpha);
-            stroke(window, bounds, state, &path, width, color, false);
+            committed(window, edge.id, &path, width, color);
         }
         if let Some(edge) = chosen
             && let Some(path) = route(host, edge)
@@ -1104,7 +1167,7 @@ fn paint<H: FlowHost>(
             let glow = look.accent.opacity(0.3);
             stroke(window, bounds, state, &path, width + 9., glow, false);
             stroke(window, bounds, state, &path, width + 4., look.pane, false);
-            stroke(window, bounds, state, &path, width + 1.5, color, false);
+            committed(window, edge.id, &path, width + 1.5, color);
         }
         if let Some((p, candidate, _)) = live {
             let color = flow
@@ -1150,7 +1213,7 @@ fn paint<H: FlowHost>(
                 // A move without the button means the release was lost.
                 if e.pressed_button == Some(MouseButton::Left) {
                     let at = local(origin, e.position);
-                    state.drag_over(flow, at, inside(map_frame(extent(bounds)), at));
+                    state.drag_over(flow, at, over_minimap(extent(bounds), at));
                 } else {
                     state.cancel();
                 }
@@ -1170,8 +1233,7 @@ fn paint<H: FlowHost>(
             }
             let at = local(origin, e.position);
             // A wire dropped through the overview neither connects nor asks for a node.
-            let through_map =
-                state.preview(flow).is_some() && inside(map_frame(extent(bounds)), at);
+            let through_map = state.preview(flow).is_some() && over_minimap(extent(bounds), at);
             let request = if bounds.contains(&e.position) && !through_map {
                 state.release(flow, at)
             } else {
@@ -1329,8 +1391,8 @@ fn grid(state: &FlowState, bounds: Bounds<Pixels>, color: Hsla, window: &mut Win
     }
 }
 
-/// Project a world path and stroke its typed segments. Culls by the router's conservative
-/// world bounds, never by the visibility of the endpoints.
+/// Project and stroke a world path, returning whether it was painted. Cull by the router's
+/// conservative world bounds, never by the visibility of the endpoints.
 fn stroke(
     window: &mut Window,
     bounds: Bounds<Pixels>,
@@ -1339,11 +1401,11 @@ fn stroke(
     width: f32,
     color: Hsla,
     dashed: bool,
-) {
+) -> bool {
     let (size, m) = (extent(bounds), width + 2.);
     let (lo, hi) = (state.screen(path.bounds.min), state.screen(path.bounds.max));
     if hi.x < -m || hi.y < -m || lo.x > size.x + m || lo.y > size.y + m {
-        return;
+        return false;
     }
     let at = |world: Vec2| {
         let p = state.screen(world);
@@ -1361,7 +1423,61 @@ fn stroke(
             Segment::Cubic(a, b, to) => builder.cubic_bezier_to(at(to), at(a), at(b)),
         }
     }
-    if let Ok(path) = builder.build() {
+    let Ok(path) = builder.build() else {
+        return false;
+    };
+    window.paint_path(path, color);
+    true
+}
+
+/// A transfer follows the same world path as the wire, but keeps a constant size in
+/// logical pixels. It paints beneath the sockets and has no hit target of its own.
+fn pulse(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    state: &FlowState,
+    path: &EdgePath,
+    progress: f32,
+    color: Hsla,
+    pane: Hsla,
+) {
+    let world = path.point_at(progress);
+    let local = state.screen(world);
+    let center = bounds.origin + point(px(local.x), px(local.y));
+    if !bounds.contains(&center) {
+        return;
+    }
+    // Sample just ahead for the direction, or behind at the very end of the wire.
+    let step = if progress <= 0.995 { 0.005 } else { -0.005 };
+    let delta = path.point_at(progress + step) - world;
+    let length = delta.length();
+    if length == 0. {
+        return;
+    }
+    let forward = delta * (step.signum() / length);
+    let side = Vec2::new(-forward.y, forward.x);
+    let disk = |radius: f32| {
+        Bounds::new(
+            center - point(px(radius), px(radius)),
+            size(px(2. * radius), px(2. * radius)),
+        )
+    };
+    window.paint_quad(fill(disk(11.), color.opacity(0.25)).corner_radii(px(11.)));
+    window.paint_quad(quad(
+        disk(7.5),
+        px(7.5),
+        pane,
+        px(1.25),
+        color,
+        BorderStyle::default(),
+    ));
+    let at = |d: Vec2| center + point(px(d.x), px(d.y));
+    let mut arrow = PathBuilder::fill();
+    arrow.move_to(at(forward * 5.));
+    arrow.line_to(at(side * 4. - forward * 3.));
+    arrow.line_to(at(side * -4. - forward * 3.));
+    arrow.close();
+    if let Ok(path) = arrow.build() {
         window.paint_path(path, color);
     }
 }
