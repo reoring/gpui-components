@@ -1909,3 +1909,30 @@ Branch text, geometry, IDs, hierarchy, connections, route, zoom and pan, not sel
   left the graph intact; an external change blocked saving. Saving two groups, resetting,
   loading, then saving again gave equal parsed JSON and identical unselected canvas pixels.
   Other native platforms and concurrent file writers were not tested.
+
+### 26.14 Folding, contextual actions, controls and auto layout
+
+- `Node.collapsed` is a document property of cards, default false for existing v1 data.
+  `Edit::Collapse` changes that property only. The stored expanded size and host draft
+  survive folding. A single effective size and socket projection drive paint, input,
+  marquee, overview and fit. A folded card retains draggable, independently connectable
+  sockets; no body or resize grip. Group frames and reroute pills are not cards.
+- The native surface identifies the object under a secondary press in paint order. Pass
+  `MenuTarget` and a world point to the host; the host owns commands. Preserve an existing
+  multi-selection when targeting one of its members. A pane menu can add or paste at that
+  point. Use the same operations as the toolbar and keyboard. Do not take the editor's
+  own text menu or act on an object from a superseded revision.
+- Extend the host catalog with a numeric source (slider and switch) and a text choice
+  source. Persistent Kit entities are per node. Data follows typed connections and
+  reroutes, not display labels. Portable values preserve the previous text-string and
+  null cases. Validate new values before hydration. Widget edits, like typing, are not
+  graph history steps; graph undo restores the editor entity, paste builds a new one.
+- `Flow::auto_layout` proposes one `Edit::Move` for roots only. Contract nested groups to
+  rigid units including outlying descendants. Rank directed components left to right;
+  keep cycles, disconnected roots, different frame sizes and relays deterministic. Ignore
+  hash iteration order. Leave a fitting gap around each unit, use expanded bounds so a
+  later unfold cannot cause overlap, and skip no-op history entries. Fit is a view change.
+- Owners: `core.rs` is responsible for folded geometry and edits, `history.rs` for their
+  inverse, `layout.rs` for placement, `ui.rs` for hits and rendering. The example owns
+  the menu, catalog and storage. Verify with v1 data, a native window at multiple zooms,
+  clipboard and file round trips, disabled commands, cyclic layouts and undo/redo.

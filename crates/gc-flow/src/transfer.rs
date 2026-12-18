@@ -170,6 +170,7 @@ impl<N: Serialize, E: Serialize> Fragment<N, E> {
             .iter()
             .map(|n| Node {
                 shape: n.shape,
+                collapsed: n.collapsed,
                 id: n.id,
                 kind: String::new(),
                 parent: n.parent,
@@ -234,6 +235,7 @@ mod tests {
         Node {
             id: NodeId(id),
             shape: NodeShape::Card,
+            collapsed: false,
             kind: "Text".into(),
             parent: parent.map(NodeId),
             position: Vec2::new(id as f32, 1.),

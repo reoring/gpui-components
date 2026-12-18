@@ -319,6 +319,10 @@ impl<N: Clone, E: Clone> Delta<N, E> {
                         .collect(),
                 ))
             }
+            Edit::Collapse { node, .. } => Self::Edit(Edit::Collapse {
+                node: *node,
+                collapsed: flow.node(*node)?.collapsed,
+            }),
             Edit::Resize { node, .. } => Self::Edit(Edit::Resize {
                 node: *node,
                 size: flow.nodes().iter().find(|n| n.id == *node)?.size,
@@ -455,6 +459,7 @@ mod tests {
     fn node(id: u64) -> Node<u64> {
         Node {
             shape: crate::NodeShape::Card,
+            collapsed: false,
             id: NodeId(id),
             kind: "test".into(),
             parent: None,

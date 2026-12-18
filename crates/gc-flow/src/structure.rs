@@ -50,6 +50,7 @@ impl<N, E> Flow<N, E> {
         }
         change.add.nodes.push(Node {
             shape: NodeShape::Group,
+            collapsed: false,
             id,
             kind: "Group".into(),
             parent,
@@ -124,6 +125,7 @@ impl<N, E> Flow<N, E> {
         let mut change = Change::new(self.revision());
         change.add.nodes.push(Node {
             shape: NodeShape::Reroute,
+            collapsed: false,
             id,
             kind: "Reroute".into(),
             parent,
@@ -166,6 +168,7 @@ mod tests {
     fn card(id: u64, parent: Option<u64>, x: f32, y: f32) -> Node<Data> {
         Node {
             shape: NodeShape::Card,
+            collapsed: false,
             id: NodeId(id),
             kind: "Card".into(),
             parent: parent.map(NodeId),

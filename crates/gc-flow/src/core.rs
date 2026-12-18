@@ -1143,6 +1143,7 @@ mod tests {
     fn node(id: NodeId, parent: Option<NodeId>, position: Vec2) -> Node<()> {
         Node {
             shape: crate::NodeShape::Card,
+            collapsed: false,
             id,
             kind: "test".into(),
             parent,

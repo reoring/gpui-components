@@ -126,6 +126,7 @@ impl Spec {
     ) -> Node<Option<Draft>> {
         Node {
             shape: gc_flow::NodeShape::Card,
+            collapsed: false,
             id,
             kind: self.name.into(),
             parent: None,

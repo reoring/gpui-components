@@ -77,6 +77,9 @@ pub enum NodeShape {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Node<N> {
     pub shape: NodeShape,
+    /// Hide a card's body without overwriting its expanded size.
+    #[serde(default)]
+    pub collapsed: bool,
     pub id: NodeId,
     pub kind: String,
     pub parent: Option<NodeId>,
@@ -91,6 +94,7 @@ impl<N> Node<N> {
     pub fn map_data<T>(self, f: impl FnOnce(N) -> T) -> Node<T> {
         Node {
             shape: self.shape,
+            collapsed: self.collapsed,
             id: self.id,
             kind: self.kind,
             parent: self.parent,
@@ -165,6 +169,7 @@ pub struct Revision(u64);
 pub enum Edit {
     /// Final parent-relative positions, one per selected root.
     Move(Vec<(NodeId, Vec2)>),
+    Collapse { node: NodeId, collapsed: bool },
     Resize {
         node: NodeId,
         size: Vec2,
@@ -204,6 +209,14 @@ pub enum Attachment<E> {
         edge: EdgeId,
         connection: Connection,
     },
+}
+
+/// Target of a contextual command. A group is targeted by its header or grip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuTarget {
+    Pane,
+    Node(NodeId),
+    Edge(EdgeId),
 }
 
 /// The native adapter identifies the press owner, never the destination of a drop.
