@@ -14,7 +14,11 @@ mod host;
 mod overview;
 
 use gc_flow::{Flow, FlowState, History, NodeId, NodeRegistry, Route, Vec2, flow_element};
-use gpui_kit::component::{Theme, ThemeMode, h_flex, input::InputState, v_flex};
+use gpui_kit::component::{
+    Theme, ThemeMode, h_flex,
+    input::{InputState, TextareaState},
+    v_flex,
+};
 use gpui_kit::{prelude::*, *};
 
 const TOP: f32 = 92.;
@@ -41,9 +45,18 @@ struct Field {
 
 #[derive(Clone)]
 enum Editor {
-    Number { value: Entity<i32>, min: i32, max: i32, step: i32, decimals: u8 },
-    Choice { selected: Entity<usize>, options: &'static [&'static str] },
-    Prompt(Entity<InputState>),
+    Number {
+        value: Entity<i32>,
+        min: i32,
+        max: i32,
+        step: i32,
+        decimals: u8,
+    },
+    Choice {
+        selected: Entity<usize>,
+        options: &'static [&'static str],
+    },
+    Prompt(Entity<TextareaState>),
 }
 
 type Document = Flow<Card, ()>;
@@ -59,7 +72,11 @@ struct Sheet {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Page { Parameters, Nodes, Settings }
+enum Page {
+    Parameters,
+    Nodes,
+    Settings,
+}
 
 struct Studio {
     sheets: Vec<Sheet>,
@@ -79,12 +96,19 @@ struct Studio {
 }
 
 impl Studio {
-    fn sheet(&self) -> &Sheet { &self.sheets[self.active] }
-    fn sheet_mut(&mut self) -> &mut Sheet { &mut self.sheets[self.active] }
+    fn sheet(&self) -> &Sheet {
+        &self.sheets[self.active]
+    }
+    fn sheet_mut(&mut self) -> &mut Sheet {
+        &mut self.sheets[self.active]
+    }
 
     fn pane_size(&self, window: &Window) -> Vec2 {
         let size = window.viewport_size();
-        Vec2::new(f32::from(size.width) - RAIL - if self.panel { PANEL } else { 0. }, f32::from(size.height) - TOP)
+        Vec2::new(
+            f32::from(size.width) - RAIL - if self.panel { PANEL } else { 0. },
+            f32::from(size.height) - TOP,
+        )
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -99,37 +123,59 @@ impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.tick(window, cx);
         let canvas = flow_element(self, window, cx);
-        let pane = div().relative().flex_1().min_w_0().h_full().overflow_hidden()
-            .child(canvas).children(self.overlays(window, cx));
-        v_flex().size_full().bg(rgb(BASE)).text_color(rgb(TEXT)).text_size(px(15.))
-            .track_focus(&self.focus).on_key_down(cx.listener(Self::key))
+        let pane = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .child(canvas)
+            .children(self.overlays(window, cx));
+        v_flex()
+            .size_full()
+            .bg(rgb(BASE))
+            .text_color(rgb(TEXT))
+            .text_size(px(15.))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
             .child(self.top_bar(cx))
-            .child(h_flex().w_full().flex_1().min_h_0()
-                .child(self.rail(cx)).child(pane)
-                .when(self.panel, |row| row.child(self.overview(cx))))
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.rail(cx))
+                    .child(pane)
+                    .when(self.panel, |row| row.child(self.overview(cx))),
+            )
     }
 }
 
 fn main() {
-    application().with_assets(gpui_kit::assets::AllAssets).run(|cx| {
-        gpui_kit::init(cx);
-        Theme::change(ThemeMode::Dark, None, cx);
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let mut size = size(px(1568.), px(1268.));
-        if let Some(screen) = cx.primary_display() {
-            let available = screen.bounds().size;
-            size.width = size.width.min(available.width - px(32.));
-            size.height = size.height.min(available.height - px(56.));
-        }
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, size, cx)),
-            titlebar: None,
-            ..Default::default()
-        };
-        gpui_kit::open_window(options, cx, |window, cx| {
-            window.set_window_title("Flow Studio");
-            cx.new(|cx| Studio::new(window, cx))
-        }).expect("open Flow Studio");
-        cx.activate(true);
-    });
+    application()
+        .with_assets(gpui_kit::assets::AllAssets)
+        .run(|cx| {
+            gpui_kit::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            cx.on_window_closed(|cx, _| cx.quit()).detach();
+            let mut frame = size(px(1568.), px(1268.));
+            if let Some(screen) = cx.primary_display() {
+                let available = screen.bounds().size;
+                frame.width = frame.width.min(available.width - px(32.));
+                frame.height = frame.height.min(available.height - px(56.));
+            }
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::centered(None, frame, cx)),
+                window_min_size: Some(size(px(1024.), px(640.))),
+                titlebar: None,
+                app_owns_titlebar_drag: true,
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |window, cx| {
+                window.set_window_title("Flow Studio");
+                cx.new(|cx| Studio::new(window, cx))
+            })
+            .expect("open Flow Studio");
+            cx.activate(true);
+        });
 }

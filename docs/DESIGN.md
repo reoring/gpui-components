@@ -2357,3 +2357,25 @@ larger than the viewport. Fit and the minimap expose the full graph.
   model downloads, media inference, file access or server. Use only controls
   with a working action. Verify navigation, parameter edits, overview, typed
   wires, map, run and cancellation in a real native window.
+
+### 26.29 As built: Flow Studio
+
+Run `cargo run --locked -p gc-flow --example studio`. The editor opens six in-memory
+sheets with independent cameras and drafts. The starter scene has 17 cards and 23
+typed wires. Press **F** to fit the whole scene. Search **Nodes** by name or `#8`
+to return to the prompt. Hover a field and select its star to pin it in
+**Parameters**. Click a choice to advance, Shift-click to go back. Drag a header
+to move the card; double-click an empty patch to add a LoRA card.
+
+**Run** checks inputs and cycles, then animates the graph in dependency order.
+It does not load models or generate video. Stop cancels the rehearsal. Closing
+the window discards all changes. The `flow` example retains its existing theme,
+JSON format and zoom range.
+
+On Linux/Xvfb the starter graph completed eight layers. Native checks covered
+cancellation and missing inputs, editing a pinned field and a multiline prompt,
+sheet switching, socket rejection and replacement, undo, collapse, pan and map
+navigation. Checked Fit and node reveal at 1568×1268 and 1024×640. Verified the
+original editor still loads a v1 graph and navigates its default map. The library
+passed 90 tests (one separate measurement ignored); `flow` passed 64 and `studio`
+passed 3. No native Wayland, macOS or device-scale coverage.

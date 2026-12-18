@@ -644,6 +644,7 @@ struct Gesture {
 #[derive(Debug)]
 pub struct FlowState {
     zoom: f32,
+    min_zoom: f32,
     translation: Vec2,
     document: Option<Revision>,
     selection: HashSet<NodeId>,
@@ -657,6 +658,7 @@ impl Default for FlowState {
     fn default() -> Self {
         Self {
             zoom: 1.,
+            min_zoom: MIN_ZOOM,
             translation: Vec2::ZERO,
             document: None,
             selection: HashSet::new(),
@@ -681,8 +683,17 @@ impl FlowState {
         (local - self.translation) * self.zoom.recip()
     }
 
+    /// Set the lower bound for interactive zoom and fit on this camera (12.5–200%).
+    /// Raising it keeps the pane origin fixed. Version 1 file viewports still require 50–200%.
+    pub fn set_min_zoom(&mut self, zoom: f32) {
+        if zoom.is_finite() {
+            self.min_zoom = zoom.clamp(0.125, MAX_ZOOM);
+            self.zoom_at(Vec2::ZERO, self.zoom);
+        }
+    }
+
     pub fn zoom_at(&mut self, local: Vec2, zoom: f32) {
-        let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        let zoom = zoom.clamp(self.min_zoom, MAX_ZOOM);
         if zoom != self.zoom && !zoom.is_nan() && finite(local) {
             self.translation = local - self.world(local) * zoom;
             self.zoom = zoom;
@@ -700,7 +711,7 @@ impl FlowState {
         };
         if let Some(bounds) = self.bounds(flow)
             && let Some((zoom, translation)) =
-                fit_transform(bounds, frame, padding, MIN_ZOOM, MAX_ZOOM)
+                fit_transform(bounds, frame, padding, self.min_zoom, MAX_ZOOM)
         {
             self.zoom = zoom;
             self.translation = translation;
@@ -2210,6 +2221,26 @@ mod tests {
         assert_eq!(flow.nodes()[0].size, Vec2::new(40., 120.));
         assert_eq!(flow.nodes()[1].size, Vec2::new(100., 100.));
         assert!(view.selected(YES.node));
+    }
+
+    #[test]
+    fn wide_graph_fits_the_opted_in_camera_and_keeps_its_zoom_pivot() {
+        let flow = branch();
+        let mut view = FlowState::default();
+        let pane = Vec2::new(102.5, 80.);
+        view.set_min_zoom(0.125);
+        view.fit_view(&flow, pane, 0.);
+        let bounds = view.bounds(&flow).unwrap();
+        assert_eq!(view.screen(bounds.min), Vec2::new(0., 27.5));
+        assert_eq!(view.screen(bounds.max), Vec2::new(102.5, 52.5));
+        let pivot = pane * 0.5;
+        view.zoom_at(pivot, 0.01);
+        assert_eq!(view.zoom(), 0.125);
+        assert_eq!(view.screen(bounds.center()), pivot);
+        let origin = view.world(Vec2::ZERO);
+        view.set_min_zoom(0.5);
+        assert_eq!(view.zoom(), 0.5);
+        assert_eq!(view.world(Vec2::ZERO), origin);
     }
 
     #[test]
