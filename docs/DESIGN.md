@@ -2207,3 +2207,34 @@ scripts/cargo.sh test -p gc-flow --no-default-features measure_scene_queries -- 
   restored separate template drafts, and checked sample history after replacing a document.
   A 2,402-node / 1,201-wire window supported picking a crossing wire with both ends offscreen,
   route changes, drag/resize, undo, pan, zoom and minimap navigation. No macOS or HiDPI proof.
+
+### 26.24 Composite nodes, drill-down and dynamic registration
+
+The accepted graph stays flat. A group owns parent-relative child frames and stores
+only its expanded rectangle and `collapsed` flag. A compact subflow is a **projection**,
+not a card in the execution graph. Folding, moving and wiring it must not discard hidden
+nodes, rewrite their IDs, change payloads or duplicate execution. The same `Edit::Collapse`
+and undo record handle a card and a group. A reroute cannot fold.
+
+- `Projection` derives the visible `Flow` for the root or one entered group. A collapsed
+  group becomes one compact card with its original ID. Hide descendants and internal
+  wires. Derive typed proxy sockets for crossing endpoints, unconnected inputs and
+  available outputs. Use stable document/handle order, coalesce fan-out, respect single
+  inputs and keep original wire IDs. Route, hit-test, select, fit and build the scene from
+  that same projection. Map proxy edits back to leaf endpoints by the projection revision
+  before committing them to the real document. Never persist a synthetic endpoint.
+- **Open** enters a group without changing its folded state. Show only its descendants,
+  retaining world coordinates, and fit on entry. Return via breadcrumbs or Back with
+  the parent's camera restored. Nested groups are independent. New children, pasted
+  fragments, templates and inserted presets belong to the current group. Navigating
+  does not touch document history. Reveal from logs must make a hidden node visible.
+  Running a group still uses its actual dependency closure, including upstream imports.
+- A pure `NodeCatalog` registers owned node definitions at runtime and creates new
+  typed instances through the ordinary validated graph and history APIs. A definition
+  is not a renderer or an evaluator: those still belong to the host. The example's
+  **Save preset** captures a configured card with its portable value; its library can
+  add independent instances without a restart or a new document schema. Registration
+  keys are distinct from the node kind and from per-instance IDs.
+- Prove no synthetic data leaks into JSON or the scheduler, including reconnect, undo,
+  nested entry, hidden selection, input replacement, unrelated branches, template
+  insertion, scene invalidation and a runtime kind supplied by an external consumer.

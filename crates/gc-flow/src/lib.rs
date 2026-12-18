@@ -6,6 +6,10 @@ pub use gc_diagram_model::Vec2;
 use serde::{Deserialize, Serialize};
 
 mod core;
+mod catalog;
+mod projection;
+pub use catalog::NodeCatalog;
+pub use projection::Projection;
 mod geometry;
 mod history;
 mod layout;
@@ -178,7 +182,7 @@ pub enum NodeShape {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Node<N> {
     pub shape: NodeShape,
-    /// Hide a card's body without overwriting its expanded size.
+    /// Hide a card body or project a group as a composite without losing the expanded frame.
     #[serde(default)]
     pub collapsed: bool,
     pub id: NodeId,
@@ -219,6 +223,14 @@ pub struct Edge<E> {
     pub id: EdgeId,
     pub connection: Connection,
     pub data: E,
+}
+
+/// A visible socket on a compact group. Only the leaf endpoint belongs to the document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroupPort {
+    pub proxy: Endpoint,
+    pub leaf: Endpoint,
+    pub socket: Socket,
 }
 
 /// A runnable group and the upstream producers required by its boundary inputs.

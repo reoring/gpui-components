@@ -271,6 +271,11 @@ impl<N, E> Flow<N, E> {
         self.revision
     }
 
+    // A projection is a different revision, but its selections name the same objects.
+    pub(crate) fn inherit_document(&mut self, source: &Self) {
+        self.document = source.document;
+    }
+
     pub fn handle(&self, ep: Endpoint) -> Option<&Handle> {
         let index = self.handle_index.get(&ep)?;
         Some(&self.nodes[self.node_index[&ep.node].index].handles[index.slot])

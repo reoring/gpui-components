@@ -88,6 +88,19 @@ pub trait FlowHost: Sized + 'static {
         window: &mut Window,
         cx: &mut Context<Self>,
     );
+    /// A compact group is a projected card, not an editable leaf card.
+    fn composite(&self, _: NodeId) -> bool {
+        false
+    }
+    /// Whether this host supports opening an expanded or compact group.
+    fn can_enter(&self, _: NodeId) -> bool {
+        false
+    }
+    fn enter_group(&mut self, _: NodeId, _: &mut Window, _: &mut Context<Self>) {}
+    /// Caption of a proxy socket, including its original owner and port.
+    fn port_label(&self, _: Endpoint) -> Option<SharedString> {
+        None
+    }
     /// Host-owned debug state, independent of selection and the saved graph.
     fn has_breakpoint(&self, _: NodeId) -> bool {
         false

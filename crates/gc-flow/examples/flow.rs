@@ -19,6 +19,8 @@ mod jobs;
 mod library;
 #[path = "flow/menu.rs"]
 mod menu;
+#[path = "flow/navigation.rs"]
+mod navigation;
 #[path = "flow/operations.rs"]
 mod operations;
 #[path = "flow/picker.rs"]
@@ -284,6 +286,10 @@ enum Action {
     RunGroup(NodeId),
     SaveGroup(NodeId),
     InsertGroup(usize),
+    EnterGroup(NodeId),
+    Back,
+    SavePreset(NodeId),
+    InsertPreset(u64),
     Restart,
     Stop,
     Pause,
