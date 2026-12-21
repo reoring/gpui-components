@@ -81,4 +81,6 @@ See [Building](docs/BUILD.md) for the WebAssembly viewer and platform-specific w
 
 ## License
 
-MIT OR Apache-2.0. Bundled fonts have their own [licenses](crates/gc-themes/fonts/).
+GPUI Components is licensed under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option.
+
+Third-party materials retain their own licenses, including [vendored GPUI](vendor/gpui-pre/LICENSE-APACHE), [theme fonts](crates/gc-themes/fonts/), and [diagram assets](crates/gc-diagram/assets/).
