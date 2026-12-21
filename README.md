@@ -79,6 +79,12 @@ For features that need dependencies beyond GPUI Kit, see the standalone crate ex
 
 See [Building](docs/BUILD.md) for the WebAssembly viewer and platform-specific workflows, and the [design record](docs/DESIGN.md) for the crate boundaries and CLI contracts.
 
+## Contributing
+
+Read the [contributing guide](CONTRIBUTING.md) for local builds, tests, and how to add a showcase, template, or theme. You can [report a bug or request a feature](https://github.com/reoring/gpui-components/issues/new/choose) without writing code.
+
+Please follow the [Code of Conduct](CODE_OF_CONDUCT.md). For security concerns, use the [private reporting instructions](SECURITY.md) instead of opening a public issue.
+
 ## License
 
 GPUI Components is licensed under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option.

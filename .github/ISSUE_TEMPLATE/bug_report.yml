@@ -1,0 +1,42 @@
+name: Bug report
+description: Report incorrect behavior in a crate, CLI command, viewer, or gallery.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search [existing issues](https://github.com/reoring/gpui-components/issues) first. This report is public. For security concerns, follow the [private reporting instructions](https://github.com/reoring/gpui-components/security/policy) instead.
+  - type: input
+    id: affected
+    attributes:
+      label: Affected component, command, or page
+      placeholder: "Example: gpc gallery settings-page --theme dark"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Start from a clean checkout or a gallery URL. Include a minimal example with sample data if useful.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include any error code or a screenshot. Remove secrets, personal information, and private file paths.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the OS and commit or version. For web reports, give the browser and URL. For native builds, include rustc --version and any relevant features.
+    validations:
+      required: true

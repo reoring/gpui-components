@@ -1,0 +1,41 @@
+name: Feature request
+description: Propose a component, template, theme, or improvement to the tools.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the [gallery](https://reoring.github.io/gpui-components/) and [existing issues](https://github.com/reoring/gpui-components/issues) first. Keep examples public and free of private data. Report [security concerns privately](https://github.com/reoring/gpui-components/security/policy).
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Component or showcase
+        - Template
+        - Theme
+        - CLI or automation
+        - Viewer or website
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the workflow, who needs it, and where the current tools fall short.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What should change?
+      description: Give a concrete example of the interaction, Rust API, or command you would like to use.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and references
+      description: Share any existing components, workarounds, or design references you considered.
