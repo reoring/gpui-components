@@ -249,9 +249,9 @@ gpc gallery chat-panel   # one showcase in its own window
 ```
 
 Serve the site over HTTPS or from `localhost`: browsers offer WebGPU only there, and without it
-GPUI falls back to WebGL2, where text is drawn without subpixel antialiasing. The WebAssembly
-module includes the fonts (about 46 MiB in total before compression). Browsing static previews
-does not download it.
+GPUI falls back to WebGL2, where text is drawn without subpixel antialiasing. If the viewer
+doesn't start, [try WebGL 2 directly](https://reoring.github.io/gpui-components/demo/?backend=webgl).
+The WebAssembly module includes the fonts. Browsing static previews does not download it.
 
 ## Explore the CLI
 

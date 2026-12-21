@@ -196,7 +196,7 @@ pub(crate) struct BoardItem {
 }
 
 /// Whether a frame at `bounds` is within a window height of the window's visible area.
-fn near_view(bounds: Bounds<Pixels>, window: &Window) -> bool {
+pub(super) fn near_view(bounds: Bounds<Pixels>, window: &Window) -> bool {
     let height = window.viewport_size().height;
     bounds.bottom() > -height && bounds.top() < height * 2.
 }

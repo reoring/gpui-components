@@ -7,7 +7,7 @@
 <style>
   /* GPUI appends its canvas to <body> at 100% of it: the body is the viewport. */
   html, body { margin: 0; height: 100%; overflow: hidden; }
-  #loading { position: fixed; inset: 0; display: grid; place-content: center; text-align: center;
+  #loading { position: fixed; inset: 0; z-index: 1; display: grid; place-content: center; text-align: center;
     padding: 24px; font: 16px/1.5 system-ui, sans-serif; color: #101629; background: #f6f8fb; }
   #loading[hidden] { display: none; }
   #status { margin: 12px auto; max-width: 34em; overflow-wrap: anywhere; }
@@ -22,20 +22,46 @@
 <div id="loading">
   <strong>GPUI Components</strong>
   <p id="status" role="status">Loading the WebAssembly demo and bundled fonts…</p>
+  <p id="compat" hidden><a>Try WebGL 2 instead</a></p>
   <a href="../">Back to the gallery</a>
 </div>
 <script type="module">
   const status = document.getElementById("status");
   const loading = document.getElementById("loading");
+  const compat = document.getElementById("compat");
+  const alternate = new URL(location.href);
+  const webgl = alternate.searchParams.get("backend") === "webgl";
+  alternate.searchParams.set("backend", "webgl");
+  compat.querySelector("a").href = alternate.href;
+
+  let failed = false;
+  let timer;
+  // GPUI replaces its probe canvas when falling back to WebGL. Removing the last
+  // canvas without a replacement means neither graphics backend could start.
+  const graphics = new MutationObserver((records) => {
+    if (!document.querySelector("canvas") && records.some(record =>
+      Array.from(record.removedNodes).some(node => node instanceof HTMLCanvasElement))) {
+      fail("browser graphics unavailable. Enable hardware acceleration or use the gallery.");
+    }
+  });
   const fail = (reason) => {
+    if (failed) return;
+    failed = true;
+    graphics.disconnect();
+    clearTimeout(timer);
     status.textContent = `The viewer could not start: ${reason}`;
+    compat.hidden = webgl;
     loading.hidden = false;
   };
-  // Until GPUI has its canvas, an uncaught error means the start failed. After that, errors
-  // belong to the running app and go to the console.
-  const started = () => document.querySelector("canvas") !== null;
-  addEventListener("error", (event) => { if (!started()) fail(event.message); });
-  addEventListener("unhandledrejection", (event) => { if (!started()) fail(event.reason); });
+  addEventListener("gpui-ready", () => {
+    graphics.disconnect();
+    clearTimeout(timer);
+    if (!failed) loading.hidden = true;
+  }, { once: true });
+  addEventListener("gpui-failed", () => fail("could not open the graphics window."));
+  addEventListener("error", (event) => { if (!loading.hidden) fail(event.message); });
+  addEventListener("unhandledrejection", (event) => { if (!loading.hidden) fail(event.reason); });
+  document.addEventListener("webglcontextlost", () => fail("the graphics context was lost."), true);
 
   if (typeof WebAssembly !== "object") {
     fail("this browser does not support WebAssembly.");
@@ -44,13 +70,11 @@
       const { default: init, start } = await import("./pkg/gc_viewer_web.js");
       await init();
       status.textContent = "Starting GPUI…";
-      const observer = new MutationObserver(() => {
-        if (started()) {
-          observer.disconnect();
-          loading.hidden = true;
-        }
-      });
-      observer.observe(document.body, { childList: true });
+      timer = setTimeout(() => {
+        status.textContent = "Graphics are taking longer than expected. This demo needs WebGPU or WebGL 2.";
+        compat.hidden = webgl;
+      }, 15000);
+      graphics.observe(document.body, { childList: true });
       start();
     } catch (error) {
       fail(error);

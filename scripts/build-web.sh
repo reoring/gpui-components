@@ -46,7 +46,7 @@ export CARGO_TARGET_DIR="$target_dir"
 unset RUSTC_BOOTSTRAP
 # The off-screen host and the browser host must not share an invocation (DESIGN.md §7).
 start=$(date +%s%N)
-RUSTC_BOOTSTRAP=1 build -p gc-viewer-web --target "$target" --release
+RUSTC_BOOTSTRAP=1 CARGO_PROFILE_RELEASE_OPT_LEVEL=s build -p gc-viewer-web --target "$target" --release
 end=$(date +%s%N)
 wasm="$target_dir/$target/release/gc_viewer_web.wasm"
 # One package per invocation, so each resolves the features it is built with everywhere else.
@@ -91,7 +91,7 @@ renders_end=$(date +%s%N)
 staging="$root/out/web.staging"
 rm -rf -- "$staging"
 mkdir -p "$staging/pkg" "$staging/assets/thumbs"
-"$bindgen" --target web --no-typescript --out-dir "$staging/pkg" "$wasm"
+"$bindgen" --target web --no-typescript --remove-name-section --out-dir "$staging/pkg" "$wasm"
 cp crates/gc-viewer-web/www/index.html "$staging/index.html"
 cp -R "$icons" "$staging/assets/icons"
 chmod -R u+w "$staging/assets/icons"

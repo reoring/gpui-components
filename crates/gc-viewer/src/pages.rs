@@ -519,7 +519,7 @@ impl Viewer {
             grid.card_width - px(2. * TILE_PADDING),
             grid.preview_height() - px(2. * TILE_PADDING),
         );
-        let preview = self.preview(entry, bounds, window, cx);
+        let preview = self.grid_preview(entry, bounds, window, cx);
         let card = v_flex()
             .id(("component-card", entry))
             .group("card")
@@ -567,7 +567,7 @@ impl Viewer {
             grid.card_width - px(2. * FRAME_PADDING),
             grid.preview_height() - px(2. * FRAME_PADDING),
         );
-        let preview = self.preview(entry, bounds, window, cx);
+        let preview = self.grid_preview(entry, bounds, window, cx);
         let item = &self.library.entries[entry];
         let card = v_flex()
             .id(("template-card", entry))
@@ -612,6 +612,39 @@ impl Viewer {
             this.open(entry, window, cx)
         })
         .into_any_element()
+    }
+
+    // GPUI lays out the entire scroll column. Track the fixed-size tile, not the image inside
+    // it, so starting or cancelling a load cannot move the tile across the visibility boundary.
+    fn grid_preview(
+        &self,
+        entry: usize,
+        bounds: gc_showcase::gpui_kit::Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let near = self.near_grid.clone();
+        let visible = near[entry].get();
+        let tracker = canvas(
+            move |bounds, window, _| {
+                let next = crate::themes::near_view(bounds, window);
+                if near[entry].replace(next) != next {
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(tracker)
+            .when(visible, |tile| {
+                tile.child(self.preview(entry, bounds, window, cx))
+            })
     }
 
     /// The card preview of `entry` fitted into `bounds`: its first showcase's image, a note when

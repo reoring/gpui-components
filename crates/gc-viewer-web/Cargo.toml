@@ -18,7 +18,7 @@ gc-themes = { workspace = true, features = ["fonts"] }
 gc-viewer.workspace = true
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Location", "UrlSearchParams", "Window"] }
+web-sys = { version = "0.3", features = ["Event", "Location", "UrlSearchParams", "Window"] }
 log = "0.4"
 # Icon download completions reach the app's foreground task through it; the version and features
 # GPUI's web platform already uses.

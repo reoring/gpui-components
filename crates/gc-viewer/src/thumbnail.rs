@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gc_showcase::gpui_kit::{
-    App, ImgResourceLoader, Pixels, RenderImage, Resource, SharedUri, Size, Window, px, size,
+    App, ImageCacheProvider as _, Pixels, RenderImage, Resource, SharedString, SharedUri, Size,
+    Window, px, retain_all, size,
 };
 
 /// Where a host's card previews are.
@@ -39,8 +40,7 @@ impl Thumbnails {
         )
     }
 
-    fn resource(&self, theme: &str, showcase: &str, dark: bool) -> Resource {
-        let file = Self::file(theme, showcase, dark);
+    fn resource(&self, file: &str) -> Resource {
         match self {
             Self::Directory(directory) | Self::Managed(directory) => {
                 Resource::Path(Arc::from(directory.join(file)))
@@ -49,9 +49,8 @@ impl Thumbnails {
         }
     }
 
-    /// The preview of `showcase` in theme `theme` and the given mode. Loading asks GPUI's asset
-    /// cache, which repaints the calling view when the image arrives; a failure is cached and
-    /// logged once.
+    /// Use an element-scoped cache per card and variant. When it leaves the grid's visible
+    /// band, GPUI cancels its load or releases the decoded pixels and sprite atlas entry.
     pub(crate) fn load(
         &self,
         theme: &str,
@@ -60,7 +59,10 @@ impl Thumbnails {
         window: &mut Window,
         cx: &mut App,
     ) -> Thumbnail {
-        match window.use_asset::<ImgResourceLoader>(&self.resource(theme, showcase, dark), cx) {
+        let file = Self::file(theme, showcase, dark);
+        let resource = self.resource(&file);
+        let cache = retain_all(SharedString::from(file)).provide(window, cx);
+        match cache.load(&resource, window, cx) {
             None => Thumbnail::Loading,
             Some(Ok(image)) => Thumbnail::Ready(image),
             Some(Err(_)) => Thumbnail::Missing,
@@ -216,7 +218,7 @@ mod tests {
     #[test]
     fn previews_are_named_by_theme_showcase_and_mode() {
         let on_disk = Thumbnails::Directory(PathBuf::from("/site/thumbs"));
-        match on_disk.resource("paper", "button-variants", true) {
+        match on_disk.resource(&Thumbnails::file("paper", "button-variants", true)) {
             Resource::Path(path) => {
                 assert_eq!(
                     &*path,
@@ -226,7 +228,7 @@ mod tests {
             _ => panic!("a directory gives paths"),
         }
         let on_web = Thumbnails::Url("http://localhost/web/assets/thumbs/".to_owned());
-        match on_web.resource("neutral", "smoke", false) {
+        match on_web.resource(&Thumbnails::file("neutral", "smoke", false)) {
             Resource::Uri(uri) => assert_eq!(
                 uri.as_ref(),
                 "http://localhost/web/assets/thumbs/neutral/smoke-light.png"

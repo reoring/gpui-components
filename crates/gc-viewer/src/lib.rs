@@ -54,7 +54,7 @@ mod pages;
 mod themes;
 mod thumbnail;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gc_showcase::Registry;
@@ -94,6 +94,8 @@ enum Page {
 pub struct Viewer {
     library: Rc<Library>,
     thumbnails: Thumbnails,
+    /// Indexed by library entry. A grid card keeps its image only near the viewport.
+    near_grid: Rc<[Cell<bool>]>,
     #[cfg(not(target_arch = "wasm32"))]
     pending_previews: std::collections::HashSet<String>,
     /// The themes the window can be shown in, the default first.
@@ -177,6 +179,9 @@ impl Viewer {
             ),
         ];
         let mut viewer = Self {
+            near_grid: (0..library.entries.len())
+                .map(|_| Cell::new(false))
+                .collect(),
             library,
             thumbnails,
             #[cfg(not(target_arch = "wasm32"))]

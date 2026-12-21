@@ -64,7 +64,11 @@ pub fn start() -> Result<(), JsValue> {
     let thumbnails = Thumbnails::Url(format!("{page}assets/thumbs/"));
     let (icons, icon_ready) = icons::WebIcons::new(page);
     // The single-threaded application helper leaves GPUI's image loader with a null client.
-    let platform = std::rc::Rc::new(gpui_kit::web::WebPlatform::new(false));
+    let backend = match params.get("backend").as_deref() {
+        Some("webgl") => gpui_kit::web::WebBackendPreference::WebGl,
+        _ => gpui_kit::web::WebBackendPreference::Auto,
+    };
+    let platform = std::rc::Rc::new(gpui_kit::web::WebPlatform::new_with_backend(false, backend));
     let http = platform.fetch_http_client();
     gpui_kit::Application::with_platform(platform)
         .with_http_client(std::sync::Arc::new(http))
@@ -107,15 +111,28 @@ pub fn start() -> Result<(), JsValue> {
                     }
                     viewer
                 });
+                // The platform appends a canvas before it even probes the graphics adapter.
+                window.on_next_frame(|_, _| signal("gpui-ready"));
                 let web_root = cx.new(|_| WebRoot { viewer });
                 cx.new(|cx| Root::new(web_root, window, cx))
             });
             match opened {
                 Ok(_) => cx.activate(true),
-                Err(err) => log::error!("cannot open the viewer window: {err:#}"),
+                Err(err) => {
+                    log::error!("cannot open the viewer window: {err:#}");
+                    signal("gpui-failed");
+                }
             }
         });
     Ok(())
+}
+
+fn signal(name: &str) {
+    if let Some(window) = web_sys::window()
+        && let Ok(event) = web_sys::Event::new(name)
+    {
+        let _ = window.dispatch_event(&event);
+    }
 }
 
 /// The URL of the page's directory, ending in `/`.
