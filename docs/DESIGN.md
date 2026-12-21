@@ -1565,3 +1565,23 @@ keys inside the terminal, and a binding the Kit adds later would take a key from
 - What a consumer changes: drop `init`, the `NoAction` bindings in `Terminal`, and pass the
   keys it keeps to `leave_to_host`, resolved for the host OS.
 - Not verified: no real keyboard was used; the pure `claim` has the tests.
+
+## 26. GPUI Flow: external library, native gallery consumer
+
+[reoring/gpui-flow](https://github.com/reoring/gpui-flow) owns the directed graph
+model, editor, tests, `flow` and `studio` examples. The original §26 design and
+verification history moved to its [design record](https://github.com/reoring/gpui-flow/blob/main/docs/DESIGN.md).
+`gc-graph` still owns the force-directed graph and `gc-canvas` the JSON Canvas editor.
+
+This workspace pins a Git revision of `gpui-flow` for the `gpui-flow` showcase
+in `gc-gallery`. Keep the fixture and host integration here; make library changes
+upstream and update the pin and lock together. Fetching the private dependency
+requires read access to both repositories. With an authenticated Git CLI, run:
+
+```sh
+CARGO_NET_GIT_FETCH_WITH_CLI=true cargo run --locked -p gc-gallery --bin gpc-gallery -- gpui-flow
+```
+
+The showcase mounts a real `FlowHost` on the Kit stage, uses theme colors and
+fixed in-memory data, and exercises editing without files, clocks or inference.
+The two larger examples run directly from the standalone repository.

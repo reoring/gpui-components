@@ -2482,6 +2482,7 @@ dependencies = [
  "gc-templates",
  "gc-terminal",
  "gc-themes",
+ "gpui-flow",
  "serde_json",
  "strsim",
 ]
@@ -3408,6 +3409,17 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-numerics 0.3.1",
  "windows-registry 0.6.1",
+]
+
+[[package]]
+name = "gpui-flow"
+version = "0.1.0"
+source = "git+https://github.com/reoring/gpui-flow.git?rev=92337a2ebcad66e37442dd585ef18ed93b5a3131#92337a2ebcad66e37442dd585ef18ed93b5a3131"
+dependencies = [
+ "gpui-kit",
+ "serde",
+ "serde_json",
+ "smallvec",
 ]
 
 [[package]]

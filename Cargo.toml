@@ -29,6 +29,7 @@ gc-themes = { path = "crates/gc-themes" }
 gc-viewer = { path = "crates/gc-viewer" }
 
 # third party
+gpui-flow = { git = "https://github.com/reoring/gpui-flow.git", rev = "92337a2ebcad66e37442dd585ef18ed93b5a3131" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 clap = { version = "4", features = ["derive"] }
