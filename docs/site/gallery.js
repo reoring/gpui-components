@@ -12,6 +12,7 @@ let gallery;
 function updateMode() {
   const dark = mode === 'dark';
   document.documentElement.classList.toggle('dark', dark);
+  document.querySelector('#demo').href = `demo/?mode=${mode}`;
   modeButton.setAttribute('aria-label', `Switch to ${dark ? 'light' : 'dark'} mode`);
   modeButton.querySelector('use').setAttribute('href', dark ? '#sun' : '#moon');
   for (const img of grid.querySelectorAll('img')) img.src = imagePath(img.dataset.preview);
@@ -28,6 +29,10 @@ function showPreview(item) {
   dialog.querySelector('img').alt = `${item.title} in ${mode} mode`;
   dialog.querySelector('#summary').textContent = item.summary;
   dialog.querySelector('code').textContent = item.command + (item.kind === 'component' ? ` --theme ${mode}` : '');
+  const [theme, preview] = item.preview.split('/');
+  const params = new URLSearchParams({ theme, mode });
+  if (item.kind !== 'theme') params.set('preview', preview);
+  dialog.querySelector('#try-preview').href = `demo/?${params}`;
   dialog.querySelector('#source').href = `https://github.com/reoring/gpui-components/blob/main/${item.source}`;
   dialog.showModal();
   dialog.scrollTop = 0;

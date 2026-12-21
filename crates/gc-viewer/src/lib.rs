@@ -207,6 +207,28 @@ impl Viewer {
         viewer
     }
 
+    /// Open a gallery card by its cover showcase, or the live theme board for a theme card.
+    pub fn open_preview(
+        &mut self,
+        theme: &str,
+        cover: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ix) = self.looks.iter().position(|look| look.doc.id == theme) {
+            self.select_theme(ix, window, cx);
+        }
+        let Some(id) = cover else {
+            self.go(Page::Themes, window, cx);
+            return;
+        };
+        if let Some(entry) = (0..self.library.entries.len())
+            .find(|&ix| self.library.cover(ix).is_some_and(|show| show.id == id))
+        {
+            self.open(entry, window, cx);
+        }
+    }
+
     /// Applies theme `ix` of `looks` to the window in the current mode.
     fn select_theme(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let mode = cx.theme().mode;

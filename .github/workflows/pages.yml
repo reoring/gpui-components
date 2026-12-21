@@ -6,34 +6,71 @@ on:
     paths:
       - docs/index.html
       - docs/site/**
+      - docs/guide/**
+      - crates/**
+      - catalog/**
+      - vendor/gpui-pre/**
+      - Cargo.toml
+      - Cargo.lock
+      - scripts/build-web.sh
+      - scripts/thumbnails.py
       - .github/workflows/pages.yml
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: github-pages
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Install renderer and WebAssembly prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libwayland-dev libxkbcommon-x11-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libvulkan1 mesa-vulkan-drivers python3-pil
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+          base=wasm-bindgen-0.2.129-x86_64-unknown-linux-musl
+          curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.129/$base.tar.gz" -o bindgen.tar.gz
+          echo '82d12bb940e2d4e72e0d5605387fc1b8ca179044e012b620f0ce4e7440e8320e  bindgen.tar.gz' | sha256sum -c -
+          tar -xzf bindgen.tar.gz --strip-components=1 -C "$HOME/.cargo/bin" "$base/wasm-bindgen"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: pages-${{ runner.os }}-1.100.0-${{ hashFiles('Cargo.lock') }}
+      - name: Build interactive viewer
+        run: scripts/build-web.sh
       - name: Stage the gallery without internal documentation
         run: |
           mkdir _site
           cp -R docs/index.html docs/site _site/
+          mv out/web _site/demo
       - uses: actions/upload-pages-artifact@v4
         with:
           path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - id: deployment
         uses: actions/deploy-pages@v4

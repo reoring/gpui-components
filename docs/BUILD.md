@@ -29,7 +29,8 @@ in the background on startup and when switching theme or mode. It builds `gpc-re
 Use Python 3 with Pillow or install `uv` to fetch Pillow automatically. No wasm build is needed.
 `--thumbnails <dir>` uses an existing directory without writing to it.
 
-`build-web.sh` builds through `scripts/cargo.sh` (the wasm, `gpc-render` and `gpc`, one package
+`build-web.sh` uses `scripts/cargo.sh` on the VM and locked Cargo directly on GitHub Actions
+(the wasm, `gpc-render` and `gpc`, one package
 per cargo call: building two in one call resolves a different dependency graph and compiles
 `syn` again), reads the theme list from `gpc theme --json`, then renders the first showcase of
 every component and template in every theme and both modes with `target/debug/gpc-render --pack`

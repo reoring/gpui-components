@@ -7,7 +7,7 @@ coding agents share. Every command prints short text for a person and typed JSON
 
 | Command | What it answers |
 |---|---|
-| `gpc component [Name]` | Every component, or one component's API |
+| `gpc component [Name]` | The GPUI Kit catalog, or one catalogued component's API |
 | `gpc template [id]` | Every template, one template's manual, or a copy of it |
 | `gpc theme [id]` | Every theme, one theme's details, or a copy of it |
 | `gpc search <query>` | Components, showcases, templates and themes at once |
@@ -34,6 +34,9 @@ One component's answer is derived from GPUI Kit's rustdoc: the import path, whet
 constructors, its builder methods with their signatures, the Kit traits it implements with their
 methods, related enums with their variants, the showcases about it and the templates that use it.
 The name is matched exactly first, then without regard to case; a miss suggests the nearest names.
+
+The gallery also shows `TerminalView` from `gc-terminal`, which is not part of the Kit catalog.
+Use `gpc render terminal` to see it.
 
 ## template
 

@@ -185,6 +185,7 @@ gpc theme slate --out themes/       # writes themes/slate.json
 | `terminal` | Monospace everywhere, square corners, no shadows, one green accent | IBM Plex Mono | 0 |
 | `sorbet` | Soft pastels, large radii, friendly | Geist | 14 |
 | `amethyst` | Deep violet, dark first | IBM Plex Sans | 6 |
+| `quartz` | White pages, faint violet navigation, one deep violet for links and focus: documents | Inter | 6 |
 
 Load the file after `gpui_kit::init(cx)`. This needs `serde_json` in your dependencies:
 
@@ -236,8 +237,10 @@ render` draws the showcases of this library; it does not draw the views of your 
 
 ## Browse the library
 
-The viewer is the library as a site, built with GPUI itself: Components, Templates and Themes,
-each item shown live so you can click and type into it. Pick a theme and the whole site restyles.
+[Try the interactive viewer](https://reoring.github.io/gpui-components/demo/) in a desktop
+browser or choose **Try live** on a [gallery preview](https://reoring.github.io/gpui-components/).
+The viewer is built with GPUI itself. Click a component, type into a template or pick a theme
+to restyle the whole window.
 
 ```bash
 scripts/build-web.sh     # builds the site into out/web/; serve it statically
@@ -246,8 +249,9 @@ gpc gallery chat-panel   # one showcase in its own window
 ```
 
 Serve the site over HTTPS or from `localhost`: browsers offer WebGPU only there, and without it
-GPUI falls back to WebGL2, where text is drawn without subpixel antialiasing. The site is one
-WebAssembly module of about 37 MiB, so the first load takes a moment.
+GPUI falls back to WebGL2, where text is drawn without subpixel antialiasing. The WebAssembly
+module includes the fonts (about 46 MiB in total before compression). Browsing static previews
+does not download it.
 
 ## Explore the CLI
 
@@ -281,21 +285,23 @@ code, suggestions?}` with exit code 1, or 2 when the arguments were not understo
 | | Count | Notes |
 |---|---|---|
 | Components catalogued | 174 | 161 elements and 13 views of GPUI Kit 0.11.0, derived from rustdoc |
-| Components with a showcase | 65 | Variants and states, live in the viewer |
-| Showcases | 140 | Each renders off screen in light and dark |
-| Templates | 32 | Each builds against `gpui-kit` alone |
-| Themes | 6 | Each passes the contrast check in both variants |
+| Components with a showcase | 66 | 65 from the Kit catalog plus `TerminalView` from `gc-terminal` |
+| Showcases | 178 | 71 component examples and 107 template examples, each available in light and dark |
+| Templates | 39 | 16 pages, 5 overlays and 18 blocks, each built with `gpui-kit` alone |
+| Themes | 7 | Each has a light and a dark variant |
 
 Templates by kind:
 
 - **Pages:** `app-shell`, `settings-page`, `settings-form`, `dashboard-page`, `data-table-page`,
   `live-table`, `kanban-board`, `master-detail`, `notification-center`, `chat-panel`,
-  `sign-in-page`, `welcome-page`, `profile-page`, `shortcuts-page`, `connection-list`
+  `sign-in-page`, `welcome-page`, `profile-page`, `shortcuts-page`, `connection-list`,
+  `document-page`
 - **Overlays:** `command-palette`, `confirm-dialog`, `review-dialog`, `form-dialog`,
   `about-dialog`
 - **Blocks:** `tab-strip`, `nav-list`, `find-bar`, `file-tree`, `icon-picker`,
   `empty-and-error-states`, `detail-panel`, `list-toolbar`, `page-header`, `property-sheet`,
-  `theme-menu`, `code-view`, `qa-thread`
+  `theme-menu`, `code-view`, `log-view`, `qa-thread`, `workspace-header`, `agent-card`,
+  `activity-feed`, `backlink-list`
 
 ## Known limits
 

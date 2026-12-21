@@ -3,20 +3,33 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>gpui-components</title>
+<title>Live demo — GPUI Components</title>
 <style>
   /* GPUI appends its canvas to <body> at 100% of it: the body is the viewport. */
   html, body { margin: 0; height: 100%; overflow: hidden; }
-  #status { margin: 0; padding: 16px 20px; font: 14px/1.5 system-ui, sans-serif; }
+  #loading { position: fixed; inset: 0; display: grid; place-content: center; text-align: center;
+    padding: 24px; font: 16px/1.5 system-ui, sans-serif; color: #101629; background: #f6f8fb; }
+  #loading[hidden] { display: none; }
+  #status { margin: 12px auto; max-width: 34em; overflow-wrap: anywhere; }
+  a { color: #2457ef; }
+  @media (prefers-color-scheme: dark) {
+    #loading { color: #f0f4ff; background: #101620; }
+    a { color: #8aabff; }
+  }
 </style>
 </head>
 <body>
-<p id="status">Starting the viewer…</p>
+<div id="loading">
+  <strong>GPUI Components</strong>
+  <p id="status" role="status">Loading the WebAssembly demo and bundled fonts…</p>
+  <a href="../">Back to the gallery</a>
+</div>
 <script type="module">
   const status = document.getElementById("status");
+  const loading = document.getElementById("loading");
   const fail = (reason) => {
     status.textContent = `The viewer could not start: ${reason}`;
-    status.hidden = false;
+    loading.hidden = false;
   };
   // Until GPUI has its canvas, an uncaught error means the start failed. After that, errors
   // belong to the running app and go to the console.
@@ -30,8 +43,15 @@
     try {
       const { default: init, start } = await import("./pkg/gc_viewer_web.js");
       await init();
+      status.textContent = "Starting GPUI…";
+      const observer = new MutationObserver(() => {
+        if (started()) {
+          observer.disconnect();
+          loading.hidden = true;
+        }
+      });
+      observer.observe(document.body, { childList: true });
       start();
-      status.hidden = true;
     } catch (error) {
       fail(error);
     }

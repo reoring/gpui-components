@@ -2,9 +2,9 @@
 
 Explore GPUI Kit components in a live viewer, look up their Rust APIs with `gpc`, and copy a working page into your app. The component catalog comes from GPUI Kit’s rustdoc. Each template is a single Rust file you can edit without depending on this workspace.
 
-**[Browse the live gallery](https://reoring.github.io/gpui-components/)** · [Getting started](docs/guide/01-getting-started.md) · [CLI](docs/guide/02-cli.md) · [Templates](docs/guide/03-templates.md) · [Themes](docs/guide/04-themes.md) · [Drive](docs/guide/05-drive.md)
+**[Try the interactive demo](https://reoring.github.io/gpui-components/demo/)** · [Browse previews](https://reoring.github.io/gpui-components/) · [Getting started](docs/guide/01-getting-started.md) · [CLI](docs/guide/02-cli.md) · [Templates](docs/guide/03-templates.md) · [Themes](docs/guide/04-themes.md) · [Drive](docs/guide/05-drive.md)
 
-<a href="https://reoring.github.io/gpui-components/">
+<a href="https://reoring.github.io/gpui-components/demo/?theme=slate&amp;preview=dashboard-page">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-page-dark.png">
     <img src="docs/images/dashboard-page-light.png" alt="Browse the gallery: Dashboard template in Slate, with a period selector, sales metrics, revenue and order charts, and recent activity">
@@ -51,24 +51,45 @@ The second command writes `themes/slate.json`. Follow the [theme guide](docs/gui
 
 ## Preview and test without a display
 
-A *showcase* is a runnable example with sample data. Back in this repository, build the renderer to reproduce the dashboard preview as a PNG:
+A *showcase* is a runnable example with sample data. Here `gpc snapshot` finds the Wi-Fi switch by name. `gpc act` presses it and `--render` captures the result in the same session.
+
+![gpc snapshot finds Wi-Fi on. gpc act presses the switch and renders after.png with Wi-Fi off.](docs/images/drive.gif)
+
+Run it from the repository root with `gpc` on `PATH`:
+
+```sh
+cargo build --locked -p gpc-drive
+gpc snapshot switch-states --within '{"name":"Wi-Fi"}'
+gpc act switch-states --step '{"do":"press","target":{"name":"Wi-Fi"}}' --render after.png
+```
+
+See [Drive](docs/guide/05-drive.md) for assertions and replayable flows. To render a fresh showcase without interacting with it:
 
 ```sh
 cargo build --locked -p gpc-render
 gpc render dashboard-page --pack slate --theme dark --out out/dashboard.png
 ```
 
-`gpc render` draws the registered showcase, not your edited copy. To check interactions, build `gpc-drive` and use [Drive](docs/guide/05-drive.md) to inspect controls with `gpc snapshot` and replay actions with `gpc act`.
+`gpc render` draws the registered showcase in its initial state, not your edited copy or the result of an earlier `act`.
 
 `gpc` discovers tools such as `gpc-render` beside its own executable. For scripts and coding agents, `gpc manifest --json` lists the available commands and `gpc component AreaChart --json` returns structured API data. On failure, branch on `code` rather than the error message.
 
 ## Publish the gallery on GitHub Pages
 
-The [live gallery](https://reoring.github.io/gpui-components/) uses checked-in GPUI previews. It needs no Rust build, WebAssembly or server-side code. Preview it with `python3 -m http.server 8000 --directory docs` and open <http://localhost:8000/>.
+The [gallery](https://reoring.github.io/gpui-components/) loads only static previews. **Try live** opens the selected example in the full GPUI WebAssembly viewer, with the same theme and mode. Use a desktop browser with WebGPU or WebGL 2.
 
-Set **Settings → Pages → Source** to **GitHub Actions**. The [Pages workflow](.github/workflows/pages.yml) publishes only `docs/index.html` and `docs/site/` when they change on `main`. The rest of `docs/` stays out of the public site.
+Set **Settings → Pages → Source** to **GitHub Actions**. The [Pages workflow](.github/workflows/pages.yml) builds the viewer on `main` and publishes it at `demo/` alongside `docs/index.html` and `docs/site/`. No generated WebAssembly files are committed.
 
-To refresh the screenshots and catalog, run `scripts/build-web.sh` on the [Linux build VM](docs/BUILD.md), then `python3 scripts/export-pages.py`. Commit the updated `docs/site/` assets with the change.
+To preview both locally, run `scripts/build-web.sh` on the [Linux build host](docs/BUILD.md), then:
+
+```sh
+mkdir -p out/pages
+cp -R docs/index.html docs/site out/pages/
+ln -sfn ../web out/pages/demo
+python3 -m http.server 8000 --directory out/pages
+```
+
+Open <http://localhost:8000/>. To refresh the checked-in previews and catalog after a build, run `python3 scripts/export-pages.py` and commit the updated `docs/site/` assets.
 
 ## More examples
 

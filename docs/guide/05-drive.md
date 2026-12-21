@@ -158,11 +158,13 @@ otherwise names with roles; none stores a ref.
 scripts/check-drive.sh
 ```
 
-The script keeps the off-screen and running-application checks, takes a snapshot of every id
-from `gpc-render --list --json`, and runs every step file. A snapshot or flow failure fails the
-check; accessibility issues are collected, not failures. The complete check, including its
-sweep and 31 flows, passed in 22.58 seconds on the build VM, excluding test-runner admission.
-There is no separate sweep mode.
+The script takes a snapshot of every id from `gpc-render --list --json` and runs every step
+file (currently 64 flows). It also checks a running application when a display or `xvfb-run`
+is available. A snapshot or flow failure fails the check; accessibility issues are collected,
+not failures. There is no separate sweep mode.
+
+In an earlier build VM run, the complete check, including its sweep and 31 flows, passed in
+22.58 seconds, excluding test-runner admission.
 
 ## Issues are an accessibility check
 
@@ -175,7 +177,7 @@ A snapshot can succeed while exposing controls an agent cannot use. Read `data.i
 | `inert` | A non-disabled control role offers no action | Expose the control's real action, or use the right non-control role |
 
 The check writes `out/drive/issues.tsv`: showcase, code, ref, role, name, message. It prints
-counts by code and by showcase. This sweep's code summary was:
+counts by code and by showcase. The earlier sweep's code summary was:
 
 ```text
 Snapshots: 154; failures: 0

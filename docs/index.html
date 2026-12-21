@@ -11,6 +11,7 @@
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="play" viewBox="0 0 24 24"><path d="M6 4 20 12 6 20Z"/></symbol>
     <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
     <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/></symbol>
     <symbol id="moon" viewBox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></symbol>
@@ -35,7 +36,8 @@
           <h1>Native UI for <span>Rust.</span></h1>
           <p>Explore GPUI Kit components, compare themes, and copy single-file Rust templates into your app.</p>
           <div class="actions">
-            <a class="primary" href="https://github.com/reoring/gpui-components/blob/main/docs/guide/01-getting-started.md">Get started <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+            <a class="primary" id="demo" href="demo/"><svg aria-hidden="true"><use href="#play"/></svg>Try live demo</a>
+            <a href="https://github.com/reoring/gpui-components/blob/main/docs/guide/01-getting-started.md">Get started <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
             <button class="command" aria-label="Copy viewer command"><code>cargo run --locked -p gc-viewer</code><svg aria-hidden="true"><use href="#copy"/></svg></button>
           </div>
         </div>
@@ -70,6 +72,7 @@
     <div class="preview"><img alt=""></div>
     <p id="summary"></p>
     <div class="actions">
+      <a class="primary" id="try-preview" href="demo/"><svg aria-hidden="true"><use href="#play"/></svg>Try live</a>
       <button class="command" aria-label="Copy CLI command"><code></code><svg aria-hidden="true"><use href="#copy"/></svg></button>
       <a id="source">View source <svg aria-hidden="true"><use href="#external"/></svg></a>
     </div>

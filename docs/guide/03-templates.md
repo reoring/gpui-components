@@ -51,6 +51,7 @@ shows. [Getting Started](getting-started#add-a-template) walks through a complet
 | `backlink-list` | block | Content |
 | `find-bar` | block | Tools |
 | `code-view` | block | Tools |
+| `log-view` | block | Tools |
 | `file-tree` | block | Tools |
 | `icon-picker` | block | Tools |
 | `command-palette` | overlay | Overlay |
@@ -69,6 +70,7 @@ multi-selects them. `live-table` reads rows the application owns and replaces, i
 only those in view (the same frame cost at a hundred thousand rows), and leaves sorting and
 filtering to the application; Enter on the selected row or a double click asks the application
 to open the row (`RowActivated`).
+
 ### Which sidebar
 
 For a sidebar, pick by what it holds. `nav-list` is a flat list of sections with icons and
@@ -144,8 +146,8 @@ Every template has the same shape, so the second one is easier than the first:
 ## See it before you copy it
 
 Each template has at least one showcase: the template mounted with sample data, which is also its
-compile-checked usage example. A second showcase shows another state, such as a typed query or an
-empty list.
+compile-checked usage example. Some templates have more showcases for other states, such as a
+typed query or an empty list.
 
 ```bash
 gpc template chat-panel            # lists its showcases under Examples
@@ -209,6 +211,8 @@ domain dropped; it copies them back from here, so its later improvements (column
 follow the font, the primary column, square frames) are made here first. In a second round it
 returned its list toolbar (`list-toolbar`), page header (`page-header`), property sheet
 (`property-sheet`), theme menu (`theme-menu`) and read-only code view (`code-view`).
+The same application's need to follow a log led to `log-view`, a block that draws only the
+visible lines and can follow new ones as they arrive.
 The harness app, a native window over an agent engine, returned the thread in which a person
 asks about a standing question (`qa-thread`); it was written here from that application's
 design before the application drew it.

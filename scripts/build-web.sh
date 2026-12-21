@@ -35,14 +35,23 @@ icons=$(cargo metadata --format-version 1 --locked --filter-platform "$target" |
 lucide_licence="$icons/../../LICENSE-LUCIDE"
 [[ -f "$lucide_licence" ]] || { printf 'Lucide licence not found: %s\n' "$lucide_licence" >&2; exit 1; }
 
-# Two invocations: the off-screen host and the browser host must not share one (DESIGN.md §7).
+# Keep the VM reservation there, but run locked Cargo directly on GitHub's dedicated runner.
+runner="${CODEX_HOME:-$HOME/.codex}/skills/serialize-vm-tests/scripts/serialize-vm-tests"
+if [[ -x "$runner" ]]; then
+    build() { "$root/scripts/cargo.sh" build "$@"; }
+else
+    build() { cargo build --locked "$@"; }
+fi
+export CARGO_TARGET_DIR="$target_dir"
+unset RUSTC_BOOTSTRAP
+# The off-screen host and the browser host must not share an invocation (DESIGN.md §7).
 start=$(date +%s%N)
-"$root/scripts/cargo.sh" build -p gc-viewer-web --target "$target" --release
+RUSTC_BOOTSTRAP=1 build -p gc-viewer-web --target "$target" --release
 end=$(date +%s%N)
 wasm="$target_dir/$target/release/gc_viewer_web.wasm"
 # One package per invocation, so each resolves the features it is built with everywhere else.
-"$root/scripts/cargo.sh" build -p gpc-render
-"$root/scripts/cargo.sh" build -p gc-cli
+build -p gpc-render
+build -p gc-cli
 render="$target_dir/debug/gpc-render"
 
 # The registered themes the viewer offers (`gc_themes::docs()`, as `gpc theme` lists them), and

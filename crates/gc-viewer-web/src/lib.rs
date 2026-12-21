@@ -50,17 +50,31 @@ impl Render for WebRoot {
 #[wasm_bindgen]
 pub fn start() -> Result<(), JsValue> {
     gpui_kit::platform::web_init();
-    let page = page_directory()?;
+    let location = web_sys::window()
+        .ok_or_else(|| JsValue::from_str("no browser window"))?
+        .location();
+    let page = page_directory(&location.href()?);
+    let params = web_sys::UrlSearchParams::new_with_str(&location.search()?)?;
+    let mode = match params.get("mode").as_deref() {
+        Some("dark") => ThemeMode::Dark,
+        _ => ThemeMode::Light,
+    };
+    let theme = params.get("theme");
+    let preview = params.get("preview");
     let thumbnails = Thumbnails::Url(format!("{page}assets/thumbs/"));
     let (icons, icon_ready) = icons::WebIcons::new(page);
-    gpui_kit::platform::single_threaded_web()
+    // The single-threaded application helper leaves GPUI's image loader with a null client.
+    let platform = std::rc::Rc::new(gpui_kit::web::WebPlatform::new(false));
+    let http = platform.fetch_http_client();
+    gpui_kit::Application::with_platform(platform)
+        .with_http_client(std::sync::Arc::new(http))
         .with_assets(icons)
         .run(move |cx| {
             cx.text_system()
                 .add_fonts(gc_themes::fonts())
                 .expect("the bundled fonts load");
             gpui_kit::init(cx);
-            Theme::change(ThemeMode::Light, None, cx);
+            Theme::change(mode, None, cx);
 
             cx.spawn(async move |cx| {
                 while icon_ready.recv().await.is_ok() {
@@ -80,14 +94,18 @@ pub fn start() -> Result<(), JsValue> {
             };
             let opened = cx.open_window(options, |window, cx| {
                 let viewer = cx.new(|cx| {
-                    Viewer::new(
+                    let mut viewer = Viewer::new(
                         gc_gallery::all,
                         gc_gallery::component_categories,
                         gc_gallery::theme_board,
                         thumbnails,
                         window,
                         cx,
-                    )
+                    );
+                    if let Some(theme) = theme {
+                        viewer.open_preview(&theme, preview.as_deref(), window, cx);
+                    }
+                    viewer
                 });
                 let web_root = cx.new(|_| WebRoot { viewer });
                 cx.new(|cx| Root::new(web_root, window, cx))
@@ -101,10 +119,8 @@ pub fn start() -> Result<(), JsValue> {
 }
 
 /// The URL of the page's directory, ending in `/`.
-fn page_directory() -> Result<String, JsValue> {
-    let window = web_sys::window().ok_or_else(|| JsValue::from_str("no browser window"))?;
-    let href = window.location().href()?;
+fn page_directory(href: &str) -> String {
     let end = href.find(['?', '#']).unwrap_or(href.len());
     let directory = href[..end].rfind('/').map_or(end, |slash| slash + 1);
-    Ok(href[..directory].to_owned())
+    href[..directory].to_owned()
 }
