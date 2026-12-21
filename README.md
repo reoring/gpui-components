@@ -1,0 +1,74 @@
+# GPUI Components
+
+Explore GPUI Kit components in a live viewer, look up their Rust APIs with `gpc`, and copy a working page into your app. The component catalog comes from GPUI Kit’s rustdoc. Each template is a single Rust file you can edit without depending on this workspace.
+
+[Getting started](docs/guide/01-getting-started.md) · [CLI](docs/guide/02-cli.md) · [Templates](docs/guide/03-templates.md) · [Themes](docs/guide/04-themes.md) · [Drive](docs/guide/05-drive.md)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-page-dark.png">
+  <img src="docs/images/dashboard-page-light.png" alt="Dashboard template in Slate, with a period selector, sales metrics, revenue and order charts, and recent activity">
+</picture>
+
+## Try it locally
+
+This is a prototype built from source against **GPUI Kit 0.11.0**. Run the commands from the repository root with Rust 1.100.0. Build one package at a time: windowed and headless GPUI hosts need different Cargo features.
+
+**Browse the library** in a native window. Open **Templates → Dashboard page** to try the example above, or switch themes to compare the same layout in light and dark mode.
+
+```sh
+cargo run --locked -p gc-viewer
+```
+
+The viewer generates missing preview images in the background using Python 3 with Pillow, or `uv`. You don’t need to build the web viewer first.
+
+**Explore from a terminal** without a display. The CLI itself has no GPUI dependency.
+
+```sh
+cargo build --locked -p gc-cli
+export PATH="$PWD/target/debug:$PATH"
+
+gpc search dashboard
+gpc template dashboard-page
+gpc component AreaChart
+```
+
+`gpc template` shows how to mount the page and which components it uses. `gpc component` shows the import path, constructors, builder methods and examples for one component.
+
+## Use the dashboard in your app
+
+Add `gpui-kit = "=0.11.0"` to your app’s `[dependencies]`. GPUI Kit re-exports GPUI, so you don’t need a separate `gpui` dependency. From your app’s root, with `gpc` still on `PATH`:
+
+```sh
+gpc template dashboard-page --out src/
+gpc theme slate --out themes/
+```
+
+Declare `mod dashboard_page;` in the parent module. The [dashboard module](crates/gc-templates/src/dashboard_page.rs) takes a `Dashboard` value and emits events. When the user picks a date range, handle `DashboardPageEvent::PeriodChanged` in your app and pass the new data back with `set_dashboard`.
+
+The second command writes `themes/slate.json`. Follow the [theme guide](docs/guide/04-themes.md) to load it and register its fonts. Neither command overwrites existing files without `--force`.
+
+## Preview and test without a display
+
+A *showcase* is a runnable example with sample data. Back in this repository, build the renderer to reproduce the dashboard preview as a PNG:
+
+```sh
+cargo build --locked -p gpc-render
+gpc render dashboard-page --pack slate --theme dark --out out/dashboard.png
+```
+
+`gpc render` draws the registered showcase, not your edited copy. To check interactions, build `gpc-drive` and use [Drive](docs/guide/05-drive.md) to inspect controls with `gpc snapshot` and replay actions with `gpc act`.
+
+`gpc` discovers tools such as `gpc-render` beside its own executable. For scripts and coding agents, `gpc manifest --json` lists the available commands and `gpc component AreaChart --json` returns structured API data. On failure, branch on `code` rather than the error message.
+
+## More examples
+
+For features that need dependencies beyond GPUI Kit, see the standalone crate examples:
+
+- [Markdown with diagrams](crates/gc-markdown/examples/diagrams.rs), [diffs](crates/gc-diff/examples/compare.rs) and [native web views](crates/gc-webview/examples/webview.rs)
+- [JSON Canvas](crates/gc-canvas/examples/board.rs), [Excalidraw](crates/gc-excalidraw/examples/drawing.rs) and [force-directed graphs](crates/gc-graph/examples/network.rs)
+
+See [Building](docs/BUILD.md) for the WebAssembly viewer and platform-specific workflows, and the [design record](docs/DESIGN.md) for the crate boundaries and CLI contracts.
+
+## License
+
+MIT OR Apache-2.0. Bundled fonts have their own [licenses](crates/gc-themes/fonts/).
