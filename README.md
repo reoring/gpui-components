@@ -2,12 +2,14 @@
 
 Explore GPUI Kit components in a live viewer, look up their Rust APIs with `gpc`, and copy a working page into your app. The component catalog comes from GPUI Kit’s rustdoc. Each template is a single Rust file you can edit without depending on this workspace.
 
-[Getting started](docs/guide/01-getting-started.md) · [CLI](docs/guide/02-cli.md) · [Templates](docs/guide/03-templates.md) · [Themes](docs/guide/04-themes.md) · [Drive](docs/guide/05-drive.md)
+**[Browse the live gallery](https://reoring.github.io/gpui-components/)** · [Getting started](docs/guide/01-getting-started.md) · [CLI](docs/guide/02-cli.md) · [Templates](docs/guide/03-templates.md) · [Themes](docs/guide/04-themes.md) · [Drive](docs/guide/05-drive.md)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-page-dark.png">
-  <img src="docs/images/dashboard-page-light.png" alt="Dashboard template in Slate, with a period selector, sales metrics, revenue and order charts, and recent activity">
-</picture>
+<a href="https://reoring.github.io/gpui-components/">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-page-dark.png">
+    <img src="docs/images/dashboard-page-light.png" alt="Browse the gallery: Dashboard template in Slate, with a period selector, sales metrics, revenue and order charts, and recent activity">
+  </picture>
+</a>
 
 ## Try it locally
 
@@ -59,6 +61,14 @@ gpc render dashboard-page --pack slate --theme dark --out out/dashboard.png
 `gpc render` draws the registered showcase, not your edited copy. To check interactions, build `gpc-drive` and use [Drive](docs/guide/05-drive.md) to inspect controls with `gpc snapshot` and replay actions with `gpc act`.
 
 `gpc` discovers tools such as `gpc-render` beside its own executable. For scripts and coding agents, `gpc manifest --json` lists the available commands and `gpc component AreaChart --json` returns structured API data. On failure, branch on `code` rather than the error message.
+
+## Publish the gallery on GitHub Pages
+
+The [live gallery](https://reoring.github.io/gpui-components/) uses checked-in GPUI previews. It needs no Rust build, WebAssembly or server-side code. Preview it with `python3 -m http.server 8000 --directory docs` and open <http://localhost:8000/>.
+
+Set **Settings → Pages → Source** to **GitHub Actions**. The [Pages workflow](.github/workflows/pages.yml) publishes only `docs/index.html` and `docs/site/` when they change on `main`. The rest of `docs/` stays out of the public site.
+
+To refresh the screenshots and catalog, run `scripts/build-web.sh` on the [Linux build VM](docs/BUILD.md), then `python3 scripts/export-pages.py`. Commit the updated `docs/site/` assets with the change.
 
 ## More examples
 

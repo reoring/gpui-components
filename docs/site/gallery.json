@@ -1,0 +1,957 @@
+{
+  "templates": [
+    {
+      "id": "dashboard-page",
+      "title": "Dashboard page",
+      "kind": "page",
+      "summary": "Dashboard page: a header with the title, a period selector and an action; a row of stat cards (label, value, change against the previous period, coloured by whether it is good news); a trend chart and a breakdown chart; and a list of recent activity.",
+      "preview": "slate/dashboard-page",
+      "source": "crates/gc-templates/src/dashboard_page.rs",
+      "command": "gpc template dashboard-page --out src/"
+    },
+    {
+      "id": "settings-page",
+      "title": "Settings page",
+      "kind": "page",
+      "summary": "Settings page: a sidebar of pages and the selected page's titled groups of labelled rows, above a footer that counts unsaved changes and holds Cancel and Save.",
+      "preview": "quartz/settings-page",
+      "source": "crates/gc-templates/src/settings_page.rs",
+      "command": "gpc template settings-page --out src/"
+    },
+    {
+      "id": "data-table-page",
+      "title": "Data table page",
+      "kind": "page",
+      "summary": "Data table page: local search, typed stable sorting, persistent selection and pagination.",
+      "preview": "slate/data-table-page",
+      "source": "crates/gc-templates/src/data_table_page.rs",
+      "command": "gpc template data-table-page --out src/"
+    },
+    {
+      "id": "app-shell",
+      "title": "Application shell",
+      "kind": "page",
+      "summary": "Application shell: the frame of a desktop application — a title bar with a sidebar toggle, a product mark, a breadcrumb, a search trigger and the application's actions; a resizable left column of panels with collapsible headers that collapses away or to a navigation rail; a main region; an optional resizable right column (a detail view); an optional resizable bottom region under the main region (logs, terminals); and a status bar with left and right items and a transient message.",
+      "preview": "slate/app-shell",
+      "source": "crates/gc-templates/src/app_shell.rs",
+      "command": "gpc template app-shell --out src/"
+    },
+    {
+      "id": "command-palette",
+      "title": "Command palette",
+      "kind": "overlay",
+      "summary": "Command palette: an overlay with a query field above the application's commands, each row with its icon, title and key hint, grouped while the query is empty and fuzzy-ranked as it is typed. The characters the query matched are drawn heavier in each title ([`match_ranges`]), and a footer names the keys and counts the commands that match.",
+      "preview": "amethyst/command-palette",
+      "source": "crates/gc-templates/src/command_palette.rs",
+      "command": "gpc template command-palette --out src/"
+    },
+    {
+      "id": "kanban-board",
+      "title": "Kanban board",
+      "kind": "page",
+      "summary": "Kanban board: ordered cards, explicit move menus and advisory work-in-progress limits.",
+      "preview": "slate/kanban-board",
+      "source": "crates/gc-templates/src/kanban_board.rs",
+      "command": "gpc template kanban-board --out src/"
+    },
+    {
+      "id": "sign-in-page",
+      "title": "Sign-in page",
+      "kind": "page",
+      "summary": "Sign-in page: a centred card with the product mark and a title, email and password fields that explain what is wrong with them, \"Remember me\", a Sign in button that turns busy, provider buttons (GitHub, single sign-on) and links to reset the password or create an account.",
+      "preview": "sorbet/sign-in-page",
+      "source": "crates/gc-templates/src/sign_in_page.rs",
+      "command": "gpc template sign-in-page --out src/"
+    },
+    {
+      "id": "about-dialog",
+      "title": "About dialog",
+      "kind": "overlay",
+      "summary": "About dialog: a Kit dialog with the product's mark, name and version, its build lines, links, a licence note and a Copy Details button, opened by one function like the confirm dialogs.",
+      "preview": "slate/about-dialog",
+      "source": "crates/gc-templates/src/about_dialog.rs",
+      "command": "gpc template about-dialog --out src/"
+    },
+    {
+      "id": "activity-feed",
+      "title": "Activity feed",
+      "kind": "block",
+      "summary": "Activity feed: who did what and when, newest first, as one block of a column. Each entry names its actor (a person by their initials, an agent by a bot mark, so the kind never depends on colour), says what happened in the application's words and when, in the application's format. An entry whose subject can be opened is a button; one that cannot says why, or is plain text. Under the entries the feed asks for older ones, shows that they are loading, or says why they did not come and offers to try again.",
+      "preview": "slate/activity-feed",
+      "source": "crates/gc-templates/src/activity_feed.rs",
+      "command": "gpc template activity-feed --out src/"
+    },
+    {
+      "id": "agent-card",
+      "title": "Agent card",
+      "kind": "block",
+      "summary": "Agent card: one assistant or agent at the foot of a sidebar — its mark with a status dot, its name, and what it is doing — that opens the agent's detail when pressed and offers Stop only while it runs.",
+      "preview": "slate/agent-card",
+      "source": "crates/gc-templates/src/agent_card.rs",
+      "command": "gpc template agent-card --out src/"
+    },
+    {
+      "id": "backlink-list",
+      "title": "Backlink list",
+      "kind": "block",
+      "summary": "Backlink list: the notes that refer to the one being read, one row per source note — its title, where it lives, and up to two lines of its text around the reference with the reference highlighted. Pressing a row asks the application to open the source at the reference.",
+      "preview": "slate/backlink-list",
+      "source": "crates/gc-templates/src/backlink_list.rs",
+      "command": "gpc template backlink-list --out src/"
+    },
+    {
+      "id": "chat-panel",
+      "title": "Chat panel",
+      "kind": "page",
+      "summary": "Chat panel: an assistant conversation over plain messages, with the reply in progress, the context chips the next request carries, and a prompt that turns Send into Stop while a request is in flight.",
+      "preview": "slate/chat-panel",
+      "source": "crates/gc-templates/src/chat_panel.rs",
+      "command": "gpc template chat-panel --out src/"
+    },
+    {
+      "id": "code-view",
+      "title": "Code view",
+      "kind": "block",
+      "summary": "Code view: read-only text on the Kit's code editor — highlighted as the language the application names, line numbers in the gutter, no wrapping — under a slim bar with the number of lines and a Copy button. The text can be searched with the editor's own search, selected and copied in part, or copied whole with the button. Before the first text, or for an empty one, the bar says nothing and offers no Copy: there is nothing to count or copy.",
+      "preview": "slate/code-view",
+      "source": "crates/gc-templates/src/code_view.rs",
+      "command": "gpc template code-view --out src/"
+    },
+    {
+      "id": "confirm-dialog",
+      "title": "Confirm dialog",
+      "kind": "overlay",
+      "summary": "Confirm dialog: Kit dialogs that ask one question and report the answer as a plain choice — Save / Don't Save / Cancel before unsaved changes are lost, Cancel / a danger button before something is destroyed, and a one-button notice.",
+      "preview": "slate/confirm-dialog",
+      "source": "crates/gc-templates/src/confirm_dialog.rs",
+      "command": "gpc template confirm-dialog --out src/"
+    },
+    {
+      "id": "connection-list",
+      "title": "Connection list",
+      "kind": "page",
+      "summary": "Connection list: the home page of a client application — every configured connection (a server, a database, a device) as a row with its identity (name, profile, address), its state as a quiet indicator, the one action its state allows and, for a failed connection, the error line; under a header that says where the connections come from, how many there are, and offers Reload.",
+      "preview": "slate/connection-list",
+      "source": "crates/gc-templates/src/connection_list.rs",
+      "command": "gpc template connection-list --out src/"
+    },
+    {
+      "id": "detail-panel",
+      "title": "Detail panel",
+      "kind": "block",
+      "summary": "Detail panel: what a window shows beside a list for the selected object — a header with its name, a subtitle, an optional status line, the object's actions and a row of commands, an optional notice, then groups of labelled fields, two-line items (conditions, events) or copyable chips (labels), scrollable, and a close button.",
+      "preview": "slate/detail-panel",
+      "source": "crates/gc-templates/src/detail_panel.rs",
+      "command": "gpc template detail-panel --out src/"
+    },
+    {
+      "id": "document-page",
+      "title": "Document page",
+      "kind": "page",
+      "summary": "Document page: one document laid out for reading — its title, a byline of who changed it and when, an optional notice, a strip of properties (a status, people, dates, task progress) and, under them, the body, which is a view the application supplies.",
+      "preview": "slate/document-page",
+      "source": "crates/gc-templates/src/document_page.rs",
+      "command": "gpc template document-page --out src/"
+    },
+    {
+      "id": "empty-and-error-states",
+      "title": "Empty and error states",
+      "kind": "block",
+      "summary": "Empty and error states: the full-region states an application shows in place of its content — loading (nothing to show yet, with the spinner), empty (nothing created or picked yet, with the one action that moves on), no results (a search or filter matched nothing, with Clear filter) and error (what failed, Retry, and the technical detail with a copy button).",
+      "preview": "slate/empty-and-error-states",
+      "source": "crates/gc-templates/src/empty_and_error_states.rs",
+      "command": "gpc template empty-and-error-states --out src/"
+    },
+    {
+      "id": "file-tree",
+      "title": "File tree",
+      "kind": "block",
+      "summary": "File tree: an inline filter over a selectable, keyboard-navigable hierarchy of folders and files, drawn as a virtualised list so a tree of thousands of rows draws only those in view.",
+      "preview": "slate/file-tree",
+      "source": "crates/gc-templates/src/file_tree.rs",
+      "command": "gpc template file-tree --out src/"
+    },
+    {
+      "id": "find-bar",
+      "title": "Find bar",
+      "kind": "block",
+      "summary": "Find bar: a search input docked above a text the application shows, with a match counter, previous / next buttons and a close button; matching is smart case (a query without capitals ignores case, [`ignores_case`]).",
+      "preview": "slate/find-bar",
+      "source": "crates/gc-templates/src/find_bar.rs",
+      "command": "gpc template find-bar --out src/"
+    },
+    {
+      "id": "form-dialog",
+      "title": "Form dialog",
+      "kind": "overlay",
+      "summary": "Form dialog: a Kit dialog with labelled rows — a text input, a dropdown and a text area — a line saying what still keeps the form from being sent, and Cancel beside a primary action that stays disabled until the form is valid. Enter sends from any field unless a button has focus.",
+      "preview": "slate/form-dialog",
+      "source": "crates/gc-templates/src/form_dialog.rs",
+      "command": "gpc template form-dialog --out src/"
+    },
+    {
+      "id": "icon-picker",
+      "title": "Icon picker",
+      "kind": "block",
+      "summary": "Icon picker: a search field over a scrolling grid of icons, with a row of recently chosen icons and the current icon marked; it reports the name of the icon chosen. The grid is a list box the keyboard walks as well as the pointer: a ring marks the cell the keys are on, a fill marks the current icon, so the two never read as one.",
+      "preview": "slate/icon-picker",
+      "source": "crates/gc-templates/src/icon_picker.rs",
+      "command": "gpc template icon-picker --out src/"
+    },
+    {
+      "id": "list-toolbar",
+      "title": "List toolbar",
+      "kind": "block",
+      "summary": "List toolbar: the bar above a list. It names the list, counts its rows, says whether the list is being kept current (live, connecting, retrying, failed with Retry), and holds the filter text and an optional scope select.",
+      "preview": "slate/list-toolbar",
+      "source": "crates/gc-templates/src/list_toolbar.rs",
+      "command": "gpc template list-toolbar --out src/"
+    },
+    {
+      "id": "live-table",
+      "title": "Live table",
+      "kind": "page",
+      "summary": "Live table: a virtualized table over rows the application owns and replaces as its data changes, on the Kit's `DataTable`. It draws only the rows in view, so a frame costs the same at forty rows and at a hundred thousand.",
+      "preview": "slate/live-table",
+      "source": "crates/gc-templates/src/live_table.rs",
+      "command": "gpc template live-table --out src/"
+    },
+    {
+      "id": "log-view",
+      "title": "Log view",
+      "kind": "block",
+      "summary": "Log view: the lines of a log the application owns and replaces as they arrive, drawn only where they are in view, under a slim bar with a title, an optional source select, the line count, the switches Follow and Time, an optional Previous switch, Copy and Find. Lines are one height and never wrap; colour sequences (ANSI SGR) in a line show as theme colours.",
+      "preview": "slate/log-view",
+      "source": "crates/gc-templates/src/log_view.rs",
+      "command": "gpc template log-view --out src/"
+    },
+    {
+      "id": "master-detail",
+      "title": "Master-detail page",
+      "kind": "page",
+      "summary": "Master-detail page: a resizable list column — a search field over rows with a title, a subtitle, a meta line (a date, a count) and an unread dot — beside a detail pane with the selected item's header, its action buttons and a body view the application supplies, or a \"Nothing selected\" state.",
+      "preview": "slate/master-detail",
+      "source": "crates/gc-templates/src/master_detail.rs",
+      "command": "gpc template master-detail --out src/"
+    },
+    {
+      "id": "nav-list",
+      "title": "Navigation list",
+      "kind": "block",
+      "summary": "Navigation list: the sidebar of a window — sections of items with icons and badges, one item active, an inline filter over item titles, collapsible sections, keyboard navigation, and a compact icon-only form for a collapsed sidebar (a rail) with tooltips and monograms.",
+      "preview": "slate/nav-list",
+      "source": "crates/gc-templates/src/nav_list.rs",
+      "command": "gpc template nav-list --out src/"
+    },
+    {
+      "id": "notification-center",
+      "title": "Notification center",
+      "kind": "page",
+      "summary": "Notification center: caller-grouped updates, unread filtering and local read/dismiss actions. Each update says what it is about, who or what sent it and when, in the caller's words, and whether it reports a success, a warning or a failure by icon and word as well as colour. An update the application can act on (retry an export, open a review) carries that one action.",
+      "preview": "slate/notification-center",
+      "source": "crates/gc-templates/src/notification_center.rs",
+      "command": "gpc template notification-center --out src/"
+    },
+    {
+      "id": "page-header",
+      "title": "Page header",
+      "kind": "block",
+      "summary": "Page header: the top of a page that shows one thing — a Back button, its title (copyable), a meta line of short facts, a status with a tone, an optional notice line, and the owner's actions on the right.",
+      "preview": "slate/page-header",
+      "source": "crates/gc-templates/src/page_header.rs",
+      "command": "gpc template page-header --out src/"
+    },
+    {
+      "id": "profile-page",
+      "title": "Profile page",
+      "kind": "page",
+      "summary": "Profile page: the account's avatar (initials), name and role over an editable details form — name, email, job title, a time-zone select and a bio — that counts unsaved changes in a footer with Cancel and Save, and a danger zone whose Delete account button only asks.",
+      "preview": "slate/profile-page",
+      "source": "crates/gc-templates/src/profile_page.rs",
+      "command": "gpc template profile-page --out src/"
+    },
+    {
+      "id": "property-sheet",
+      "title": "Property sheet",
+      "kind": "block",
+      "summary": "Property sheet: what one object has, in titled sections on a scrollable sheet — label/value rows, chips that copy themselves, key-over-value entries with long values clamped, links, plain lines, and small tables with a tone per cell. One column of sections while the sheet is at most `WIDE_AT` pixels wide, two columns above that.",
+      "preview": "slate/property-sheet",
+      "source": "crates/gc-templates/src/property_sheet.rs",
+      "command": "gpc template property-sheet --out src/"
+    },
+    {
+      "id": "qa-thread",
+      "title": "Q&A thread",
+      "kind": "block",
+      "summary": "Q&A thread: a person asks an assistant about something that stays on the page, and each answer takes minutes and comes from several workers. Earlier exchanges fold to one row each, so the field to ask again stays close; the newest one is open, its answer read as the page's own text with its sources and how it was made folded under it. Pick it instead of `chat-panel` when the thread is one block of a column that holds other things and an answer is worth waiting for; `chat-panel` is a page of its own with a reply that streams and a Stop button.",
+      "preview": "slate/qa-thread",
+      "source": "crates/gc-templates/src/qa_thread.rs",
+      "command": "gpc template qa-thread --out src/"
+    },
+    {
+      "id": "review-dialog",
+      "title": "Review dialog",
+      "kind": "overlay",
+      "summary": "Review dialog: a Kit dialog that shows what a change would do before it is made and asks for confirmation — a title, the values the person gives (inputs), the change as lines of a path with its value before and after (or a state in their place: being read, unavailable), why it cannot be confirmed, a note, and Cancel beside one confirming button, primary or destructive. It reports each edit of an input and, at the end, a plain choice.",
+      "preview": "slate/review-dialog",
+      "source": "crates/gc-templates/src/review_dialog.rs",
+      "command": "gpc template review-dialog --out src/"
+    },
+    {
+      "id": "settings-form",
+      "title": "Settings form",
+      "kind": "page",
+      "summary": "Settings form: settings that apply as they change, each bound to a typed value with a default. A row whose value differs from its default shows a dot and a reset button that names the default it restores; the header counts the modified settings and holds Reset All, which says why it is disabled while every setting is at its default.",
+      "preview": "slate/settings-form",
+      "source": "crates/gc-templates/src/settings_form.rs",
+      "command": "gpc template settings-form --out src/"
+    },
+    {
+      "id": "shortcuts-page",
+      "title": "Shortcuts page",
+      "kind": "page",
+      "summary": "Shortcuts page: every command of the application with its key binding drawn as Kit `Kbd`s, grouped by category, searchable by command, category or key, and narrowed to the commands that have a shortcut or to those that have none.",
+      "preview": "slate/shortcuts-page",
+      "source": "crates/gc-templates/src/shortcuts_page.rs",
+      "command": "gpc template shortcuts-page --out src/"
+    },
+    {
+      "id": "tab-strip",
+      "title": "Tab strip",
+      "kind": "block",
+      "summary": "Tab strip: the open documents of an editor as the Kit's tab bar, pinned tabs first and without a close button, a modified marker, a close button on the active tab (and on any tab under the pointer), a right-click menu to pin, close or close the others, and an overflow menu listing every tab when they do not fit.",
+      "preview": "slate/tab-strip",
+      "source": "crates/gc-templates/src/tab_strip.rs",
+      "command": "gpc template tab-strip --out src/"
+    },
+    {
+      "id": "theme-menu",
+      "title": "Theme menu",
+      "kind": "block",
+      "summary": "Theme menu: a small button, for a title bar's end, that opens a menu of the application's themes and of the appearance: follow the system, light, or dark. The current theme and appearance carry a check mark.",
+      "preview": "slate/theme-menu",
+      "source": "crates/gc-templates/src/theme_menu.rs",
+      "command": "gpc template theme-menu --out src/"
+    },
+    {
+      "id": "welcome-page",
+      "title": "Welcome page",
+      "kind": "page",
+      "summary": "Welcome page: a first-run page in a centred column — a heading, titled sections of setting rows (a switch, a segmented choice or a button on the right of a title and a description), grids of selectable choice cards — above a footer that holds Finish Setup with its key hint.",
+      "preview": "slate/welcome-page",
+      "source": "crates/gc-templates/src/welcome_page.rs",
+      "command": "gpc template welcome-page --out src/"
+    },
+    {
+      "id": "workspace-header",
+      "title": "Workspace header",
+      "kind": "block",
+      "summary": "Workspace header: the row above a document — panel toggles, Back and Forward, the path to what is open as crumbs, a view-mode switch (e.g. Read / Markdown) and the owner's panel actions — that gives way in a narrow column without losing any of them.",
+      "preview": "slate/workspace-header",
+      "source": "crates/gc-templates/src/workspace_header.rs",
+      "command": "gpc template workspace-header --out src/"
+    }
+  ],
+  "components": [
+    {
+      "title": "Button",
+      "kind": "component",
+      "summary": "Button variants",
+      "preview": "slate/button-variants",
+      "command": "gpc render button-variants --pack slate",
+      "source": "crates/gc-gallery/src/showcases/button_variants.rs"
+    },
+    {
+      "title": "Input",
+      "kind": "component",
+      "summary": "Input",
+      "preview": "slate/input-basic",
+      "command": "gpc render input-basic --pack slate",
+      "source": "crates/gc-gallery/src/showcases/input_basic.rs"
+    },
+    {
+      "title": "Checkbox",
+      "kind": "component",
+      "summary": "Form controls",
+      "preview": "slate/form-controls",
+      "command": "gpc render form-controls --pack slate",
+      "source": "crates/gc-gallery/src/showcases/form_controls.rs"
+    },
+    {
+      "title": "Tag",
+      "kind": "component",
+      "summary": "Tag variants",
+      "preview": "slate/tag-variants",
+      "command": "gpc render tag-variants --pack slate",
+      "source": "crates/gc-gallery/src/showcases/tag_variants.rs"
+    },
+    {
+      "title": "TerminalView",
+      "kind": "component",
+      "summary": "Terminal",
+      "preview": "slate/terminal",
+      "command": "gpc render terminal --pack slate",
+      "source": "crates/gc-gallery/src/showcases/terminal.rs"
+    },
+    {
+      "title": "Select",
+      "kind": "component",
+      "summary": "Select",
+      "preview": "slate/select-states",
+      "command": "gpc render select-states --pack slate",
+      "source": "crates/gc-gallery/src/showcases/select_states.rs"
+    },
+    {
+      "title": "Combobox",
+      "kind": "component",
+      "summary": "Combobox",
+      "preview": "slate/combobox-states",
+      "command": "gpc render combobox-states --pack slate",
+      "source": "crates/gc-gallery/src/showcases/combobox_states.rs"
+    },
+    {
+      "title": "DropdownButton",
+      "kind": "component",
+      "summary": "Dropdown button",
+      "preview": "slate/dropdown-button-variants",
+      "command": "gpc render dropdown-button-variants --pack slate",
+      "source": "crates/gc-gallery/src/showcases/dropdown_button_variants.rs"
+    },
+    {
+      "title": "Textarea",
+      "kind": "component",
+      "summary": "Textarea",
+      "preview": "slate/textarea-states",
+      "command": "gpc render textarea-states --pack slate",
+      "source": "crates/gc-gallery/src/showcases/textarea_states.rs"
+    },
+    {
+      "title": "NumberInput",
+      "kind": "component",
+      "summary": "Number input",
+      "preview": "slate/number-input-states",
+      "command": "gpc render number-input-states --pack slate",
+      "source": "crates/gc-gallery/src/showcases/number_input_states.rs"
+    },
+    {
+      "title": "OtpInput",
+      "kind": "component",
+      "summary": "OTP input",
+      "preview": "slate/otp-input-states",
+      "command": "gpc render otp-input-states --pack slate",
+      "source": "crates/gc-gallery/src/showcases/otp_input_states.rs"
+    },
+    {
+      "title": "Slider",
+      "kind": "component",
+      "summary": "Slider",
+      "preview": "slate/slider-values",
+      "command": "gpc render slider-values --pack slate",
+      "source": "crates/gc-gallery/src/showcases/slider_values.rs"
+    },
+    {
+      "title": "Switch",
+      "kind": "component",
+      "summary": "Switch",
+      "preview": "slate/switch-states",
+      "command": "gpc render switch-states --pack slate",
+      "source": "crates/gc-gallery/src/showcases/switch_states.rs"
+    },
+    {
+      "title": "ToggleGroup",
+      "kind": "component",
+      "summary": "Toggle group",
+      "preview": "slate/toggle-group",
+      "command": "gpc render toggle-group --pack slate",
+      "source": "crates/gc-gallery/src/showcases/toggle_group.rs"
+    },
+    {
+      "title": "Rating",
+      "kind": "component",
+      "summary": "Rating",
+      "preview": "slate/rating-values",
+      "command": "gpc render rating-values --pack slate",
+      "source": "crates/gc-gallery/src/showcases/rating_values.rs"
+    },
+    {
+      "title": "DatePicker",
+      "kind": "component",
+      "summary": "Date picker",
+      "preview": "slate/date-picker-states",
+      "command": "gpc render date-picker-states --pack slate",
+      "source": "crates/gc-gallery/src/showcases/date_picker_states.rs"
+    },
+    {
+      "title": "Calendar",
+      "kind": "component",
+      "summary": "Calendar",
+      "preview": "slate/calendar-dates",
+      "command": "gpc render calendar-dates --pack slate",
+      "source": "crates/gc-gallery/src/showcases/calendar_dates.rs"
+    },
+    {
+      "title": "TimeField",
+      "kind": "component",
+      "summary": "Time field",
+      "preview": "slate/time-field-states",
+      "command": "gpc render time-field-states --pack slate",
+      "source": "crates/gc-gallery/src/showcases/time_field_states.rs"
+    },
+    {
+      "title": "ColorPicker",
+      "kind": "component",
+      "summary": "Color picker",
+      "preview": "slate/color-picker-states",
+      "command": "gpc render color-picker-states --pack slate",
+      "source": "crates/gc-gallery/src/showcases/color_picker_states.rs"
+    },
+    {
+      "title": "InputGroup",
+      "kind": "component",
+      "summary": "Input group",
+      "preview": "slate/input-group-addons",
+      "command": "gpc render input-group-addons --pack slate",
+      "source": "crates/gc-gallery/src/showcases/input_group_addons.rs"
+    },
+    {
+      "title": "Form",
+      "kind": "component",
+      "summary": "Form fields",
+      "preview": "slate/form-fields",
+      "command": "gpc render form-fields --pack slate",
+      "source": "crates/gc-gallery/src/showcases/form_fields.rs"
+    },
+    {
+      "title": "Stepper",
+      "kind": "component",
+      "summary": "Stepper",
+      "preview": "slate/stepper-steps",
+      "command": "gpc render stepper-steps --pack slate",
+      "source": "crates/gc-gallery/src/showcases/stepper_steps.rs"
+    },
+    {
+      "title": "Alert",
+      "kind": "component",
+      "summary": "Alert variants",
+      "preview": "slate/alert-variants",
+      "command": "gpc render alert-variants --pack slate",
+      "source": "crates/gc-gallery/src/showcases/alert_variants.rs"
+    },
+    {
+      "title": "Badge",
+      "kind": "component",
+      "summary": "Badge variants",
+      "preview": "slate/badge-variants",
+      "command": "gpc render badge-variants --pack slate",
+      "source": "crates/gc-gallery/src/showcases/badge_variants.rs"
+    },
+    {
+      "title": "Progress",
+      "kind": "component",
+      "summary": "Progress bar values",
+      "preview": "slate/progress-values",
+      "command": "gpc render progress-values --pack slate",
+      "source": "crates/gc-gallery/src/showcases/progress_values.rs"
+    },
+    {
+      "title": "ProgressCircle",
+      "kind": "component",
+      "summary": "Progress circle values",
+      "preview": "slate/progress-circle-values",
+      "command": "gpc render progress-circle-values --pack slate",
+      "source": "crates/gc-gallery/src/showcases/progress_circle_values.rs"
+    },
+    {
+      "title": "Skeleton",
+      "kind": "component",
+      "summary": "Skeleton loading placeholders",
+      "preview": "slate/skeleton-loading",
+      "command": "gpc render skeleton-loading --pack slate",
+      "source": "crates/gc-gallery/src/showcases/skeleton_loading.rs"
+    },
+    {
+      "title": "Spinner",
+      "kind": "component",
+      "summary": "Spinner variants",
+      "preview": "slate/spinner-variants",
+      "command": "gpc render spinner-variants --pack slate",
+      "source": "crates/gc-gallery/src/showcases/spinner_variants.rs"
+    },
+    {
+      "title": "Empty",
+      "kind": "component",
+      "summary": "Empty state",
+      "preview": "slate/empty-state",
+      "command": "gpc render empty-state --pack slate",
+      "source": "crates/gc-gallery/src/showcases/empty_state.rs"
+    },
+    {
+      "title": "Accordion",
+      "kind": "component",
+      "summary": "Accordion items",
+      "preview": "slate/accordion-items",
+      "command": "gpc render accordion-items --pack slate",
+      "source": "crates/gc-gallery/src/showcases/accordion_items.rs"
+    },
+    {
+      "title": "Collapsible",
+      "kind": "component",
+      "summary": "Collapsible sections",
+      "preview": "slate/collapsible-sections",
+      "command": "gpc render collapsible-sections --pack slate",
+      "source": "crates/gc-gallery/src/showcases/collapsible_sections.rs"
+    },
+    {
+      "title": "Link",
+      "kind": "component",
+      "summary": "Link states",
+      "preview": "slate/link-states",
+      "command": "gpc render link-states --pack slate",
+      "source": "crates/gc-gallery/src/showcases/link_states.rs"
+    },
+    {
+      "title": "Separator",
+      "kind": "component",
+      "summary": "Separator variants",
+      "preview": "slate/separator-variants",
+      "command": "gpc render separator-variants --pack slate",
+      "source": "crates/gc-gallery/src/showcases/separator_variants.rs"
+    },
+    {
+      "title": "Kbd",
+      "kind": "component",
+      "summary": "Kbd keys",
+      "preview": "slate/kbd-keys",
+      "command": "gpc render kbd-keys --pack slate",
+      "source": "crates/gc-gallery/src/showcases/kbd_keys.rs"
+    },
+    {
+      "title": "Label",
+      "kind": "component",
+      "summary": "Label variants",
+      "preview": "slate/label-variants",
+      "command": "gpc render label-variants --pack slate",
+      "source": "crates/gc-gallery/src/showcases/label_variants.rs"
+    },
+    {
+      "title": "Popover",
+      "kind": "component",
+      "summary": "Popover, open",
+      "preview": "slate/popover-open",
+      "command": "gpc render popover-open --pack slate",
+      "source": "crates/gc-gallery/src/showcases/popover_open.rs"
+    },
+    {
+      "title": "HoverCard",
+      "kind": "component",
+      "summary": "Hover card on a mention",
+      "preview": "slate/hover-card-profile",
+      "command": "gpc render hover-card-profile --pack slate",
+      "source": "crates/gc-gallery/src/showcases/hover_card_profile.rs"
+    },
+    {
+      "title": "Sheet",
+      "kind": "component",
+      "summary": "Sheet over a page",
+      "preview": "slate/sheet-filters",
+      "command": "gpc render sheet-filters --pack slate",
+      "source": "crates/gc-gallery/src/showcases/sheet_filters.rs"
+    },
+    {
+      "title": "Dialog",
+      "kind": "component",
+      "summary": "Dialog from its parts",
+      "preview": "slate/dialog-parts",
+      "command": "gpc render dialog-parts --pack slate",
+      "source": "crates/gc-gallery/src/showcases/dialog_parts.rs"
+    },
+    {
+      "title": "AlertDialog",
+      "kind": "component",
+      "summary": "Alert dialog, destructive confirmation",
+      "preview": "slate/alert-dialog-confirm",
+      "command": "gpc render alert-dialog-confirm --pack slate",
+      "source": "crates/gc-gallery/src/showcases/alert_dialog_confirm.rs"
+    },
+    {
+      "title": "ContextMenu",
+      "kind": "component",
+      "summary": "Context menu area",
+      "preview": "slate/context-menu-area",
+      "command": "gpc render context-menu-area --pack slate",
+      "source": "crates/gc-gallery/src/showcases/context_menu_area.rs"
+    },
+    {
+      "title": "Tooltip",
+      "kind": "component",
+      "summary": "Tooltip triggers",
+      "preview": "slate/tooltip-triggers",
+      "command": "gpc render tooltip-triggers --pack slate",
+      "source": "crates/gc-gallery/src/showcases/tooltip_triggers.rs"
+    },
+    {
+      "title": "tooltip::Tooltip",
+      "kind": "component",
+      "summary": "Plot tooltip on a hovered datum",
+      "preview": "slate/plot-tooltip-datum",
+      "command": "gpc render plot-tooltip-datum --pack slate",
+      "source": "crates/gc-gallery/src/showcases/plot_tooltip_datum.rs"
+    },
+    {
+      "title": "Carousel",
+      "kind": "component",
+      "summary": "Carousel slides",
+      "preview": "slate/carousel-slides",
+      "command": "gpc render carousel-slides --pack slate",
+      "source": "crates/gc-gallery/src/showcases/carousel_slides.rs"
+    },
+    {
+      "title": "Clipboard",
+      "kind": "component",
+      "summary": "Clipboard copy button",
+      "preview": "slate/clipboard-copy",
+      "command": "gpc render clipboard-copy --pack slate",
+      "source": "crates/gc-gallery/src/showcases/clipboard_copy.rs"
+    },
+    {
+      "title": "Table",
+      "kind": "component",
+      "summary": "Table parts",
+      "preview": "slate/table-parts",
+      "command": "gpc render table-parts --pack slate",
+      "source": "crates/gc-gallery/src/showcases/table_parts.rs"
+    },
+    {
+      "title": "Pagination",
+      "kind": "component",
+      "summary": "Pagination states",
+      "preview": "slate/pagination-states",
+      "command": "gpc render pagination-states --pack slate",
+      "source": "crates/gc-gallery/src/showcases/pagination_states.rs"
+    },
+    {
+      "title": "Breadcrumb",
+      "kind": "component",
+      "summary": "Breadcrumb path",
+      "preview": "slate/breadcrumb-path",
+      "command": "gpc render breadcrumb-path --pack slate",
+      "source": "crates/gc-gallery/src/showcases/breadcrumb_path.rs"
+    },
+    {
+      "title": "DescriptionList",
+      "kind": "component",
+      "summary": "Description list layouts",
+      "preview": "slate/description-list-layouts",
+      "command": "gpc render description-list-layouts --pack slate",
+      "source": "crates/gc-gallery/src/showcases/description_list_layouts.rs"
+    },
+    {
+      "title": "TabBar",
+      "kind": "component",
+      "summary": "Tab bar variants",
+      "preview": "slate/tab-bar-variants",
+      "command": "gpc render tab-bar-variants --pack slate",
+      "source": "crates/gc-gallery/src/showcases/tab_bar_variants.rs"
+    },
+    {
+      "title": "Avatar",
+      "kind": "component",
+      "summary": "Avatar initials",
+      "preview": "slate/avatar-initials",
+      "command": "gpc render avatar-initials --pack slate",
+      "source": "crates/gc-gallery/src/showcases/avatar_initials.rs"
+    },
+    {
+      "title": "GroupBox",
+      "kind": "component",
+      "summary": "Group box variants",
+      "preview": "slate/group-box-variants",
+      "command": "gpc render group-box-variants --pack slate",
+      "source": "crates/gc-gallery/src/showcases/group_box_variants.rs"
+    },
+    {
+      "title": "Icon",
+      "kind": "component",
+      "summary": "Icon gallery",
+      "preview": "slate/icon-gallery",
+      "command": "gpc render icon-gallery --pack slate",
+      "source": "crates/gc-gallery/src/showcases/icon_gallery.rs"
+    },
+    {
+      "title": "ButtonGroup",
+      "kind": "component",
+      "summary": "Button group modes",
+      "preview": "slate/button-group-modes",
+      "command": "gpc render button-group-modes --pack slate",
+      "source": "crates/gc-gallery/src/showcases/button_group_modes.rs"
+    },
+    {
+      "title": "Toolbar",
+      "kind": "component",
+      "summary": "Toolbar groups",
+      "preview": "slate/toolbar-groups",
+      "command": "gpc render toolbar-groups --pack slate",
+      "source": "crates/gc-gallery/src/showcases/toolbar_groups.rs"
+    },
+    {
+      "title": "DataTable",
+      "kind": "component",
+      "summary": "Data table, sortable",
+      "preview": "slate/data-table-sortable",
+      "command": "gpc render data-table-sortable --pack slate",
+      "source": "crates/gc-gallery/src/showcases/data_table_sortable.rs"
+    },
+    {
+      "title": "List",
+      "kind": "component",
+      "summary": "List sections",
+      "preview": "slate/list-sections",
+      "command": "gpc render list-sections --pack slate",
+      "source": "crates/gc-gallery/src/showcases/list_sections.rs"
+    },
+    {
+      "title": "Tree",
+      "kind": "component",
+      "summary": "Tree of files",
+      "preview": "slate/tree-files",
+      "command": "gpc render tree-files --pack slate",
+      "source": "crates/gc-gallery/src/showcases/tree_files.rs"
+    },
+    {
+      "title": "Sidebar",
+      "kind": "component",
+      "summary": "Sidebar, collapsible",
+      "preview": "slate/sidebar-collapsible",
+      "command": "gpc render sidebar-collapsible --pack slate",
+      "source": "crates/gc-gallery/src/showcases/sidebar_collapsible.rs"
+    },
+    {
+      "title": "Scrollable",
+      "kind": "component",
+      "summary": "Scrollable axes",
+      "preview": "slate/scrollable-axes",
+      "command": "gpc render scrollable-axes --pack slate",
+      "source": "crates/gc-gallery/src/showcases/scrollable_axes.rs"
+    },
+    {
+      "title": "TextView",
+      "kind": "component",
+      "summary": "Text view, Markdown",
+      "preview": "slate/text-view-markdown",
+      "command": "gpc render text-view-markdown --pack slate",
+      "source": "crates/gc-gallery/src/showcases/text_view_markdown.rs"
+    },
+    {
+      "title": "Diff",
+      "kind": "component",
+      "summary": "Diff modes",
+      "preview": "slate/diff-modes",
+      "command": "gpc render diff-modes --pack slate",
+      "source": "crates/gc-gallery/src/showcases/diff_modes.rs"
+    },
+    {
+      "title": "BarChart",
+      "kind": "component",
+      "summary": "Bar chart, monthly",
+      "preview": "slate/bar-chart-monthly",
+      "command": "gpc render bar-chart-monthly --pack slate",
+      "source": "crates/gc-gallery/src/showcases/bar_chart_monthly.rs"
+    },
+    {
+      "title": "LineChart",
+      "kind": "component",
+      "summary": "Line chart curves",
+      "preview": "slate/line-chart-curves",
+      "command": "gpc render line-chart-curves --pack slate",
+      "source": "crates/gc-gallery/src/showcases/line_chart_curves.rs"
+    },
+    {
+      "title": "AreaChart",
+      "kind": "component",
+      "summary": "Area chart series",
+      "preview": "slate/area-chart-series",
+      "command": "gpc render area-chart-series --pack slate",
+      "source": "crates/gc-gallery/src/showcases/area_chart_series.rs"
+    },
+    {
+      "title": "PieChart",
+      "kind": "component",
+      "summary": "Pie chart share",
+      "preview": "slate/pie-chart-share",
+      "command": "gpc render pie-chart-share --pack slate",
+      "source": "crates/gc-gallery/src/showcases/pie_chart_share.rs"
+    }
+  ],
+  "themes": [
+    {
+      "id": "neutral",
+      "title": "Neutral",
+      "summary": "The GPUI Kit default made explicit: neutral greys, a 6 px radius and soft shadows. Start here.",
+      "default": true,
+      "kind": "theme",
+      "preview": "neutral/dashboard-page",
+      "source": "crates/gc-themes/themes/neutral.json",
+      "command": "gpc theme neutral --out themes/"
+    },
+    {
+      "id": "amethyst",
+      "title": "Amethyst",
+      "summary": "Deep violet, dark first: lavender primary on a near-black purple, cyan and amber accents, IBM Plex with 6 px radii.",
+      "default": false,
+      "kind": "theme",
+      "preview": "amethyst/dashboard-page",
+      "source": "crates/gc-themes/themes/amethyst.json",
+      "command": "gpc theme amethyst --out themes/"
+    },
+    {
+      "id": "paper",
+      "title": "Paper",
+      "summary": "Warm off-white paper, near-black ink and a terracotta accent, set in IBM Plex Serif with a 4 px radius: the look of reading and writing.",
+      "default": false,
+      "kind": "theme",
+      "preview": "paper/dashboard-page",
+      "source": "crates/gc-themes/themes/paper.json",
+      "command": "gpc theme paper --out themes/"
+    },
+    {
+      "id": "quartz",
+      "title": "Quartz",
+      "summary": "Clear violet on white and deep plum: indigo reserved for links, selection, progress and focus, quiet lavender navigation, Inter with IBM Plex Mono and 6 / 12 px radii.",
+      "default": false,
+      "kind": "theme",
+      "preview": "quartz/dashboard-page",
+      "source": "crates/gc-themes/themes/quartz.json",
+      "command": "gpc theme quartz --out themes/"
+    },
+    {
+      "id": "slate",
+      "title": "Slate",
+      "summary": "Cool blue-grey surfaces, a restrained blue primary, Inter and an 8 px radius: the look of a tool or a dashboard.",
+      "default": false,
+      "kind": "theme",
+      "preview": "slate/dashboard-page",
+      "source": "crates/gc-themes/themes/slate.json",
+      "command": "gpc theme slate --out themes/"
+    },
+    {
+      "id": "sorbet",
+      "title": "Sorbet",
+      "summary": "Soft pastels on warm cream and deep plum: a raspberry primary, peach and lavender surfaces, Geist with 14 px radii. Friendly, still AA.",
+      "default": false,
+      "kind": "theme",
+      "preview": "sorbet/dashboard-page",
+      "source": "crates/gc-themes/themes/sorbet.json",
+      "command": "gpc theme sorbet --out themes/"
+    },
+    {
+      "id": "terminal",
+      "title": "Terminal",
+      "summary": "IBM Plex Mono everywhere, square corners, no shadows and one phosphor-green accent; borders carry the structure.",
+      "default": false,
+      "kind": "theme",
+      "preview": "terminal/dashboard-page",
+      "source": "crates/gc-themes/themes/terminal.json",
+      "command": "gpc theme terminal --out themes/"
+    }
+  ]
+}

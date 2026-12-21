@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 360" fill="none">
+  <defs>
+    <linearGradient id="glass" x2=".6" y2="1">
+      <stop stop-color="#d9edff" stop-opacity=".35"/><stop offset="1" stop-color="#7eaaff" stop-opacity=".35"/>
+    </linearGradient>
+    <linearGradient id="blue" x1="0" y1="1" x2="1" y2="0">
+      <stop stop-color="#4387ff"/><stop offset=".58" stop-color="#174aff"/><stop offset="1" stop-color="#678fff"/>
+    </linearGradient>
+    <linearGradient id="edge">
+      <stop stop-color="#2252ed"/><stop offset=".47" stop-color="#558bff"/><stop offset=".51" stop-color="#194dff"/><stop offset="1" stop-color="#1133cf"/>
+    </linearGradient>
+    <linearGradient id="ceramic" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="white"/><stop offset="1" stop-color="#e1edff"/>
+    </linearGradient>
+    <linearGradient id="rim">
+      <stop stop-color="#c3dbff"/><stop offset=".47" stop-color="#e0edff"/><stop offset=".55" stop-color="#b7d2ff"/><stop offset="1" stop-color="#91baff"/>
+    </linearGradient>
+    <filter id="blur" x="-50%" y="-100%" width="200%" height="300%"><feGaussianBlur stdDeviation="12"/></filter>
+    <path id="plate" d="M-164 80-24 10Q0-2 24 10L164 80Q188 92 164 104L24 174Q0 186-24 174L-164 104Q-188 92-164 80Z"/>
+    <path id="side" d="M-176 92v11q0 6 12 12l140 70q24 12 48 0l140-70q12-6 12-12V92L0 171Z"/>
+    <g id="tile" stroke-linejoin="round">
+      <path fill="url(#rim)" stroke="#92b7ff" d="M-80 0v9q0 4 8 8l56 28q16 8 32 0l56-28q8-4 8-8V0Z"/>
+      <path fill="url(#ceramic)" stroke="white" stroke-width="2" d="M-72-8-16-36Q0-44 16-36L72-8Q88 0 72 8L16 36Q0 44-16 36L-72 8Q-88 0-72-8Z"/>
+    </g>
+    <g id="node"><circle r="4" fill="white" stroke="#759fff" stroke-width="1.5"/></g>
+    <path id="plus" d="M-5 0H5M0-5V5" stroke="#7098ef" stroke-width="1.5"/>
+  </defs>
+  <!-- Projection lines -->
+  <g stroke="#88aaff" stroke-opacity=".7" stroke-dasharray="4 5">
+    <path d="m22 138 258 129 258-129M22 225 280 96l258 129M99 108v112M461 108v112M280 30v292"/>
+    <path d="m68 280 397-199M97 80l395 197M183 60l-69-34M382 60l67-34"/>
+  </g>
+  <use href="#node" x="68" y="280"/><use href="#node" x="465" y="81"/><use href="#node" x="492" y="277"/><use href="#node" x="97" y="80"/>
+  <use href="#plus" x="62" y="172"/><use href="#plus" x="488" y="163"/><use href="#plus" x="174" y="302"/><use href="#plus" x="392" y="318"/>
+  <g transform="translate(280 128)">
+    <use href="#plate" y="18" filter="url(#blur)" fill="#5784ec" opacity=".25"/>
+    <use href="#side" fill="url(#glass)" stroke="#81aaff"/>
+    <use href="#plate" fill="url(#glass)" stroke="#91baff"/>
+    <use href="#plate" transform="translate(0 14) scale(.85)" stroke="#5384ff" stroke-dasharray="4 4"/>
+  </g>
+  <g transform="translate(280 78)">
+    <use href="#plate" y="37" filter="url(#blur)" fill="#133fe5" opacity=".45"/>
+    <use href="#side" fill="url(#edge)"/>
+    <use href="#plate" fill="url(#blue)" stroke="#87c3ff" stroke-width="1.5"/>
+    <path stroke="#8ccfff" stroke-width="1.5" d="m-142 116 19 9m-13-5 6 3M128 123l14-7"/>
+  </g>
+  <g transform="translate(280 63)">
+    <use href="#tile"/>
+    <g transform="matrix(1 .5 -1 .5 0 -2)">
+      <rect x="-29" y="-14" width="58" height="28" rx="14" fill="#1742d2"/>
+      <rect x="-29" y="-17" width="58" height="28" rx="14" fill="url(#blue)"/>
+      <circle cx="13" cy="-3" r="11" fill="#b5d3ff"/><circle cx="11" cy="-5" r="11" fill="white"/>
+    </g>
+  </g>
+  <g transform="translate(187 110)">
+    <use href="#tile"/>
+    <g transform="matrix(1 .5 -1 .5 0 -3)">
+      <rect x="-21" y="-21" width="42" height="42" rx="9" fill="#173ed5"/>
+      <rect x="-23" y="-23" width="42" height="42" rx="9" fill="url(#blue)"/>
+      <path d="m-13-1 8 8L9-9" stroke="white" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+  </g>
+  <g transform="translate(373 110)">
+    <use href="#tile"/>
+    <g transform="matrix(1 .5 -1 .5 1 -2)">
+      <circle r="21" stroke="#c1d8ff" stroke-width="9"/>
+      <circle r="21" stroke="url(#blue)" stroke-width="9" stroke-linecap="round" stroke-dasharray="90 42" transform="rotate(-90)"/>
+    </g>
+  </g>
+  <g transform="translate(280 157)">
+    <use href="#tile"/>
+    <g transform="matrix(1 .5 -1 .5 0 -3)" fill="url(#blue)">
+      <rect x="-25" y="-2" width="13" height="22" rx="3"/>
+      <rect x="-6" y="-23" width="13" height="43" rx="3"/>
+      <rect x="13" y="-12" width="13" height="32" rx="3"/>
+    </g>
+  </g>
+</svg>
